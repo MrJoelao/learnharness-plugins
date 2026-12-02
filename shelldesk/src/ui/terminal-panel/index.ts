@@ -1,0 +1,829 @@
+/**
+ * Terminal Panel – floating Copilot-style panel with 4 states.
+ *
+ * states: pill, expanded, fullscreen, minimized bubble
+ *
+ * Design decisions:
+ * - xterm.js instance is NEVER destroyed when transitioning states.
+ *   The DOM node is kept alive; only CSS transform/size changes.
+ * - Transitions mirror the os-simulator Copilot pill: spring-like
+ *   cubic-bezier, shared root element, overlay layering.
+ * - node-pty backend streams via plugin-message (ctx.onNotification).
+ * - FitAddon resizes xterm after every layout transition ends.
+ * - prefers-reduced-motion: transitions collapse to instant cuts.
+ */
+
+import type { PluginFrontendContext } from "learnharness-plugin-api";
+import type { ActiveConnection } from "../../types/connection.ts";
+import type {
+  SessionId,
+  PanelState,
+  TermDataPayload,
+  TermStatusPayload,
+} from "../../types/terminal.ts";
+import { TOPIC_TERM_DATA, TOPIC_TERM_STATUS } from "../../types/terminal.ts";
+import { canHandleEscape, nextEscapePanelState } from "../../core/terminal-panel-state.ts";
+import {
+  getTerminalBubblePosition,
+  nearestTerminalBubbleCorner,
+  type TerminalBubbleCorner,
+  type TerminalBubblePoint,
+} from "../../core/terminal-bubble-position.ts";
+import type { TerminalPanelSettings } from "../../core/terminal-panel-settings.ts";
+
+/* ------------------------------------------------------------------ */
+/* Lazy xterm imports (browser-only, bundled by esbuild)               */
+/* ------------------------------------------------------------------ */
+
+type XTerminal = import("xterm").Terminal;
+type FitAddon = import("@xterm/addon-fit").FitAddon;
+
+/* ------------------------------------------------------------------ */
+/* Icons                                                                */
+/* ------------------------------------------------------------------ */
+
+const ICON_MINIMIZE = `<svg width="12" height="12" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><line x1="5" y1="12" x2="19" y2="12"/></svg>`;
+const ICON_EXPAND = `<svg width="12" height="12" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><rect x="3" y="3" width="18" height="18" rx="2"/></svg>`;
+const ICON_RESTORE = `<svg width="12" height="12" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><rect x="6" y="6" width="12" height="12" rx="1"/><path d="M4 12V4h8"/></svg>`;
+const ICON_CLOSE = `<svg width="12" height="12" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><line x1="18" y1="6" x2="6" y2="18"/><line x1="6" y1="6" x2="18" y2="18"/></svg>`;
+const ICON_TERMINAL = `<svg width="14" height="14" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><polyline points="4 17 10 11 4 5"/><line x1="12" y1="19" x2="20" y2="19"/></svg>`;
+
+/* ------------------------------------------------------------------ */
+/* Floating panel component                                             */
+/* ------------------------------------------------------------------ */
+
+export interface TerminalPanelHandle {
+  /** Show and expand the panel (noop if already visible). */
+  open(): void;
+  /** Return bounded recent output without exposing the unsubmitted input buffer. */
+  getRecentOutput(): string;
+  /** Insert one line only into the exact session captured by the caller. */
+  getSessionId(): SessionId | null;
+  /** Apply persisted terminal preferences without remounting the panel. */
+  updateSettings(settings: TerminalPanelSettings): void;
+  insertText(text: string, expectedSessionId: SessionId): { ok: boolean; error?: string };
+  /** Tear down the panel UI, optionally closing the backend PTY session. */
+  dispose(closeSession?: boolean): void;
+}
+
+export function mountTerminalPanel(
+  workspaceRoot: HTMLElement,
+  ctx: PluginFrontendContext,
+  connection: ActiveConnection,
+  signal: AbortSignal,
+  /** Optional container ID for Docker sessions. */
+  containerId?: string,
+  /** Called when auto-hide removes the terminal launcher. */
+  onAutoHide?: () => void,
+  initialSettings: TerminalPanelSettings = { autoHideSeconds: 0, escapeBehavior: "terminal" },
+  existingSessionId?: SessionId,
+): TerminalPanelHandle {
+  const reducedMotion =
+    typeof window !== "undefined" &&
+    window.matchMedia("(prefers-reduced-motion: reduce)").matches;
+
+  /* ---------------------------------------------------------------- */
+  /* Session state                                                      */
+  /* ---------------------------------------------------------------- */
+  let sessionId: SessionId | null = null;
+  let sessionStatus: SessionStatus = "starting";
+  let panelState: PanelState = "pill";
+  let disposed = false;
+  let terminalHasFocus = false;
+  let lastEscapeAt = Number.NEGATIVE_INFINITY;
+  let xtermInstance: XTerminal | null = null;
+  let fitAddonInstance: FitAddon | null = null;
+  let panelTransitionTimer: ReturnType<typeof setTimeout> | null = null;
+  let panelTransitionEnd: ((event: TransitionEvent) => void) | null = null;
+  let fullscreenAnimationEnd: ((event: AnimationEvent) => void) | null = null;
+  let panelTransitioning = false;
+  let autoHideTimer: ReturnType<typeof setTimeout> | null = null;
+  let panelSettings = initialSettings;
+
+  /* ---------------------------------------------------------------- */
+  /* Root panel element                                                 */
+  /* ---------------------------------------------------------------- */
+  const panel = document.createElement("div");
+  panel.className = "slp-terminal-panel";
+  panel.setAttribute("data-state", "pill");
+  panel.setAttribute("aria-label", "Terminal panel");
+  const portal = document.createElement("div");
+  portal.className = "lh-root slp-terminal-portal";
+  document.body.appendChild(portal);
+
+  const syncWorkspaceBounds = (): void => {
+    const bounds = workspaceRoot.getBoundingClientRect();
+    portal.style.setProperty("--slp-workspace-top", `${bounds.top}px`);
+    portal.style.setProperty("--slp-workspace-left", `${bounds.left}px`);
+    portal.style.setProperty("--slp-workspace-width", `${bounds.width}px`);
+    portal.style.setProperty("--slp-workspace-height", `${bounds.height}px`);
+    portal.style.setProperty("--slp-workspace-center-x", `${bounds.left + bounds.width / 2}px`);
+  };
+  const syncWorkspaceLayout = (): void => {
+    syncWorkspaceBounds();
+    if (!isDraggingBubble) updateBubblePosition();
+  };
+  syncWorkspaceBounds();
+  const workspaceObserver = new ResizeObserver(syncWorkspaceLayout);
+  workspaceObserver.observe(workspaceRoot);
+  window.addEventListener("resize", syncWorkspaceLayout, { signal });
+
+  // Drag handle (panel is draggable when expanded)
+  let isDragging = false;
+  let dragOffsetX = 0;
+  let dragOffsetY = 0;
+  let bubbleCorner: TerminalBubbleCorner = "bottom-left";
+  let isDraggingBubble = false;
+  let bubblePointerId: number | null = null;
+  let bubblePointerStart: TerminalBubblePoint = { x: 0, y: 0 };
+  let bubblePressReady = false;
+  let bubblePressCancelled = false;
+  let bubbleClickSuppressed = false;
+  let bubbleHoldTimer: ReturnType<typeof setTimeout> | null = null;
+
+  /* ---------------------------------------------------------------- */
+  /* Toolbar                                                            */
+  /* ---------------------------------------------------------------- */
+  const toolbar = document.createElement("div");
+  toolbar.className = "slp-tp-toolbar lh-no-drag";
+
+  const titleGroup = document.createElement("div");
+  titleGroup.className = "slp-tp-title";
+  titleGroup.innerHTML = `${ICON_TERMINAL}<span class="slp-tp-target">···</span>`;
+
+  const statusDot = document.createElement("span");
+  statusDot.className = "slp-tp-dot slp-tp-dot--starting";
+
+  const btnGroup = document.createElement("div");
+  btnGroup.className = "slp-tp-actions lh-no-drag";
+
+  const btnMinimize = makeIconBtn(ICON_MINIMIZE, "Riduci a pillola");
+  const btnExpand = makeIconBtn(ICON_EXPAND, "Expand to fullscreen");
+  const btnClose = makeIconBtn(ICON_CLOSE, "Minimizza terminale");
+
+  btnGroup.append(btnMinimize, btnExpand, btnClose);
+  toolbar.append(titleGroup, statusDot, btnGroup);
+
+  /* ---------------------------------------------------------------- */
+  /* xterm.js container                                                 */
+  /* ---------------------------------------------------------------- */
+  const xtermContainer = document.createElement("div");
+  xtermContainer.className = "slp-tp-xterm";
+
+  const minimizedWrapper = document.createElement("div");
+  minimizedWrapper.className = "slp-terminal-minimized";
+  const bubbleButton = document.createElement("button");
+  bubbleButton.type = "button";
+  bubbleButton.className = "slp-terminal-bubble lh-no-drag";
+  bubbleButton.title = "Clicca per ripristinare, tieni premuto e trascina per spostare";
+  bubbleButton.setAttribute("aria-label", "Ripristina terminale. Tieni premuto e trascina per spostare");
+  bubbleButton.innerHTML = ICON_TERMINAL;
+  bubbleButton.addEventListener("click", (event) => {
+    if (bubbleClickSuppressed) {
+      bubbleClickSuppressed = false;
+      if (event.detail > 0) return;
+    }
+    setState("expanded");
+  }, { signal });
+  minimizedWrapper.appendChild(bubbleButton);
+  updateBubblePosition();
+
+  function updateBubblePosition(
+    point = getTerminalBubblePosition(bubbleCorner, workspaceRoot.getBoundingClientRect()),
+  ): void {
+    minimizedWrapper.style.left = `${point.x}px`;
+    minimizedWrapper.style.top = `${point.y}px`;
+    minimizedWrapper.style.right = "auto";
+    minimizedWrapper.style.bottom = "auto";
+    portal.style.setProperty("--slp-bubble-x", `${point.x}px`);
+    portal.style.setProperty("--slp-bubble-y", `${point.y}px`);
+  }
+
+  function clearBubbleHoldTimer(): void {
+    if (bubbleHoldTimer === null) return;
+    clearTimeout(bubbleHoldTimer);
+    bubbleHoldTimer = null;
+  }
+
+  bubbleButton.addEventListener("pointerdown", (event) => {
+    if (panelState !== "minimized" || event.button !== 0) return;
+    bubbleClickSuppressed = false;
+    bubblePointerId = event.pointerId;
+    bubblePointerStart = { x: event.clientX, y: event.clientY };
+    bubblePressReady = false;
+    bubblePressCancelled = false;
+    bubbleButton.setPointerCapture(event.pointerId);
+    bubbleHoldTimer = setTimeout(() => {
+      bubblePressReady = true;
+      bubbleButton.classList.add("is-press-ready");
+      bubbleHoldTimer = null;
+    }, 180);
+  }, { signal });
+
+  bubbleButton.addEventListener("pointermove", (event) => {
+    if (event.pointerId !== bubblePointerId) return;
+    const moved = Math.hypot(
+      event.clientX - bubblePointerStart.x,
+      event.clientY - bubblePointerStart.y,
+    );
+    if (!bubblePressReady) {
+      if (moved > 8) {
+        clearBubbleHoldTimer();
+        bubblePressCancelled = true;
+      }
+      return;
+    }
+    if (moved <= 8) return;
+    isDraggingBubble = true;
+    minimizedWrapper.classList.add("is-dragging");
+    updateBubblePosition({ x: event.clientX, y: event.clientY });
+    event.preventDefault();
+  }, { signal });
+
+  bubbleButton.addEventListener("pointerup", (event) => {
+    if (event.pointerId !== bubblePointerId) return;
+    clearBubbleHoldTimer();
+    bubbleButton.classList.remove("is-press-ready");
+    if (isDraggingBubble) {
+      bubbleCorner = nearestTerminalBubbleCorner(
+        { x: event.clientX, y: event.clientY },
+        workspaceRoot.getBoundingClientRect(),
+      );
+      updateBubblePosition();
+      minimizedWrapper.classList.remove("is-dragging");
+      isDraggingBubble = false;
+      bubbleClickSuppressed = true;
+    } else if (bubblePressCancelled) {
+      bubbleClickSuppressed = true;
+    }
+    bubblePointerId = null;
+    bubblePressReady = false;
+    bubblePressCancelled = false;
+  }, { signal });
+
+  bubbleButton.addEventListener("pointercancel", () => {
+    clearBubbleHoldTimer();
+    bubbleButton.classList.remove("is-press-ready");
+    if (isDraggingBubble) {
+      bubbleCorner = nearestTerminalBubbleCorner(
+        { x: Number.parseFloat(minimizedWrapper.style.left), y: Number.parseFloat(minimizedWrapper.style.top) },
+        workspaceRoot.getBoundingClientRect(),
+      );
+      minimizedWrapper.classList.remove("is-dragging");
+      isDraggingBubble = false;
+      updateBubblePosition();
+    }
+    bubblePointerId = null;
+    bubblePressReady = false;
+    bubblePressCancelled = false;
+  }, { signal });
+
+  /* ---------------------------------------------------------------- */
+  /* Compose panel                                                      */
+  /* ---------------------------------------------------------------- */
+  panel.append(toolbar, xtermContainer);
+  portal.appendChild(panel);
+
+  /* ---------------------------------------------------------------- */
+  /* xterm.js initialization                                            */
+  /* ---------------------------------------------------------------- */
+  async function initXterm(): Promise<void> {
+    // Dynamic import — bundled by esbuild, not available on Node.
+    const { Terminal } = await import("xterm");
+    const { FitAddon } = await import("@xterm/addon-fit");
+
+    if (disposed || signal.aborted) return;
+
+    const panelStyles = getComputedStyle(panel);
+    const terminalForeground = panelStyles.getPropertyValue("--primary").trim() || panelStyles.color;
+    const selectionBackground = panelStyles.getPropertyValue("--accent").trim();
+
+    const term = new Terminal({
+      theme: {
+        background: "rgba(0, 0, 0, 0)",
+        foreground: terminalForeground,
+        cursor: terminalForeground,
+        selectionBackground,
+      },
+      fontFamily: "var(--font-mono, 'JetBrains Mono', monospace)",
+      fontSize: 13,
+      lineHeight: 1.4,
+      cursorBlink: true,
+      allowTransparency: true,
+      scrollback: 5000,
+    });
+
+    const fit = new FitAddon();
+    term.loadAddon(fit);
+    term.open(xtermContainer);
+    fit.fit();
+
+    xtermInstance = term;
+    fitAddonInstance = fit;
+
+    term.element?.addEventListener("focusin", () => {
+      terminalHasFocus = true;
+    }, { signal });
+    term.element?.addEventListener("focusout", () => {
+      terminalHasFocus = false;
+    }, { signal });
+
+    term.onData((data: string) => {
+      if (!terminalHasFocus || !sessionId || disposed) return;
+      if (data !== "\u001b") {
+        void ctx.call("term-input", { sessionId, data });
+        return;
+      }
+      void ctx.call("term-input", { sessionId, data });
+      if (panelSettings.escapeBehavior === "terminal") return;
+      const now = performance.now();
+      if (!canHandleEscape(now, lastEscapeAt)) return;
+      lastEscapeAt = now;
+      terminalHasFocus = false;
+      term.blur();
+      setState("pill");
+    });
+
+    // Start session
+    await startSession();
+  }
+
+  function decodeBase64Utf8(base64: string): string {
+    const binary = atob(base64);
+    const bytes = new Uint8Array(binary.length);
+    for (let i = 0; i < binary.length; i++) bytes[i] = binary.charCodeAt(i);
+    return new TextDecoder().decode(bytes);
+  }
+
+  /* ---------------------------------------------------------------- */
+  /* Session management                                                 */
+  /* ---------------------------------------------------------------- */
+  async function startSession(): Promise<void> {
+    updateStatus("starting");
+    try {
+      if (existingSessionId) {
+        const attached = await ctx.call<{
+          ok: boolean;
+          session?: { status: SessionStatus };
+          scrollbackBase64?: string;
+        }>("term-attach-session", { sessionId: existingSessionId }).catch(() => ({ ok: false as const }));
+        if (disposed || signal.aborted) return;
+        if (attached.ok) {
+          sessionId = existingSessionId;
+          if (attached.scrollbackBase64) {
+            xtermInstance?.write(decodeBase64Utf8(attached.scrollbackBase64));
+          }
+          updateStatus(attached.session?.status ?? "ready");
+          updateTargetLabel();
+          fitAndSync();
+          return;
+        }
+      }
+
+      const result = await ctx.call<{ ok: boolean; sessionId?: SessionId; error?: string }>(
+        "term-create-session",
+        {
+          connectionType: connection.type,
+          profileId: connection.profile.id,
+          containerId: containerId,
+          cols: xtermInstance?.cols ?? 80,
+          rows: xtermInstance?.rows ?? 24,
+        }
+      );
+      if (!result.ok || !result.sessionId) {
+        updateStatus("error");
+        xtermInstance?.writeln(`\r\n\x1b[31mError: ${result.error ?? "Unknown error"}\x1b[0m`);
+        return;
+      }
+      sessionId = result.sessionId;
+      updateTargetLabel();
+    } catch (err) {
+      updateStatus("error");
+      xtermInstance?.writeln(
+        `\r\n\x1b[31mFailed to start session: ${err instanceof Error ? err.message : String(err)}\x1b[0m`
+      );
+    }
+  }
+
+  /* ---------------------------------------------------------------- */
+  /* Streaming: backend → xterm via plugin-message                     */
+  /* ---------------------------------------------------------------- */
+  const unsubscribeNotification = ctx.onNotification((event) => {
+    if (event.topic === TOPIC_TERM_DATA) {
+      const payload = event.data as TermDataPayload;
+      if (payload.sessionId !== sessionId) return;
+      try {
+        xtermInstance?.write(decodeBase64Utf8(payload.data));
+      } catch {
+        xtermInstance?.write(payload.data);
+      }
+    } else if (event.topic === TOPIC_TERM_STATUS) {
+      const payload = event.data as TermStatusPayload;
+      if (payload.sessionId !== sessionId) return;
+      updateStatus(payload.status);
+      if (payload.status === "closed" || payload.status === "error") {
+        const msg =
+          payload.status === "error"
+            ? `\r\n\x1b[31mSession error: ${payload.errorMessage ?? "unknown"}\x1b[0m`
+            : `\r\n\x1b[90m[Session closed]\x1b[0m`;
+        xtermInstance?.writeln(msg);
+        sessionId = null;
+      }
+    }
+  });
+
+  /* ---------------------------------------------------------------- */
+  /* Resize observer                                                    */
+  /* ---------------------------------------------------------------- */
+  let resizeTimer: ReturnType<typeof setTimeout> | null = null;
+  const resizeObserver = new ResizeObserver(() => {
+    if (panelState === "pill" || panelState === "minimized") return;
+    if (resizeTimer) clearTimeout(resizeTimer);
+    resizeTimer = setTimeout(() => {
+      fitAndSync();
+    }, 60);
+  });
+  resizeObserver.observe(xtermContainer);
+
+  function fitAndSync(): void {
+    if (!fitAddonInstance || !xtermInstance) return;
+    try {
+      fitAddonInstance.fit();
+      xtermInstance.refresh(0, Math.max(0, xtermInstance.rows - 1));
+      if (sessionId) {
+        void ctx.call("term-resize", {
+          sessionId,
+          cols: xtermInstance.cols,
+          rows: xtermInstance.rows,
+        });
+      }
+    } catch {
+      // ignore fit errors during transition
+    }
+  }
+
+  /* ---------------------------------------------------------------- */
+  /* Panel state machine                                                */
+  /* ---------------------------------------------------------------- */
+  function setState(next: PanelState): void {
+    if (panelState === next || panelTransitioning) return;
+    if (next === "minimized") {
+      minimizePanel();
+      return;
+    }
+    if (panelState === "minimized") {
+      restoreFromBubble(next);
+      return;
+    }
+    applyPanelState(next);
+  }
+
+  function applyPanelState(next: PanelState): void {
+    const enteringFullscreen = next === "fullscreen" && panelState === "expanded";
+    panelState = next;
+    if (!enteringFullscreen || reducedMotion) cancelFullscreenAnimation();
+    if (enteringFullscreen && !reducedMotion) {
+      fullscreenAnimationEnd = (event) => {
+        if (event.target !== panel || event.animationName !== "slp-fullscreen-open") return;
+        cancelFullscreenAnimation();
+      };
+      panel.classList.add("slp-entering-fullscreen");
+      panel.addEventListener("animationend", fullscreenAnimationEnd);
+    }
+    panel.setAttribute("data-state", next);
+    updateToolbarButtons();
+    xtermContainer.style.display = next === "pill" ? "none" : "flex";
+    scheduleFit(next);
+  }
+
+  function minimizePanel(): void {
+    cancelFullscreenAnimation();
+    panelState = "minimized";
+    terminalHasFocus = false;
+    xtermInstance?.blur();
+    bubbleButton.disabled = true;
+    xtermContainer.style.display = "none";
+    const panelBounds = panel.getBoundingClientRect();
+    panel.style.left = `${panelBounds.left + panelBounds.width / 2}px`;
+    panel.style.top = `${panelBounds.top + panelBounds.height / 2}px`;
+    panel.style.right = "auto";
+    panel.style.bottom = "auto";
+    panel.style.transform = "translate(-50%, -50%)";
+    void panel.offsetWidth;
+    panel.setAttribute("data-state", "minimizing");
+    void panel.offsetWidth;
+    panel.style.removeProperty("left");
+    panel.style.removeProperty("top");
+    panel.style.removeProperty("right");
+    panel.style.removeProperty("bottom");
+    panel.style.removeProperty("transform");
+    watchPanelTransition(() => {
+      panel.setAttribute("data-state", "minimized");
+      panel.style.removeProperty("left");
+      panel.style.removeProperty("top");
+      panel.style.removeProperty("right");
+      panel.style.removeProperty("bottom");
+      panel.style.removeProperty("transform");
+      updateToolbarButtons();
+      bubbleButton.disabled = false;
+      portal.appendChild(minimizedWrapper);
+      scheduleAutoHide();
+    });
+  }
+
+  function restoreFromBubble(next: PanelState): void {
+    clearAutoHideTimer();
+    cancelFullscreenAnimation();
+    minimizedWrapper.remove();
+    panelState = next;
+    panel.setAttribute("data-state", "restoring");
+    updateToolbarButtons();
+    xtermContainer.style.display = next === "pill" ? "none" : "flex";
+    void panel.offsetWidth;
+    watchPanelTransition(() => {
+      updateToolbarButtons();
+      if (next !== "pill" && next !== "minimized") fitAndSync();
+    });
+    panel.setAttribute("data-state", next);
+  }
+
+  function scheduleFit(state: PanelState): void {
+    if (state === "pill" || state === "minimized") return;
+    setTimeout(fitAndSync, reducedMotion ? 0 : 320);
+  }
+
+  function watchPanelTransition(onComplete: () => void): void {
+    panelTransitioning = true;
+    let completed = false;
+    const finish = (): void => {
+      if (completed) return;
+      completed = true;
+      clearPanelTransition();
+      onComplete();
+    };
+    panelTransitionEnd = (event) => {
+      if (event.target === panel && event.propertyName === "width") finish();
+    };
+    panel.addEventListener("transitionend", panelTransitionEnd);
+    panelTransitionTimer = setTimeout(finish, reducedMotion ? 0 : 280);
+  }
+
+  function cancelFullscreenAnimation(): void {
+    if (fullscreenAnimationEnd) panel.removeEventListener("animationend", fullscreenAnimationEnd);
+    fullscreenAnimationEnd = null;
+    panel.classList.remove("slp-entering-fullscreen");
+  }
+
+  function scheduleAutoHide(): void {
+    clearAutoHideTimer();
+    if (panelSettings.autoHideSeconds <= 0 || !minimizedWrapper.isConnected) return;
+    autoHideTimer = setTimeout(() => {
+      autoHideTimer = null;
+      minimizedWrapper.remove();
+      onAutoHide?.();
+    }, panelSettings.autoHideSeconds * 1_000);
+  }
+
+  function clearAutoHideTimer(): void {
+    if (autoHideTimer === null) return;
+    clearTimeout(autoHideTimer);
+    autoHideTimer = null;
+  }
+
+  function clearPanelTransition(): void {
+    if (panelTransitionTimer !== null) clearTimeout(panelTransitionTimer);
+    panelTransitionTimer = null;
+    if (panelTransitionEnd) panel.removeEventListener("transitionend", panelTransitionEnd);
+    panelTransitionEnd = null;
+    panelTransitioning = false;
+  }
+
+  const handleEscapeKeyDown = (event: KeyboardEvent): void => {
+    if (event.key !== "Escape" || event.defaultPrevented) return;
+    const target = event.target;
+    if (terminalHasFocus || (target instanceof Node && xtermContainer.contains(target))) return;
+    if (panelTransitioning) {
+      event.preventDefault();
+      return;
+    }
+    const next = nextEscapePanelState(panelState);
+    if (!next) return;
+
+    event.preventDefault();
+    if (event.repeat) return;
+    const now = performance.now();
+    if (!canHandleEscape(now, lastEscapeAt)) return;
+    lastEscapeAt = now;
+    setState(next);
+  };
+  window.addEventListener("keydown", handleEscapeKeyDown, { signal });
+
+  function updateToolbarButtons(): void {
+    switch (panelState) {
+      case "pill":
+        btnMinimize.style.display = "none";
+        btnExpand.style.display = "none";
+        btnClose.style.display = "none";
+        break;
+      case "expanded":
+        btnMinimize.style.display = "";
+        btnExpand.style.display = "";
+        btnClose.style.display = "";
+        btnExpand.title = "Expand to fullscreen";
+        btnExpand.innerHTML = ICON_EXPAND;
+        break;
+      case "minimized":
+        btnMinimize.style.display = "none";
+        btnExpand.style.display = "none";
+        btnClose.style.display = "none";
+        break;
+      case "fullscreen":
+        btnMinimize.style.display = "";
+        btnExpand.style.display = "";
+        btnClose.style.display = "";
+        btnExpand.title = "Exit fullscreen";
+        btnExpand.innerHTML = ICON_RESTORE;
+        break;
+    }
+  }
+
+  /* ---------------------------------------------------------------- */
+  /* Button handlers                                                    */
+  /* ---------------------------------------------------------------- */
+  toolbar.addEventListener("click", (e) => {
+    // Clicking the toolbar pill expands it
+    if (panelState === "pill" || panelState === "minimized") {
+      setState("expanded");
+      return;
+    }
+  });
+
+  btnMinimize.addEventListener("click", (e) => {
+    e.stopPropagation();
+    setState("pill");
+  });
+
+  btnExpand.addEventListener("click", (e) => {
+    e.stopPropagation();
+    setState(panelState === "fullscreen" ? "expanded" : "fullscreen");
+  });
+
+  btnClose.addEventListener("click", (e) => {
+    e.stopPropagation();
+    setState("minimized");
+  });
+
+  /* ---------------------------------------------------------------- */
+  /* Drag to reposition (expanded state only)                           */
+  /* ---------------------------------------------------------------- */
+  toolbar.addEventListener("mousedown", (e) => {
+    if (panelState !== "expanded") return;
+    if ((e.target as HTMLElement).closest(".slp-tp-actions")) return;
+    isDragging = true;
+    const rect = panel.getBoundingClientRect();
+    dragOffsetX = e.clientX - rect.left;
+    dragOffsetY = e.clientY - rect.top;
+    panel.style.transition = "none";
+    e.preventDefault();
+  });
+
+  document.addEventListener(
+    "mousemove",
+    (e) => {
+      if (!isDragging) return;
+      const parentRect = portal.getBoundingClientRect();
+      const x = e.clientX - parentRect.left - dragOffsetX;
+      const y = e.clientY - parentRect.top - dragOffsetY;
+      panel.style.left = `${Math.max(0, x)}px`;
+      panel.style.top = `${Math.max(0, y)}px`;
+      panel.style.right = "auto";
+      panel.style.bottom = "auto";
+    },
+    { signal }
+  );
+
+  document.addEventListener(
+    "mouseup",
+    () => {
+      if (!isDragging) return;
+      isDragging = false;
+      panel.style.transition = "";
+    },
+    { signal }
+  );
+
+  /* ---------------------------------------------------------------- */
+  /* Status helpers                                                     */
+  /* ---------------------------------------------------------------- */
+  type SessionStatus = "starting" | "ready" | "closed" | "error";
+
+  function updateStatus(status: SessionStatus): void {
+    sessionStatus = status;
+    statusDot.className = `slp-tp-dot slp-tp-dot--${status}`;
+    statusDot.title =
+      status === "ready"
+        ? "Connected"
+        : status === "starting"
+          ? "Connecting…"
+          : status === "closed"
+            ? "Session closed"
+            : "Session error";
+  }
+
+  function updateTargetLabel(): void {
+    const target = titleGroup.querySelector(".slp-tp-target") as HTMLElement;
+    if (!target) return;
+    const profile = connection.profile;
+    const label =
+      connection.type === "docker"
+        ? `Docker · ${(profile as { displayName: string }).displayName}${containerId ? ` › ${containerId.slice(0, 12)}` : ""}`
+        : connection.type === "local"
+          ? `Locale · ${profile.displayName}`
+          : `SSH · ${(profile as { username: string; host: string }).username}@${(profile as { host: string }).host}`;
+    target.textContent = label;
+  }
+
+  /* ---------------------------------------------------------------- */
+  /* Cleanup                                                            */
+  /* ---------------------------------------------------------------- */
+  function dispose(closeSession = true): void {
+    if (disposed) return;
+    disposed = true;
+    clearPanelTransition();
+    clearAutoHideTimer();
+    clearBubbleHoldTimer();
+    cancelFullscreenAnimation();
+
+    unsubscribeNotification();
+    resizeObserver.disconnect();
+    workspaceObserver.disconnect();
+    if (resizeTimer) clearTimeout(resizeTimer);
+
+    if (sessionId) {
+      if (closeSession) void ctx.call("term-close-session", { sessionId });
+      sessionId = null;
+    }
+
+    xtermInstance?.dispose();
+    xtermInstance = null;
+    fitAddonInstance = null;
+    portal.remove();
+  }
+
+  signal.addEventListener("abort", () => dispose(false), { once: true });
+
+  /* ---------------------------------------------------------------- */
+  /* Initialize                                                         */
+  /* ---------------------------------------------------------------- */
+  updateTargetLabel();
+  updateToolbarButtons();
+
+  // Start collapsed as a pill; xterm initializes asynchronously.
+  setState("pill");
+  void initXterm();
+
+  return {
+    open() {
+      if (panelState === "pill" || panelState === "minimized") setState("expanded");
+    },
+    getRecentOutput() {
+      const buffer = xtermInstance?.buffer.active;
+      if (!buffer) return "";
+      const lines: string[] = [];
+      for (let i = Math.max(0, buffer.length - 100); i < buffer.length; i++) {
+        const line = buffer.getLine(i);
+        if (line) lines.push(line.translateToString(true));
+      }
+      return lines.join("\n").trim().slice(-4_000);
+    },
+    getSessionId() {
+      return !disposed && sessionStatus === "ready" ? sessionId : null;
+    },
+    updateSettings(settings) {
+      panelSettings = settings;
+      scheduleAutoHide();
+    },
+    insertText(text, expectedSessionId) {
+      if (disposed || sessionStatus !== "ready" || !sessionId) return { ok: false, error: "Il terminale non è connesso." };
+      if (sessionId !== expectedSessionId) return { ok: false, error: "La sessione terminale è cambiata. Genera o seleziona di nuovo il comando." };
+      if (/[\r\n\u0000-\u001f\u007f]/.test(text)) return { ok: false, error: "L’inserimento diretto accetta un solo comando su una riga." };
+      if (!text.trim() || text.length > 2_000) return { ok: false, error: "Il comando è vuoto o troppo lungo." };
+      xtermInstance?.paste(text);
+      return { ok: true };
+    },
+    dispose,
+  };
+}
+
+/* ------------------------------------------------------------------ */
+/* Helpers                                                              */
+/* ------------------------------------------------------------------ */
+
+function makeIconBtn(iconHtml: string, title: string): HTMLButtonElement {
+  const btn = document.createElement("button");
+  btn.type = "button";
+  btn.className = "slp-tp-btn lh-no-drag";
+  btn.title = title;
+  btn.innerHTML = iconHtml;
+  return btn;
+}

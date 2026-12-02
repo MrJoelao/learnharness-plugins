@@ -1,0 +1,45 @@
+# Checklist QA ShellDesk
+
+I test unitari coprono logica pura e input di sicurezza. Le verifiche che richiedono daemon Docker, host SSH o UI LearnHarness vanno eseguite manualmente in uno staging autorizzato.
+
+## Connessione e terminale
+
+- [ ] Docker locale: test socket, elenco container, selezione, input/output TTY, resize e chiusura.
+- [ ] Docker remoto: context TLS riuscito; endpoint TCP diretto rifiutato; certificati non validi rifiutati dal daemon.
+- [ ] Container con `/bin/sh`; immagine senza shell mostra errore esplicito.
+- [ ] Container con Bash: frecce su/giù richiamano la cronologia; senza Bash viene mostrato il limite e si avvia `sh`.
+- [ ] SSH con chiave: fingerprint, PTY, resize e disconnessione.
+- [ ] Fingerprint SSH modificato blocca la connessione fino alla verifica e all'accettazione esplicita della nuova fingerprint.
+- [ ] Pannello flottante: pill, espansione, minimizzazione, fullscreen e ripristino non chiudono la shell.
+- [ ] Chiusura esplicita e uscita dalla workspace terminano la sessione.
+
+## Documenti, AI e lifecycle
+
+- [ ] Apri più PDF e file testuali insieme; cambia e chiudi le schede.
+- [ ] Verifica editor Markdown, JSON, JavaScript/TypeScript e Python, più testo semplice per gli altri formati; gutter e numeri di riga rispettano i colori dell'app.
+- [ ] Toolbar testo: fullscreen e Salva sono raggruppati a destra.
+- [ ] Verifica salvataggio con `Ctrl/Cmd+S` e pulsante Salva sul file originale; controlla il prompt se il file cambia fuori da SHELLDESK.
+- [ ] Runtime senza accesso scrivibile: salva una copia e verifica che la UI dica chiaramente che l'originale è invariato.
+- [ ] Modifiche non salvate: Annulla mantiene la scheda, Scarta la chiude.
+- [ ] File oltre 2 MiB, UTF-8 non valido e formati binari vengono rifiutati senza troncamento.
+- [ ] Undicesimo documento rifiutato con messaggio chiaro.
+- [ ] Chiusura e riapertura app: i PDF aperti vengono ripristinati automaticamente, inclusi scheda attiva, pagina e zoom, senza banner di riapertura.
+- [ ] Impostazione "Ripristina i PDF aperti all’avvio": attiva di default; disattivandola, le copie IndexedDB vengono eliminate e i PDF non vengono ripristinati.
+- [ ] Cache locale piena o IndexedDB non disponibile: il PDF resta apribile e la UI segnala che non è stato memorizzato per il ripristino.
+- [ ] I file testuali vanno selezionati di nuovo dopo il riavvio; i contenuti non vengono memorizzati.
+- [ ] PDF senza testo: contenuto visibile e limite AI dichiarato.
+- [ ] AI: modello/thinking host, streaming, stop e Markdown.
+- [ ] Anteprima AI: solo PDF attivo e pagine visibili adiacenti; nessun altro PDF aperto e nessun file testuale.
+- [ ] Output terminale escluso di default; dopo consenso verifica limite e redazione.
+- [ ] Blocchi shell: Copia, Inserisci senza Enter, rifiuto snippet multilinea e sessione cambiata.
+- [ ] Uscita/disattivazione pulisce observer, listener, stream e processi.
+
+## Build
+
+- [ ] `npm run typecheck`
+- [ ] `npm test`
+- [ ] `npm run build`
+- [ ] `dist/vendor/node-pty` include un addon `.node` compatibile col backend target.
+- [ ] Il bundle è stato costruito e una sessione PTY reale è stata verificata sul sistema target (Windows, macOS o Linux).
+- [ ] Docker Desktop Windows è verificato con endpoint `npipe:////./pipe/docker_engine` o con un Docker context.
+- [ ] `dist/pdf.worker.min.mjs` è accanto a `main.js`; PDF.js funziona senza CDN.

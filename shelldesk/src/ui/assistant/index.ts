@@ -1,0 +1,782 @@
+import type {
+  ModelCatalogResponse,
+  PluginFrontendContext,
+  PluginModelSpec,
+  PluginModelValue,
+} from "learnharness-plugin-api";
+import type { ProjectedAgentSnapshot } from "../../core/agent-messages.ts";
+import { extractShellCommandSuggestions, validateInsertableCommand } from "../../core/assistant-actions.ts";
+import { buildAssistantPrompt } from "../../core/assistant-context.ts";
+import {
+  DEFAULT_ASSISTANT_CONTEXT_SETTINGS,
+  type AssistantContextSettings,
+  type AssistantPermissionMode,
+} from "../../core/assistant-settings.ts";
+import type { ActivePdfContext } from "../../types/pdf.ts";
+import type { SessionId } from "../../types/terminal.ts";
+import { confirmAction } from "../confirm-action.ts";
+import { mountFullscreenPortal } from "../fullscreen-portal.ts";
+
+interface TerminalCommandTarget {
+  getSessionId(): SessionId | null;
+  insertText(text: string, expectedSessionId: SessionId): { ok: boolean; error?: string };
+}
+
+interface TerminalContext {
+  target: string;
+  output: string;
+}
+
+interface AssistantEntry {
+  role: "user" | "assistant";
+  text: string;
+  toolsKey: string;
+  element: HTMLElement;
+  markdown?: ReturnType<PluginFrontendContext["ui"]["mountMarkdown"]>;
+  toolsHost?: HTMLElement;
+  actionHost?: HTMLElement;
+  actionRenderedForText?: string;
+  terminalSessionId?: SessionId | null;
+}
+
+export interface AssistantPreferences {
+  model?: PluginModelValue;
+  thinkingLevel?: string;
+  includePdf: boolean;
+  includeTerminal: boolean;
+  permissionMode: AssistantPermissionMode;
+  systemPrompt: string;
+  agentSessionId?: string;
+}
+
+const TOOL_LABELS: Record<string, string> = {
+  read_pdf: "lettura PDF",
+  web_search: "ricerca web",
+  web_fetch: "lettura pagina web",
+  exec_command: "comando terminale",
+};
+
+function formatToolLabel(name: string): string {
+  return TOOL_LABELS[name] ?? name;
+}
+
+export function mountAssistant(
+  container: HTMLElement,
+  ctx: PluginFrontendContext,
+  signal: AbortSignal,
+  getPdfContext: () => ActivePdfContext | null,
+  getTerminalContext: () => TerminalContext | null,
+  getTerminalCommandTarget: () => TerminalCommandTarget | null,
+  initialPreferences?: AssistantPreferences,
+  onPreferencesChange?: (preferences: AssistantPreferences) => void,
+  onClose?: () => void,
+  workspaceId?: string,
+  getTargetContainerId?: () => string | undefined,
+): { dispose(): void; getPreferences(): AssistantPreferences; setContextSettings(settings: AssistantContextSettings): void } {
+  const root = document.createElement("section");
+  root.className = "slp-assistant-panel";
+  root.setAttribute("aria-label", "Assistente ShellDesk");
+  container.appendChild(root);
+  let fullscreenPortal: ReturnType<typeof mountFullscreenPortal> | null = null;
+
+  const toolbar = document.createElement("div");
+  toolbar.className = "slp-assistant-toolbar lh-no-drag";
+
+  const clearButton = document.createElement("button");
+  clearButton.type = "button";
+  clearButton.className = "slp-assistant-close slp-assistant-clear lh-no-drag";
+  clearButton.setAttribute("aria-label", "Cancella chat");
+  clearButton.title = "Cancella chat";
+  clearButton.disabled = true;
+  clearButton.innerHTML =
+    '<svg width="15" height="15" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M3 6h18"/><path d="M19 6v14c0 1-1 2-2 2H7c-1 0-2-1-2-2V6"/><path d="M8 6V4c0-1 1-2 2-2h4c1 0 2 1 2 2v2"/></svg>';
+
+  const fullscreenButton = document.createElement("button");
+  fullscreenButton.type = "button";
+  fullscreenButton.className = "slp-assistant-fullscreen-toggle slp-assistant-close lh-no-drag";
+  fullscreenButton.setAttribute("aria-label", "Apri assistente a tutto schermo");
+  fullscreenButton.title = "Apri assistente a tutto schermo";
+  fullscreenButton.innerHTML =
+    '<svg width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M8 3H5a2 2 0 0 0-2 2v3m13-5h3a2 2 0 0 1 2 2v3M3 16v3a2 2 0 0 0 2 2h3m13-5v3a2 2 0 0 1-2 2h-3"/></svg>';
+
+  const closeButton = document.createElement("button");
+  closeButton.type = "button";
+  closeButton.className = "slp-assistant-close lh-no-drag";
+  closeButton.setAttribute("aria-label", "Chiudi assistente AI");
+  closeButton.title = "Chiudi assistente AI";
+  closeButton.innerHTML =
+    '<svg width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="m18 6-12 12M6 6l12 12"/></svg>';
+  closeButton.addEventListener("click", () => {
+    if (fullscreenPortal?.isFullscreen()) fullscreenPortal.setFullscreen(false);
+    onClose?.();
+  }, { signal });
+
+  toolbar.append(clearButton, fullscreenButton, closeButton);
+  root.appendChild(toolbar);
+
+  const modelHost = document.createElement("button");
+  modelHost.type = "button";
+  modelHost.className = "copilot-composer-chip copilot-btn-model lh-no-drag";
+  modelHost.setAttribute("aria-label", "Seleziona modello");
+  const modelLabel = document.createElement("span");
+  modelLabel.className = "copilot-chip-label";
+  const modelChevron = document.createElement("span");
+  modelChevron.className = "copilot-chip-chevron";
+  modelChevron.innerHTML =
+    '<svg width="12" height="12" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="m6 9 6 6 6-6"/></svg>';
+  modelHost.append(modelLabel, modelChevron);
+
+  const thinkingHost = document.createElement("button");
+  thinkingHost.type = "button";
+  thinkingHost.className = "copilot-composer-chip copilot-btn-thinking lh-no-drag";
+  thinkingHost.setAttribute("aria-label", "Livello di ragionamento");
+  const thinkingLabel = document.createElement("span");
+  thinkingLabel.className = "copilot-chip-label";
+  const thinkingChevron = document.createElement("span");
+  thinkingChevron.className = "copilot-chip-chevron";
+  thinkingChevron.innerHTML =
+    '<svg width="12" height="12" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="m6 9 6 6 6-6"/></svg>';
+  thinkingHost.append(thinkingLabel, thinkingChevron);
+
+  let contextSettings: AssistantContextSettings = {
+    includePdf: initialPreferences?.includePdf ?? DEFAULT_ASSISTANT_CONTEXT_SETTINGS.includePdf,
+    includeTerminal: initialPreferences?.includeTerminal ?? DEFAULT_ASSISTANT_CONTEXT_SETTINGS.includeTerminal,
+    permissionMode: initialPreferences?.permissionMode ?? DEFAULT_ASSISTANT_CONTEXT_SETTINGS.permissionMode,
+    systemPrompt: initialPreferences?.systemPrompt ?? DEFAULT_ASSISTANT_CONTEXT_SETTINGS.systemPrompt,
+  };
+
+  const status = document.createElement("div");
+  status.className = "slp-assistant-status";
+  status.setAttribute("role", "status");
+  status.textContent = "";
+
+  const messages = document.createElement("div");
+  messages.className = "slp-assistant-messages";
+  messages.setAttribute("aria-live", "polite");
+  const empty = document.createElement("p");
+  empty.className = "slp-assistant-empty";
+  empty.textContent = "Chiedi una spiegazione sul PDF attivo o sull’output del terminale.";
+  const pendingContainer = document.createElement("div");
+  pendingContainer.className = "slp-assistant-pending-list";
+  messages.append(empty, pendingContainer);
+
+  const composerHost = document.createElement("div");
+  composerHost.className = "copilot-composer";
+  const composerSurface = document.createElement("div");
+  composerSurface.className = "copilot-composer-surface";
+  const composerActions = document.createElement("div");
+  composerActions.className = "copilot-composer-actions";
+  const composerInput = document.createElement("textarea");
+  composerInput.className = "copilot-composer-input font-sans lh-no-drag";
+  composerInput.rows = 1;
+  composerInput.placeholder = "Fai una domanda…";
+  composerInput.setAttribute("aria-label", "Messaggio per l’assistente");
+  const dictationButton = document.createElement("button");
+  dictationButton.type = "button";
+  dictationButton.className = "copilot-btn-pill-mic lh-no-drag";
+  dictationButton.setAttribute("aria-label", "Avvia dettatura vocale");
+  dictationButton.title = "Dettatura vocale";
+  dictationButton.innerHTML =
+    '<svg width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><rect x="9" y="2" width="6" height="12" rx="3"/><path d="M5 10v1a7 7 0 0 0 14 0v-1M12 18v4m-4 0h8"/></svg>';
+  composerActions.appendChild(dictationButton);
+  composerSurface.append(composerInput, composerActions);
+  const composerFooter = document.createElement("div");
+  composerFooter.className = "copilot-composer-footer lh-no-drag";
+  composerFooter.append(modelHost, thinkingHost);
+  composerHost.append(composerSurface, composerFooter);
+  root.append(status, messages, composerHost);
+
+  fullscreenPortal = mountFullscreenPortal(root, "slp-assistant-fullscreen", signal, (isFullscreen) => {
+    fullscreenButton.title = isFullscreen ? "Esci da tutto schermo" : "Apri assistente a tutto schermo";
+    fullscreenButton.setAttribute("aria-label", fullscreenButton.title);
+    fullscreenButton.setAttribute("aria-pressed", String(isFullscreen));
+    fullscreenButton.innerHTML = isFullscreen
+      ? '<svg width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M8 3v5H3m13-5v5h5M3 16h5v5m13-5h-5v5"/></svg>'
+      : '<svg width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M8 3H5a2 2 0 0 0-2 2v3m13-5h3a2 2 0 0 1 2 2v3M3 16v3a2 2 0 0 0 2 2h3m13-5v3a2 2 0 0 1-2 2h-3"/></svg>';
+  });
+  fullscreenButton.addEventListener("click", () => {
+    fullscreenPortal?.setFullscreen(!fullscreenPortal.isFullscreen());
+  }, { signal });
+
+  const dictationHost = document.createElement("div");
+  dictationHost.style.display = "none";
+  dictationHost.setAttribute("aria-hidden", "true");
+  root.appendChild(dictationHost);
+
+  let modelValue: PluginModelValue | undefined = initialPreferences?.model;
+  let thinkingValue: PluginModelSpec["thinkingLevel"] = initialPreferences?.thinkingLevel as PluginModelSpec["thinkingLevel"];
+  let agentSessionId: string | undefined = initialPreferences?.agentSessionId;
+  let catalog: ModelCatalogResponse | null = null;
+  let busy = false;
+  let waitingForInput = false;
+  let draft = "";
+  let disposed = false;
+  let lastPendingKey = "";
+  let lastTerminalSessionId: SessionId | null = null;
+  const renderedEntries: AssistantEntry[] = [];
+  const commandActionHandles: Array<ReturnType<PluginFrontendContext["ui"]["mountButton"]>> = [];
+  const pendingActionHandles: Array<ReturnType<PluginFrontendContext["ui"]["mountButton"]>> = [];
+  const widgetAc = new AbortController();
+  const widgetSignal = AbortSignal.any ? AbortSignal.any([signal, widgetAc.signal]) : signal;
+
+  clearButton.addEventListener("click", () => {
+    void handleClearChat();
+  }, { signal: widgetSignal });
+
+  modelHost.addEventListener("click", () => {
+    if (!catalog || busy) return;
+    ctx.ui.openMenu(modelHost, {
+      label: "Seleziona modello",
+      preferredSide: "up",
+      items: catalog.models.map((model) => ({
+        key: `${model.provider}:${model.id}`,
+        label: `${model.name || model.id} · ${model.provider}`,
+        onSelect: () => selectModel(model),
+      })),
+    }, { signal: widgetSignal });
+  }, { signal: widgetSignal });
+
+  thinkingHost.addEventListener("click", () => {
+    if (!catalog || busy || !isReasoningModel()) return;
+    const selected = catalog.models.find((model) => model.provider === modelValue?.provider && model.id === modelValue.id);
+    if (!selected || selected.supportedLevels.length === 0) return;
+    ctx.ui.openMenu(thinkingHost, {
+      label: "Livello di ragionamento",
+      preferredSide: "up",
+      items: selected.supportedLevels.map((level) => ({
+        key: level,
+        label: level,
+        onSelect: () => {
+          thinkingValue = level;
+          syncModelControls();
+          publishPreferences();
+        },
+      })),
+    }, { signal: widgetSignal });
+  }, { signal: widgetSignal });
+
+  let dictationActive = false;
+  const dictationHandle = ctx.ui.mountDictation(dictationHost, {
+    onTranscript(text) {
+      draft = `${draft}${draft && !draft.endsWith(" ") ? " " : ""}${text}`;
+      composerInput.value = draft;
+      autoGrowComposer();
+    },
+    onStateChange(state) {
+      dictationActive = state.active;
+      dictationButton.classList.toggle("is-recording", state.active);
+      dictationButton.setAttribute("aria-pressed", String(state.active));
+      dictationButton.setAttribute("aria-label", state.active ? "Ferma dettatura" : "Avvia dettatura vocale");
+      dictationButton.title = state.error ?? (state.active ? "Ferma dettatura" : "Dettatura vocale");
+    },
+  }, { signal: widgetSignal });
+  dictationButton.addEventListener("click", () => dictationHandle.toggle());
+  composerInput.addEventListener("input", () => {
+    draft = composerInput.value;
+    autoGrowComposer();
+  });
+  composerInput.addEventListener("keydown", (event) => {
+    if (event.key === "Enter" && !event.shiftKey) {
+      event.preventDefault();
+      void send();
+    } else if (event.key === "Escape" && busy) {
+      event.preventDefault();
+      void stop();
+    }
+  });
+
+  const unsubscribe = ctx.onNotification((event) => {
+    if (event.topic !== "ai-agent-snapshot") return;
+    const snapshot = event.data as ProjectedAgentSnapshot;
+    if (!snapshot || snapshot.sessionId !== agentSessionId) return;
+    applySnapshot(snapshot);
+  });
+
+  void ctx.call<ModelCatalogResponse>("ai-get-model-catalog").then((result) => {
+    if (signal.aborted) return;
+    catalog = result;
+    const preferred = modelValue ?? result.defaults?.model;
+    const available = (preferred && result.models.find((m) => m.provider === preferred.provider && m.id === preferred.id))
+      ?? result.models[0];
+    if (available) {
+      modelValue = { provider: available.provider, id: available.id };
+      const preferredThinking = initialPreferences?.thinkingLevel as PluginModelSpec["thinkingLevel"] ?? result.defaults?.thinkingLevel;
+      thinkingValue = preferredThinking && available.supportedLevels.includes(preferredThinking)
+        ? preferredThinking
+        : available.supportedLevels.includes("medium") ? "medium" : available.supportedLevels[0];
+      syncModelControls();
+      publishPreferences();
+    } else {
+      updateStatus("Nessun modello AI disponibile nel catalogo LearnHarness.");
+    }
+  }).catch((error: unknown) => {
+    updateStatus(`Catalogo modelli non disponibile: ${error instanceof Error ? error.message : String(error)}`);
+  });
+
+  void ctx.call<{ ok: boolean; snapshot?: ProjectedAgentSnapshot }>("ai-agent-init", {
+    sessionId: agentSessionId,
+  }).then((result) => {
+    if (signal.aborted || !result.ok || !result.snapshot) return;
+    const changed = agentSessionId !== result.snapshot.sessionId;
+    agentSessionId = result.snapshot.sessionId;
+    if (changed) publishPreferences();
+    applySnapshot(result.snapshot);
+  }).catch((error: unknown) => {
+    if (!signal.aborted) {
+      updateStatus(`Sessione assistente non disponibile: ${error instanceof Error ? error.message : String(error)}`);
+    }
+  });
+
+  function disposeEntry(entry: AssistantEntry): void {
+    entry.markdown?.dispose();
+    entry.element.remove();
+  }
+
+  function createEntry(role: "user" | "assistant", text: string, toolsUsed?: string[]): AssistantEntry {
+    const entryEl = document.createElement("article");
+    entryEl.className = `slp-assistant-message slp-assistant-message--${role}`;
+    if (role === "user") {
+      entryEl.textContent = text;
+      messages.insertBefore(entryEl, pendingContainer);
+      return { role, text, toolsKey: "", element: entryEl };
+    }
+    const toolsHost = document.createElement("div");
+    toolsHost.className = "slp-assistant-tools";
+    const markdownHost = document.createElement("div");
+    markdownHost.className = "slp-assistant-markdown";
+    const actionHost = document.createElement("div");
+    actionHost.className = "slp-assistant-command-actions";
+    entryEl.append(toolsHost, markdownHost, actionHost);
+    const md = ctx.ui.mountMarkdown(markdownHost, { text }, { signal: widgetSignal });
+    messages.insertBefore(entryEl, pendingContainer);
+    const entry: AssistantEntry = {
+      role,
+      text,
+      toolsKey: "",
+      element: entryEl,
+      markdown: md,
+      toolsHost,
+      actionHost,
+      terminalSessionId: lastTerminalSessionId ?? getTerminalCommandTarget()?.getSessionId() ?? null,
+    };
+    syncToolsUsed(entry, toolsUsed ?? []);
+    return entry;
+  }
+
+  function syncToolsUsed(entry: AssistantEntry, toolsUsed: string[]): void {
+    if (!entry.toolsHost) return;
+    const key = toolsUsed.join(",");
+    if (entry.toolsKey === key) return;
+    entry.toolsKey = key;
+    entry.toolsHost.innerHTML = "";
+    if (toolsUsed.length === 0) {
+      entry.toolsHost.hidden = true;
+      return;
+    }
+    entry.toolsHost.hidden = false;
+    for (const toolName of toolsUsed) {
+      const badge = document.createElement("span");
+      badge.className = "slp-assistant-tool-badge";
+      badge.textContent = formatToolLabel(toolName);
+      entry.toolsHost.appendChild(badge);
+    }
+  }
+
+  function applySnapshot(snapshot: ProjectedAgentSnapshot): void {
+    if (disposed) return;
+    busy = snapshot.status === "running";
+    waitingForInput = snapshot.status === "waiting" && snapshot.pendingCommands.length > 0;
+    dictationButton.disabled = busy;
+    syncModelControls();
+
+    if (snapshot.status === "running") {
+      updateStatus(snapshot.activeTool ? `Esecuzione ${formatToolLabel(snapshot.activeTool)}…` : "Generazione in corso…");
+    } else if (waitingForInput) {
+      updateStatus("In attesa di conferma per eseguire il comando.");
+    } else if (snapshot.status === "error") {
+      updateStatus(snapshot.error || "La generazione non è riuscita.");
+    } else if (snapshot.status === "interrupted") {
+      updateStatus(snapshot.error || "Generazione interrotta.");
+    } else {
+      updateStatus("");
+    }
+
+    const nextMessages = snapshot.messages;
+    let divergeIndex = renderedEntries.length;
+    for (let i = 0; i < Math.min(renderedEntries.length, nextMessages.length); i++) {
+      if (renderedEntries[i]!.role !== nextMessages[i]!.role) {
+        divergeIndex = i;
+        break;
+      }
+    }
+
+    if (divergeIndex < renderedEntries.length) {
+      const removed = renderedEntries.splice(divergeIndex);
+      for (const entry of removed) disposeEntry(entry);
+    }
+    while (renderedEntries.length > nextMessages.length) {
+      const removed = renderedEntries.pop();
+      if (removed) disposeEntry(removed);
+    }
+
+    for (let i = 0; i < nextMessages.length; i++) {
+      const msg = nextMessages[i]!;
+      let entry = renderedEntries[i];
+      if (!entry) {
+        entry = createEntry(msg.role, msg.text, msg.toolsUsed);
+        renderedEntries.push(entry);
+      } else if (msg.role === "user") {
+        if (entry.text !== msg.text) {
+          entry.text = msg.text;
+          entry.element.textContent = msg.text;
+        }
+      } else {
+        if (entry.text !== msg.text) {
+          entry.text = msg.text;
+          entry.markdown?.update({ text: msg.text });
+        }
+        syncToolsUsed(entry, msg.toolsUsed ?? []);
+      }
+
+      if (msg.role === "assistant" && !busy && msg.text && entry.actionRenderedForText !== msg.text) {
+        entry.actionRenderedForText = msg.text;
+        renderCommandActions(entry);
+      }
+    }
+
+    renderPendingCommands(snapshot.pendingCommands);
+
+    const hasContent = nextMessages.length > 0 || snapshot.pendingCommands.length > 0;
+    if (hasContent) {
+      if (empty.isConnected) empty.remove();
+    } else if (!empty.isConnected) {
+      messages.insertBefore(empty, pendingContainer);
+    }
+    clearButton.disabled = busy || !hasContent;
+
+    messages.scrollTop = messages.scrollHeight;
+  }
+
+  function renderPendingCommands(pending: ProjectedAgentSnapshot["pendingCommands"]): void {
+    const key = JSON.stringify(pending);
+    if (key === lastPendingKey) return;
+    lastPendingKey = key;
+    for (const handle of pendingActionHandles.splice(0)) handle.dispose();
+    pendingContainer.innerHTML = "";
+
+    for (const item of pending) {
+      const card = document.createElement("div");
+      card.className = "slp-assistant-pending-card";
+
+      const title = document.createElement("div");
+      title.className = "slp-assistant-pending-title";
+      title.textContent = "Conferma esecuzione comando";
+
+      const code = document.createElement("code");
+      code.className = "slp-assistant-pending-code";
+      code.textContent = item.command || "(comando vuoto)";
+
+      card.append(title, code);
+      if (item.reason) {
+        const reason = document.createElement("p");
+        reason.className = "slp-assistant-pending-reason";
+        reason.textContent = item.reason;
+        card.appendChild(reason);
+      }
+
+      const actions = document.createElement("div");
+      actions.className = "slp-assistant-pending-actions lh-no-drag";
+      card.appendChild(actions);
+      pendingContainer.appendChild(card);
+
+      let settled = false;
+      let approveHandle: ReturnType<PluginFrontendContext["ui"]["mountButton"]>;
+      let rejectHandle: ReturnType<PluginFrontendContext["ui"]["mountButton"]>;
+
+      const submitDecision = async (approved: boolean) => {
+        if (settled || !agentSessionId) return;
+        settled = true;
+        approveHandle.update({ disabled: true });
+        rejectHandle.update({ disabled: true });
+        updateStatus(approved ? "Esecuzione comando in corso…" : "Comando rifiutato…");
+        try {
+          const result = await ctx.call<{ ok: boolean; error?: string; snapshot?: ProjectedAgentSnapshot }>(
+            "ai-agent-answer",
+            {
+              sessionId: agentSessionId,
+              toolCallId: item.toolCallId,
+              approved,
+              requestId: crypto.randomUUID(),
+              containerId: getTargetContainerId?.(),
+            },
+          );
+          if (result.ok && result.snapshot) {
+            applySnapshot(result.snapshot);
+          } else if (!result.ok) {
+            updateStatus(result.error || "Impossibile inviare la risposta.");
+          }
+        } catch (error) {
+          updateStatus(error instanceof Error ? error.message : String(error));
+        }
+      };
+
+      approveHandle = ctx.ui.mountButton(actions, {
+        label: "Esegui",
+        variant: "default",
+        size: "xs",
+        onClick: () => void submitDecision(true),
+      }, { signal: widgetSignal });
+
+      rejectHandle = ctx.ui.mountButton(actions, {
+        label: "Rifiuta",
+        variant: "outline",
+        size: "xs",
+        onClick: () => void submitDecision(false),
+      }, { signal: widgetSignal });
+
+      pendingActionHandles.push(approveHandle, rejectHandle);
+    }
+  }
+
+  async function handleClearChat(): Promise<void> {
+    if (busy) return;
+    const confirmed = await confirmAction(
+      ctx,
+      widgetSignal,
+      "Cancella chat",
+      "Vuoi cancellare la cronologia di questa chat e iniziarne una nuova?",
+      "Cancella",
+      true,
+    );
+    if (!confirmed || disposed) return;
+    try {
+      const result = await ctx.call<{ ok: boolean; snapshot?: ProjectedAgentSnapshot }>("ai-agent-reset", {
+        sessionId: agentSessionId,
+      });
+      if (result.ok && result.snapshot) {
+        agentSessionId = result.snapshot.sessionId;
+        publishPreferences();
+        for (const entry of renderedEntries.splice(0)) disposeEntry(entry);
+        for (const handle of commandActionHandles.splice(0)) handle.dispose();
+        lastPendingKey = "";
+        applySnapshot(result.snapshot);
+      }
+    } catch (error) {
+      updateStatus(error instanceof Error ? error.message : String(error));
+    }
+  }
+
+  function getPreferences(): AssistantPreferences {
+    return {
+      model: modelValue,
+      thinkingLevel: thinkingValue,
+      includePdf: contextSettings.includePdf,
+      includeTerminal: contextSettings.includeTerminal,
+      permissionMode: contextSettings.permissionMode,
+      systemPrompt: contextSettings.systemPrompt,
+      agentSessionId,
+    };
+  }
+
+  function setContextSettings(settings: AssistantContextSettings): void {
+    contextSettings = settings;
+  }
+
+  function renderCommandActions(entry: AssistantEntry): void {
+    if (!entry.actionHost) return;
+    entry.actionHost.innerHTML = "";
+    const commands = extractShellCommandSuggestions(entry.text);
+    if (commands.length === 0) return;
+    const label = document.createElement("div");
+    label.className = "slp-assistant-actions-title";
+    label.textContent = "Comandi suggeriti · inserisci manualmente nel terminale";
+    entry.actionHost.appendChild(label);
+
+    for (const suggestion of commands) {
+      const row = document.createElement("div");
+      row.className = "slp-assistant-command-row";
+      const code = document.createElement("code");
+      code.textContent = suggestion.command;
+      row.appendChild(code);
+      const controls = document.createElement("div");
+      controls.className = "slp-assistant-command-controls";
+      const feedback = document.createElement("span");
+      feedback.className = "slp-assistant-command-feedback";
+      row.append(controls, feedback);
+      entry.actionHost.appendChild(row);
+
+      const copyHandle = ctx.ui.mountButton(controls, {
+        label: "Copia",
+        variant: "outline",
+        size: "xs",
+        onClick: async () => {
+          try {
+            if (!navigator.clipboard?.writeText) throw new Error("Clipboard non disponibile.");
+            await navigator.clipboard.writeText(suggestion.command);
+            feedback.textContent = "Comando copiato.";
+          } catch (error) {
+            feedback.textContent = error instanceof Error ? error.message : "Copia non riuscita.";
+          }
+        },
+      }, { signal: widgetSignal });
+      commandActionHandles.push(copyHandle);
+
+      const expectedSessionId = entry.terminalSessionId ?? null;
+      const activeSessionId = getTerminalCommandTarget()?.getSessionId() ?? null;
+      const insertValidation = validateInsertableCommand(suggestion.command);
+      const insertHandle = ctx.ui.mountButton(controls, {
+        label: "Inserisci nel terminale",
+        variant: "secondary",
+        size: "xs",
+        disabled: !expectedSessionId || activeSessionId !== expectedSessionId || !insertValidation.ok,
+        title: !expectedSessionId
+          ? "Apri una sessione terminale pronta per inserire il comando."
+          : activeSessionId !== expectedSessionId
+            ? "La sessione è cambiata dopo la richiesta. Non inserire questo comando; invia una nuova domanda."
+            : insertValidation.ok ? "Inserisce il comando senza inviarlo." : insertValidation.reason,
+        onClick: () => {
+          if (!expectedSessionId) return;
+          const terminal = getTerminalCommandTarget();
+          if (!terminal) {
+            feedback.textContent = "Apri una sessione terminale prima di inserire il comando.";
+            return;
+          }
+          const result = terminal.insertText(suggestion.command, expectedSessionId);
+          feedback.textContent = result.ok ? "Inserito senza invio." : result.error ?? "Inserimento non riuscito.";
+        },
+      }, { signal: widgetSignal });
+      commandActionHandles.push(insertHandle);
+    }
+  }
+
+  function publishPreferences(): void {
+    onPreferencesChange?.(getPreferences());
+  }
+
+  function assembleContext(question: string) {
+    const pdfContext = getPdfContext();
+    const terminalContext = getTerminalContext();
+    const built = buildAssistantPrompt({
+      question,
+      includePdf: contextSettings.includePdf,
+      includeTerminal: contextSettings.includeTerminal,
+      systemPrompt: contextSettings.systemPrompt,
+      pdf: pdfContext ? {
+        name: pdfContext.name,
+        visiblePages: pdfContext.visiblePages,
+        totalPages: pdfContext.totalPages,
+        text: pdfContext.visibleText,
+        hasText: pdfContext.visibleText ? true : null,
+      } : undefined,
+      terminal: terminalContext ?? undefined,
+    });
+    return { built, pdfContext };
+  }
+
+  function autoGrowComposer(): void {
+    composerInput.style.height = "auto";
+    const scrollHeight = composerInput.scrollHeight;
+    composerInput.style.height = `${scrollHeight}px`;
+    composerInput.style.overflowY = composerInput.scrollHeight > 160 ? "auto" : "hidden";
+  }
+
+  async function send(): Promise<void> {
+    if (busy || waitingForInput || !agentSessionId) return;
+    if (dictationActive) {
+      try {
+        await dictationHandle.finish();
+      } catch (error) {
+        updateStatus(error instanceof Error ? error.message : "Dettatura non disponibile.");
+        return;
+      }
+    }
+    const question = draft.trim();
+    if (!question || !modelValue) return;
+
+    const { built, pdfContext } = assembleContext(question);
+    lastTerminalSessionId = getTerminalCommandTarget()?.getSessionId() ?? null;
+    busy = true;
+    draft = "";
+    composerInput.value = "";
+    autoGrowComposer();
+    dictationButton.disabled = true;
+    syncModelControls();
+    updateStatus("Generazione in corso…");
+
+    try {
+      const result = await ctx.call<{ ok: boolean; error?: string; snapshot?: ProjectedAgentSnapshot }>("ai-agent-send", {
+        sessionId: agentSessionId,
+        requestId: crypto.randomUUID(),
+        model: modelValue,
+        thinkingLevel: thinkingValue,
+        userMessage: built.userMessage,
+        workspaceId,
+        activePdfTabId: pdfContext?.tabId,
+        activePdfName: pdfContext?.name,
+        containerId: getTargetContainerId?.(),
+      });
+      if (result.ok && result.snapshot) {
+        applySnapshot(result.snapshot);
+      } else if (!result.ok) {
+        busy = false;
+        dictationButton.disabled = false;
+        syncModelControls();
+        updateStatus(result.error || "La richiesta non è stata avviata.");
+      }
+    } catch (error) {
+      busy = false;
+      dictationButton.disabled = false;
+      syncModelControls();
+      updateStatus(error instanceof Error ? error.message : String(error));
+    }
+  }
+
+  async function stop(): Promise<void> {
+    if (!agentSessionId) return;
+    await ctx.call("ai-agent-abort", { sessionId: agentSessionId }).catch(() => undefined);
+  }
+
+  function isReasoningModel(): boolean {
+    return Boolean(catalog?.models.some((m) => m.provider === modelValue?.provider && m.id === modelValue?.id && m.reasoning));
+  }
+
+  function selectModel(model: ModelCatalogResponse["models"][number]): void {
+    modelValue = { provider: model.provider, id: model.id };
+    if (!model.reasoning) {
+      thinkingValue = undefined;
+    } else if (!thinkingValue || !model.supportedLevels.includes(thinkingValue)) {
+      thinkingValue = model.supportedLevels.includes("medium") ? "medium" : model.supportedLevels[0];
+    }
+    syncModelControls();
+    publishPreferences();
+  }
+
+  function syncModelControls(): void {
+    modelLabel.textContent = modelValue?.id ?? "Modello";
+    modelHost.title = modelValue ? `${modelValue.provider} · ${modelValue.id}` : "Seleziona modello";
+    modelHost.disabled = !catalog || busy;
+    thinkingLabel.textContent = thinkingValue ?? "off";
+    const selected = catalog?.models.find((model) => model.provider === modelValue?.provider && model.id === modelValue?.id);
+    thinkingHost.disabled = busy || !selected?.reasoning || selected.supportedLevels.length === 0;
+  }
+
+  function updateStatus(override?: string): void {
+    status.textContent = override ?? "";
+  }
+
+  function dispose(): void {
+    if (disposed) return;
+    disposed = true;
+    fullscreenPortal?.dispose();
+    widgetAc.abort();
+    unsubscribe();
+    dictationHandle.dispose();
+    for (const entry of renderedEntries) entry.markdown?.dispose();
+    for (const handle of commandActionHandles) handle.dispose();
+    for (const handle of pendingActionHandles) handle.dispose();
+    root.remove();
+  }
+
+  signal.addEventListener("abort", dispose, { once: true });
+  return { dispose, getPreferences, setContextSettings };
+}

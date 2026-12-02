@@ -1,0 +1,2155 @@
+@import "../../shared/plugin-base.css";
+
+/* ================================================================== */
+/* ShellDesk – scoped to .lh-root to prevent host CSS leakage          */
+/* ================================================================== */
+
+/* ------------------------------------------------------------------ */
+/* Workspace root                                                       */
+/* ------------------------------------------------------------------ */
+.lh-root.shelldesk-root {
+  position: relative;
+  display: flex;
+  flex-direction: column;
+  flex: 1 1 0;
+  min-width: 0;
+  min-height: 0;
+  height: 100dvh;
+  min-height: 100dvh;
+  overflow: hidden;
+}
+
+.lh-root .cm-status-bar {
+  position: relative;
+  z-index: 2;
+}
+
+.lh-root .slp-status-sidebar-toggle {
+  display: inline-flex;
+  flex: 0 0 0;
+  width: 0;
+  margin-right: -8px;
+  overflow: hidden;
+  opacity: 0;
+  transform: translateX(-8px);
+  pointer-events: none;
+  transition: width 200ms ease, flex-basis 200ms ease, margin-right 200ms ease, opacity 180ms ease, transform 220ms cubic-bezier(0.2, 0.8, 0.2, 1);
+}
+
+.lh-root .slp-status-sidebar-toggle.is-visible {
+  flex-basis: 32px;
+  width: 32px;
+  margin-right: 0;
+  opacity: 1;
+  transform: translateX(0);
+  pointer-events: auto;
+}
+
+/* ------------------------------------------------------------------ */
+/* Terminal Panel – floating Copilot-style (4 states)                  */
+/* ------------------------------------------------------------------ */
+
+.lh-root.slp-terminal-portal {
+  position: fixed;
+  inset: 0;
+  z-index: 10000;
+  width: 100%;
+  height: 100%;
+  min-height: 0;
+  overflow: visible;
+  background: transparent;
+  pointer-events: none;
+}
+
+/*
+ * No CSS keyframes with `forwards` to avoid specificity lock.
+ * State transitions use data-state attribute + CSS custom properties.
+ */
+
+.lh-root .slp-terminal-panel {
+  --slp-panel-radius: 14px;
+  --slp-panel-bg: color-mix(in srgb, var(--card) 95%, transparent);
+  --slp-panel-border: 1px solid var(--border);
+  --slp-panel-shadow: 0 8px 32px rgba(0, 0, 0, 0.35), 0 2px 8px rgba(0, 0, 0, 0.2);
+
+  position: fixed;
+  bottom: 24px;
+  left: var(--slp-workspace-center-x, 50vw);
+  right: auto;
+  transform: translateX(-50%);
+  z-index: 9999;
+  background: var(--slp-panel-bg);
+  border: var(--slp-panel-border);
+  border-radius: var(--slp-panel-radius);
+  box-shadow: var(--slp-panel-shadow);
+  backdrop-filter: blur(16px);
+  -webkit-backdrop-filter: blur(16px);
+  display: flex;
+  flex-direction: column;
+  overflow: hidden;
+  pointer-events: auto;
+
+  /* Spring-like transition — matches Copilot pill feel */
+  transition:
+    width 0.24s cubic-bezier(0.16, 1, 0.3, 1),
+    height 0.24s cubic-bezier(0.16, 1, 0.3, 1),
+    border-radius 0.24s cubic-bezier(0.16, 1, 0.3, 1),
+    bottom 0.24s cubic-bezier(0.16, 1, 0.3, 1),
+    transform 0.24s cubic-bezier(0.16, 1, 0.3, 1),
+    right 0.24s cubic-bezier(0.16, 1, 0.3, 1),
+    top 0.24s cubic-bezier(0.16, 1, 0.3, 1),
+    left 0.24s cubic-bezier(0.16, 1, 0.3, 1),
+    box-shadow 0.18s ease,
+    opacity 0.18s ease;
+
+  /* Pill state: compact bar */
+  width: 280px;
+  height: 44px;
+  cursor: pointer;
+}
+
+/* Expanded state: floating window */
+.lh-root .slp-terminal-panel[data-state="expanded"] {
+  width: min(640px, calc(var(--slp-workspace-width, 100vw) - 48px));
+  height: min(400px, calc(var(--slp-workspace-height, 100dvh) - 48px));
+  bottom: 24px;
+  left: var(--slp-workspace-center-x, 50vw);
+  right: auto;
+  transform: translateX(-50%);
+  border-radius: var(--slp-panel-radius);
+  cursor: default;
+}
+
+/* the panel morphs into a circular launcher before it is hidden. */
+.lh-root .slp-terminal-panel[data-state="minimizing"] {
+  width: 44px;
+  height: 44px;
+  left: var(--slp-bubble-x, calc(100vw - 42px));
+  right: auto;
+  top: var(--slp-bubble-y, calc(100dvh - 42px));
+  bottom: auto;
+  transform: translate(-50%, -50%);
+  border-radius: 22px;
+  background: color-mix(in srgb, var(--card) 92%, transparent);
+  box-shadow: var(--lh-shadow-lg, 0 8px 24px -8px rgba(0, 0, 0, 0.25));
+  pointer-events: none;
+}
+
+.lh-root .slp-terminal-panel[data-state="minimized"] {
+  display: none;
+}
+
+.lh-root .slp-terminal-panel[data-state="restoring"] {
+  display: flex;
+  width: 44px;
+  height: 44px;
+  left: var(--slp-bubble-x, calc(100vw - 42px));
+  right: auto;
+  top: var(--slp-bubble-y, calc(100dvh - 42px));
+  bottom: auto;
+  transform: translate(-50%, -50%);
+  border-radius: 22px;
+  background: color-mix(in srgb, var(--card) 92%, transparent);
+  box-shadow: var(--lh-shadow-lg, 0 8px 24px -8px rgba(0, 0, 0, 0.25));
+  opacity: 0.92;
+}
+
+.lh-root .slp-terminal-panel[data-state="minimizing"] .slp-tp-toolbar,
+.lh-root .slp-terminal-panel[data-state="restoring"] .slp-tp-toolbar,
+.lh-root .slp-terminal-panel[data-state="restoring"] .slp-tp-xterm {
+  opacity: 0;
+  pointer-events: none;
+}
+
+.lh-root .slp-terminal-minimized {
+  position: fixed;
+  left: var(--slp-bubble-x, calc(100vw - 42px));
+  top: var(--slp-bubble-y, calc(100dvh - 42px));
+  right: auto;
+  bottom: auto;
+  z-index: 40;
+  pointer-events: auto;
+  transform: translate(-50%, -50%);
+  transition: left 0.2s cubic-bezier(0.16, 1, 0.3, 1), top 0.2s cubic-bezier(0.16, 1, 0.3, 1);
+  animation: slp-terminal-bubble-enter 0.18s cubic-bezier(0.16, 1, 0.3, 1);
+}
+
+.lh-root .slp-terminal-minimized.is-dragging {
+  transition: none;
+}
+
+.lh-root .slp-terminal-minimized.is-dragging .slp-terminal-bubble {
+  cursor: grabbing;
+  transition: none;
+}
+
+.lh-root .slp-terminal-bubble {
+  position: relative;
+  display: flex;
+  align-items: center;
+  justify-content: center;
+  width: 44px;
+  height: 44px;
+  padding: 0;
+  border: 1px solid var(--border);
+  border-radius: 9999px;
+  background: color-mix(in srgb, var(--card) 92%, transparent);
+  color: var(--muted-foreground);
+  box-shadow: var(--lh-shadow-lg, 0 8px 24px -8px rgba(0, 0, 0, 0.25));
+  backdrop-filter: blur(8px);
+  -webkit-backdrop-filter: blur(8px);
+  cursor: grab;
+  outline: none;
+  touch-action: none;
+  user-select: none;
+  transition: transform 0.2s cubic-bezier(0.16, 1, 0.3, 1), background-color 0.15s ease, border-color 0.15s ease, color 0.15s ease, box-shadow 0.2s ease;
+  -webkit-app-region: no-drag;
+}
+
+.lh-root .slp-terminal-bubble svg {
+  width: 20px;
+  height: 20px;
+}
+
+.lh-root .slp-terminal-bubble:hover {
+  transform: scale(1.06);
+  border-color: color-mix(in srgb, var(--foreground) 25%, var(--border));
+  background: var(--accent);
+  color: var(--foreground);
+}
+
+.lh-root .slp-terminal-bubble:active {
+  transform: scale(0.95);
+}
+
+.lh-root .slp-terminal-bubble.is-press-ready {
+  transform: scale(0.93);
+  border-color: color-mix(in srgb, var(--foreground) 25%, var(--border));
+}
+
+.lh-root .slp-terminal-bubble:focus-visible {
+  border-color: color-mix(in srgb, var(--foreground) 25%, var(--border));
+}
+
+@keyframes slp-terminal-bubble-enter {
+  0% {
+    opacity: 0;
+    transform: translate(-50%, -50%) scale(0.7) translateY(8px);
+  }
+  100% {
+    opacity: 1;
+    transform: translate(-50%, -50%) scale(1) translateY(0);
+  }
+}
+
+/* Fullscreen: fills the workspace */
+.lh-root .slp-terminal-panel[data-state="fullscreen"] {
+  position: fixed;
+  top: auto;
+  left: var(--slp-workspace-center-x, 50vw);
+  right: auto;
+  bottom: calc(100dvh - var(--slp-workspace-top, 0px) - var(--slp-workspace-height, 100dvh));
+  transform: translateX(-50%);
+  width: var(--slp-workspace-width, 100vw);
+  height: var(--slp-workspace-height, 100dvh);
+  border-radius: 0;
+  box-shadow: none;
+  cursor: default;
+}
+
+@keyframes slp-fullscreen-open {
+  from {
+    bottom: 24px;
+    left: var(--slp-workspace-center-x, 50vw);
+    transform: translateX(-50%);
+    width: min(640px, calc(var(--slp-workspace-width, 100vw) - 48px));
+    height: min(400px, calc(var(--slp-workspace-height, 100dvh) - 48px));
+    border-radius: var(--slp-panel-radius);
+    box-shadow: var(--slp-panel-shadow);
+  }
+  to {
+    bottom: calc(100dvh - var(--slp-workspace-top, 0px) - var(--slp-workspace-height, 100dvh));
+    left: var(--slp-workspace-center-x, 50vw);
+    transform: translateX(-50%);
+    width: var(--slp-workspace-width, 100vw);
+    height: var(--slp-workspace-height, 100dvh);
+    border-radius: 0;
+    box-shadow: none;
+  }
+}
+
+.lh-root .slp-terminal-panel.slp-entering-fullscreen {
+  transition: none;
+  animation: slp-fullscreen-open 0.34s cubic-bezier(0.16, 1, 0.3, 1);
+}
+
+@media (prefers-reduced-motion: reduce) {
+  .lh-root .slp-terminal-panel {
+    transition: none;
+  }
+
+  .lh-root .slp-terminal-panel.slp-entering-fullscreen,
+  .lh-root .slp-terminal-minimized {
+    animation: none;
+  }
+
+  .lh-root .slp-terminal-bubble,
+  .lh-root .slp-terminal-minimized {
+    transition: none;
+  }
+}
+
+/* ------------------------------------------------------------------ */
+/* Toolbar                                                              */
+/* ------------------------------------------------------------------ */
+.lh-root .slp-tp-toolbar {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  padding: 0 12px;
+  height: 44px;
+  min-height: 44px;
+  flex-shrink: 0;
+  user-select: none;
+  transition: opacity 0.16s ease;
+  -webkit-app-region: drag; /* draggable by default */
+  cursor: grab;
+}
+
+.lh-root .slp-terminal-panel[data-state="pill"] .slp-tp-toolbar,
+.lh-root .slp-terminal-panel[data-state="minimized"] .slp-tp-toolbar {
+  -webkit-app-region: no-drag;
+  cursor: pointer;
+}
+
+.lh-root .slp-terminal-panel[data-state="fullscreen"] .slp-tp-toolbar {
+  -webkit-app-region: no-drag;
+  cursor: default;
+}
+
+.lh-root .slp-tp-title {
+  display: flex;
+  align-items: center;
+  gap: 6px;
+  flex: 1;
+  min-width: 0;
+  color: var(--primary);
+  font-size: var(--text-sm, 12.5px);
+  font-family: var(--font-mono, monospace);
+  white-space: nowrap;
+  overflow: hidden;
+  text-overflow: ellipsis;
+}
+
+.lh-root .slp-tp-target {
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+
+/* Status dot */
+.lh-root .slp-tp-dot {
+  width: 7px;
+  height: 7px;
+  border-radius: 50%;
+  flex-shrink: 0;
+  transition: background-color 0.2s ease;
+}
+
+.lh-root .slp-tp-dot--starting { background: var(--lh-warning); }
+.lh-root .slp-tp-dot--ready    { background: var(--lh-success); }
+.lh-root .slp-tp-dot--closed   { background: var(--muted-foreground); }
+.lh-root .slp-tp-dot--error    { background: var(--lh-error); }
+
+/* Action buttons */
+.lh-root .slp-tp-actions {
+  display: flex;
+  align-items: center;
+  gap: 2px;
+  -webkit-app-region: no-drag;
+}
+
+.lh-root .slp-tp-btn {
+  display: flex;
+  align-items: center;
+  justify-content: center;
+  width: 28px;
+  height: 28px;
+  border: none;
+  background: transparent;
+  color: var(--muted-foreground);
+  border-radius: var(--radius-sm, 4px);
+  cursor: pointer;
+  padding: 0;
+  transition: background-color 0.12s ease, color 0.12s ease;
+  -webkit-app-region: no-drag;
+}
+
+.lh-root .slp-tp-btn:hover {
+  background: var(--accent);
+  color: var(--primary);
+}
+
+.lh-root .slp-tp-btn:focus,
+.lh-root .slp-tp-btn:focus-visible {
+  outline: none;
+  border-color: color-mix(in srgb, var(--foreground) 25%, var(--border));
+}
+
+/* ------------------------------------------------------------------ */
+/* xterm.js container                                                   */
+/* ------------------------------------------------------------------ */
+.lh-root .slp-tp-xterm {
+  flex: 1;
+  display: flex;
+  flex-direction: column;
+  overflow: hidden;
+  padding: 4px 8px 8px;
+  /* xterm.js needs a defined height */
+  min-height: 0;
+  transition: opacity 0.16s ease;
+}
+
+.lh-root .slp-tp-xterm .xterm {
+  position: relative;
+  flex: 1;
+  min-width: 0;
+  min-height: 0;
+  user-select: none;
+  -webkit-user-select: none;
+  cursor: text;
+}
+
+.lh-root .slp-tp-xterm .xterm-helpers {
+  position: absolute;
+  top: 0;
+  z-index: 5;
+}
+
+.lh-root .slp-tp-xterm .xterm-helper-textarea {
+  position: absolute;
+  top: 0;
+  left: -9999em;
+  z-index: -5;
+  width: 0;
+  height: 0;
+  margin: 0;
+  padding: 0;
+  overflow: hidden;
+  resize: none;
+  border: 0;
+  opacity: 0;
+  white-space: nowrap;
+}
+
+.lh-root .slp-tp-xterm .xterm-screen {
+  position: relative;
+}
+
+.lh-root .slp-tp-xterm .xterm-viewport {
+  position: absolute;
+  inset: 0;
+  overflow-x: hidden;
+  overflow-y: auto;
+  cursor: default;
+  background: transparent;
+}
+
+.lh-root .slp-tp-xterm .xterm-scroll-area {
+  visibility: hidden;
+}
+
+/* xterm scrollbar styling */
+.lh-root .slp-tp-xterm .xterm-viewport {
+  scrollbar-width: thin;
+  scrollbar-color: var(--border) transparent;
+}
+
+/* xterm transparent background to inherit panel bg */
+.lh-root .slp-tp-xterm .xterm-screen canvas {
+  border-radius: 4px;
+}
+
+.lh-root .slp-tp-xterm .xterm-char-measure-element {
+  display: inline-block;
+  visibility: hidden;
+  position: absolute;
+  top: 0;
+  left: -9999em;
+  line-height: normal;
+}
+
+/* Hide xterm when in pill/minimized state */
+.lh-root .slp-terminal-panel[data-state="pill"] .slp-tp-xterm,
+.lh-root .slp-terminal-panel[data-state="minimized"] .slp-tp-xterm {
+  display: none;
+}
+
+/* ------------------------------------------------------------------ */
+/* Connection chooser                                                   */
+/* ------------------------------------------------------------------ */
+.lh-root .slp-connection-manager {
+  box-sizing: border-box;
+  flex: 1 1 auto;
+  width: min(100%, 960px);
+  min-width: 0;
+  min-height: 0;
+  margin: 0 auto;
+  padding: 40px 24px;
+  display: flex;
+  flex-direction: column;
+  gap: 28px;
+  overflow-y: auto;
+  scrollbar-width: thin;
+  scrollbar-color: var(--border) transparent;
+}
+
+.lh-root .slp-connection-header {
+  display: flex;
+  flex-direction: column;
+  gap: 8px;
+}
+
+.lh-root .slp-connection-title {
+  margin: 0;
+  color: var(--foreground);
+  font-family: var(--font-title, Georgia, serif);
+  font-size: var(--text-2xl, 25px);
+  font-weight: var(--lh-heading-weight, 700);
+  line-height: 1.2;
+}
+
+.lh-root .slp-connection-description,
+.lh-root .slp-connection-card-description {
+  margin: 0;
+  color: var(--muted-foreground);
+  font-family: var(--font-sans, sans-serif);
+  font-size: var(--text-sm, 12.5px);
+  line-height: 1.5;
+}
+
+.lh-root .slp-connection-cards {
+  display: grid;
+  grid-template-columns: repeat(3, minmax(0, 1fr));
+  gap: 16px;
+}
+
+.lh-root .slp-connection-card {
+  min-width: 0;
+  display: flex;
+  flex-direction: column;
+  align-items: flex-start;
+  gap: 12px;
+  padding: 20px;
+  border: 1px solid var(--border);
+  border-radius: var(--radius-lg, 12px);
+  background: var(--card);
+  transition: border-color 160ms ease, background-color 160ms ease;
+}
+
+.lh-root .slp-connection-card:hover {
+  border-color: color-mix(in srgb, var(--foreground) 25%, var(--border));
+  background: color-mix(in srgb, var(--card) 72%, var(--accent));
+}
+
+.lh-root .slp-connection-card-heading {
+  display: flex;
+  align-items: center;
+  gap: 12px;
+  color: var(--primary);
+}
+
+.lh-root .slp-connection-card-icon {
+  width: 20px;
+  height: 20px;
+  color: var(--muted-foreground);
+}
+
+.lh-root .slp-connection-card-title,
+.lh-root .slp-saved-connections-title {
+  margin: 0;
+  color: var(--foreground);
+  font-family: var(--font-title, Georgia, serif);
+  font-size: var(--text-lg, 16px);
+  font-weight: var(--lh-heading-weight, 700);
+  line-height: 1.4;
+}
+
+.lh-root .slp-connection-card-description {
+  min-height: 40px;
+}
+
+.lh-root .slp-connection-card-action {
+  display: inline-flex;
+  margin-top: 4px;
+  -webkit-app-region: no-drag;
+}
+
+.lh-root .slp-saved-connections {
+  display: flex;
+  flex-direction: column;
+  gap: 12px;
+}
+
+.lh-root .slp-saved-connections-header {
+  display: flex;
+  align-items: center;
+  min-height: 32px;
+}
+
+.lh-root .slp-saved-connections-title {
+  font-size: var(--text-lg, 16px);
+}
+
+.lh-root .slp-connection-profile-list {
+  display: flex;
+  flex-direction: column;
+  gap: 8px;
+}
+
+.lh-root .slp-connection-profile {
+  min-width: 0;
+  display: flex;
+  align-items: center;
+  gap: 12px;
+  padding: 12px 16px;
+  border: 1px solid var(--border);
+  border-radius: var(--radius-lg, 12px);
+  background: var(--card);
+  transition: border-color 160ms ease, background-color 160ms ease;
+}
+
+.lh-root .slp-connection-profile:hover {
+  border-color: color-mix(in srgb, var(--foreground) 18%, var(--border));
+}
+
+.lh-root .slp-connection-profile-icon {
+  width: 20px;
+  height: 20px;
+  color: var(--muted-foreground);
+}
+
+.lh-root .slp-connection-profile-details {
+  flex: 1 1 auto;
+  min-width: 0;
+  display: flex;
+  flex-direction: column;
+  gap: 4px;
+}
+
+.lh-root .slp-connection-profile-name {
+  overflow: hidden;
+  color: var(--foreground);
+  font-size: var(--text-sm, 12.5px);
+  font-weight: 600;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+
+.lh-root .slp-connection-profile-endpoint {
+  overflow: hidden;
+  color: var(--muted-foreground);
+  font-family: var(--font-mono, monospace);
+  font-size: var(--text-xs, 11px);
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+
+.lh-root .slp-connection-profile-actions {
+  display: flex;
+  flex: 0 0 auto;
+  align-items: center;
+  gap: 8px;
+}
+
+.lh-root .slp-connection-empty {
+  margin: 0;
+  padding: 16px;
+  border: 1px dashed var(--border);
+  border-radius: var(--radius-md, 8px);
+  color: var(--muted-foreground);
+  font-size: var(--text-sm, 12.5px);
+  line-height: 1.5;
+}
+
+.lh-root .slp-connection-feedback {
+  padding: 12px 16px;
+  border: 1px solid color-mix(in srgb, var(--lh-error) 45%, var(--border));
+  border-radius: var(--radius-md, 8px);
+  color: var(--lh-error);
+  font-size: var(--text-sm, 12.5px);
+}
+
+/* ------------------------------------------------------------------ */
+/* Container picker dialog                                              */
+/* ------------------------------------------------------------------ */
+.lh-root.slp-container-picker {
+  box-sizing: border-box;
+  width: min(100%, 720px);
+  height: auto;
+  min-width: 0;
+  min-height: 0;
+  margin: 0 auto;
+  display: flex;
+  flex-direction: column;
+  gap: 12px;
+  background-color: transparent;
+}
+
+.lh-root .slp-container-picker-title {
+  margin: 0;
+  color: var(--foreground);
+  font-family: var(--font-title, Georgia, serif);
+  font-size: var(--text-xl, 20px);
+  font-weight: var(--lh-heading-weight, 700);
+  line-height: 1.3;
+}
+
+.lh-root .slp-container-picker-hint {
+  margin: 0;
+  color: var(--muted-foreground);
+  font-size: var(--text-sm, 12.5px);
+  line-height: 1.5;
+}
+
+.lh-root .slp-container-list {
+  max-height: min(56vh, 320px);
+  min-width: 0;
+  display: flex;
+  flex-direction: column;
+  gap: 8px;
+  overflow-y: auto;
+  scrollbar-width: thin;
+  scrollbar-color: var(--border) transparent;
+}
+
+.lh-root .slp-container-row {
+  box-sizing: border-box;
+  width: 100%;
+  min-width: 0;
+  display: grid;
+  grid-template-columns: minmax(0, 1fr) minmax(120px, 220px);
+  align-items: center;
+  gap: 16px;
+  padding: 12px 16px;
+  border: 1px solid var(--border);
+  border-radius: var(--radius-md, 8px);
+  background: var(--card);
+  color: var(--foreground);
+  font: inherit;
+  text-align: left;
+  cursor: pointer;
+  transition: background-color 140ms ease, border-color 140ms ease;
+  -webkit-app-region: no-drag;
+}
+
+.lh-root .slp-container-row:hover {
+  border-color: color-mix(in srgb, var(--foreground) 25%, var(--border));
+  background: var(--accent);
+}
+
+.lh-root .slp-container-row:focus-visible {
+  border-color: color-mix(in srgb, var(--foreground) 35%, var(--border));
+}
+
+.lh-root .slp-container-row-details {
+  min-width: 0;
+  display: grid;
+  grid-template-columns: minmax(0, 1fr) 104px;
+  align-items: center;
+  gap: 12px;
+}
+
+.lh-root .slp-container-row-name {
+  overflow: hidden;
+  color: var(--primary);
+  font-size: var(--text-sm, 12.5px);
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+
+.lh-root .slp-container-row-id {
+  overflow: hidden;
+  color: var(--muted-foreground);
+  font-family: var(--font-mono, monospace);
+  font-size: var(--text-xs, 11px);
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+
+.lh-root .slp-container-row-status {
+  justify-self: end;
+  max-width: 100%;
+  overflow: hidden;
+  color: var(--lh-success);
+  font-size: var(--text-xs, 11px);
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+
+.lh-root .slp-container-empty {
+  margin: 0;
+  padding: 16px;
+  border: 1px dashed var(--border);
+  border-radius: var(--radius-md, 8px);
+  color: var(--muted-foreground);
+  font-size: var(--text-sm, 12.5px);
+}
+
+.lh-root .slp-container-picker-footer {
+  display: flex;
+  justify-content: flex-end;
+  padding-top: 8px;
+  border-top: 1px solid var(--border);
+  -webkit-app-region: no-drag;
+}
+
+@media (max-width: 640px) {
+  .lh-root .slp-connection-manager {
+    padding: 24px 16px;
+  }
+
+  .lh-root .slp-connection-cards {
+    grid-template-columns: minmax(0, 1fr);
+  }
+
+  .lh-root .slp-connection-card-description {
+    min-height: 0;
+  }
+
+  .lh-root .slp-connection-profile {
+    flex-wrap: wrap;
+    padding: 12px;
+  }
+
+  .lh-root .slp-connection-profile-details {
+    flex-basis: calc(100% - 40px);
+  }
+
+  .lh-root .slp-connection-profile-actions {
+    width: 100%;
+    justify-content: flex-end;
+  }
+
+  .lh-root .slp-container-row {
+    grid-template-columns: minmax(0, 1fr);
+    gap: 8px;
+  }
+
+  .lh-root .slp-container-row-details {
+    grid-template-columns: minmax(0, 1fr) auto;
+  }
+
+  .lh-root .slp-container-row-id {
+    max-width: 104px;
+  }
+
+  .lh-root .slp-container-row-status {
+    justify-self: start;
+  }
+}
+
+/* ------------------------------------------------------------------ */
+/* Workspace area (behind the floating panel)                           */
+/* ------------------------------------------------------------------ */
+.lh-root .slp-workspace-area {
+  flex: 1;
+  min-height: 0;
+  display: flex;
+  overflow: hidden;
+  position: relative;
+}
+
+.lh-root .slp-workspace-placeholder {
+  flex: 1;
+  display: flex;
+  flex-direction: column;
+  align-items: center;
+  justify-content: center;
+  gap: 12px;
+  color: var(--muted-foreground);
+  font-size: var(--text-sm, 12.5px);
+  text-align: center;
+  padding: 48px;
+}
+
+.lh-root .slp-workspace-placeholder-title {
+  font-size: var(--text-lg, 16px);
+  font-family: var(--font-title, Georgia, serif);
+  font-weight: 700;
+  color: var(--primary);
+}
+
+.lh-root .slp-open-terminal-btn {
+  position: absolute;
+  right: 16px;
+  bottom: 16px;
+  z-index: 20;
+  height: 32px;
+  padding: 0 12px;
+  background: var(--card);
+  border: 1px solid var(--border);
+  border-radius: 9999px;
+  color: var(--primary);
+  font-size: var(--text-sm, 12.5px);
+  font-family: var(--font-sans, sans-serif);
+  cursor: pointer;
+  display: inline-flex;
+  align-items: center;
+  gap: 8px;
+  transition: background-color 0.12s ease;
+}
+
+.lh-root .slp-open-terminal-btn:hover {
+  background: var(--accent);
+}
+
+.lh-root .slp-open-terminal-btn:focus,
+.lh-root .slp-open-terminal-btn:focus-visible {
+  outline: none;
+}
+
+
+
+/* ================================================================== */
+/* Task 3 — PDF Workspace                                              */
+/* ================================================================== */
+
+.lh-root .slp-pdf-workspace {
+  display: flex;
+  flex-direction: column;
+  width: 100%;
+  height: 100%;
+  min-height: 0;
+  overflow: hidden;
+  background: var(--background);
+}
+
+/* Tab bar ---------------------------------------------------------- */
+.lh-root .slp-pdf-tabbar {
+  display: flex;
+  align-items: center;
+  gap: 0;
+  min-height: 36px;
+  height: 36px;
+  flex-shrink: 0;
+  background: var(--card);
+  border-bottom: 1px solid var(--border);
+  overflow-x: auto;
+  scrollbar-width: none;
+}
+
+.lh-root .slp-pdf-tabbar::-webkit-scrollbar { display: none; }
+
+.lh-root .slp-pdf-tablist {
+  display: flex;
+  align-items: center;
+  flex: 1;
+  min-width: 0;
+  overflow-x: auto;
+  scrollbar-width: none;
+  gap: 4px;
+  padding: 0 4px;
+}
+
+.lh-root .slp-pdf-tab-item {
+  box-sizing: border-box;
+  display: flex;
+  align-items: center;
+  flex: 1 1 180px;
+  flex-shrink: 1;
+  min-width: 64px;
+  max-width: 220px;
+  height: 40px;
+  overflow: hidden;
+  border: 1px solid color-mix(in srgb, var(--border) 55%, transparent);
+  border-radius: var(--radius-md, 8px) var(--radius-md, 8px) 0 0;
+  background: color-mix(in srgb, var(--background) 55%, var(--card));
+  transition: background 150ms ease, color 150ms ease, border-color 150ms ease;
+}
+
+.lh-root .slp-pdf-tab-item:hover {
+  background: var(--accent);
+  color: var(--primary);
+}
+
+.lh-root .slp-pdf-tab-item--active {
+  height: 40px;
+  border-color: color-mix(in srgb, var(--border) 70%, transparent);
+  background: var(--background);
+  color: var(--primary);
+}
+
+.lh-root .slp-pdf-tab {
+  box-sizing: border-box;
+  display: flex;
+  align-items: center;
+  gap: 4px;
+  flex: 1 1 auto;
+  min-width: 0;
+  height: 100%;
+  padding: 0 8px;
+  border: 0;
+  border-radius: inherit;
+  background: transparent;
+  border: 0;
+  color: var(--muted-foreground);
+  cursor: pointer;
+  font-size: var(--text-sm);
+  font-family: var(--font-sans);
+}
+
+.lh-root .slp-pdf-tab:hover {
+  color: var(--primary);
+}
+
+.lh-root .slp-pdf-tab--active {
+  height: 100%;
+  background: transparent;
+  color: var(--primary);
+  border: 0;
+}
+
+.lh-root .slp-pdf-tab-label {
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+  flex: 1;
+  min-width: 0;
+  pointer-events: none;
+}
+
+.lh-root .slp-pdf-tab-close {
+  flex-shrink: 0;
+  width: 24px;
+  height: 24px;
+  display: flex;
+  align-items: center;
+  justify-content: center;
+  border-radius: var(--radius-sm);
+  background: transparent;
+  border: none;
+  color: var(--muted-foreground);
+  cursor: pointer;
+  font-size: 14px;
+  line-height: 1;
+  opacity: 0;
+  transition: opacity 150ms ease, background 150ms ease;
+  padding: 0;
+}
+
+.lh-root .slp-pdf-tab-item:hover .slp-pdf-tab-close,
+.lh-root .slp-pdf-tab-item--active .slp-pdf-tab-close {
+  opacity: 1;
+}
+
+.lh-root .slp-pdf-tab-close:hover {
+  background: var(--accent);
+  color: var(--primary);
+}
+
+.lh-root .slp-pdf-open-btn {
+  flex-shrink: 0;
+  width: 32px;
+  height: 32px;
+  display: flex;
+  align-items: center;
+  justify-content: center;
+  border: none;
+  background: transparent;
+  color: var(--muted-foreground);
+  cursor: pointer;
+  border-radius: var(--radius-sm);
+  margin-right: 4px;
+  transition: background 150ms ease, color 150ms ease;
+}
+
+.lh-root .slp-pdf-open-btn:hover {
+  background: var(--accent);
+  color: var(--primary);
+}
+
+/* Toolbar ---------------------------------------------------------- */
+.lh-root .slp-pdf-toolbar {
+  display: flex;
+  align-items: center;
+  gap: 4px;
+  padding: 0 12px;
+  height: 36px;
+  flex-shrink: 0;
+  background: var(--card);
+  border-bottom: 1px solid var(--border);
+}
+
+.lh-root .slp-pdf-tb-btn {
+  width: 28px;
+  height: 28px;
+  display: flex;
+  align-items: center;
+  justify-content: center;
+  border: 1px solid var(--border);
+  background: transparent;
+  color: var(--primary);
+  cursor: pointer;
+  border-radius: var(--radius-sm);
+  font-size: var(--text-base);
+  line-height: 1;
+  transition: background 150ms ease;
+}
+
+.lh-root .slp-pdf-tb-btn:hover:not(:disabled) { background: var(--accent); }
+.lh-root .slp-pdf-tb-btn:disabled { color: var(--muted-foreground); cursor: not-allowed; }
+
+.lh-root .slp-pdf-page-input {
+  width: 44px;
+  height: 28px;
+  text-align: center;
+  border: 1px solid var(--border);
+  background: var(--background);
+  color: var(--primary);
+  border-radius: var(--radius-sm);
+  font-size: var(--text-sm);
+  font-family: var(--font-mono);
+  font-variant-numeric: tabular-nums;
+  padding: 0 4px;
+}
+
+.lh-root .slp-pdf-page-input::-webkit-inner-spin-button,
+.lh-root .slp-pdf-page-input::-webkit-outer-spin-button { -webkit-appearance: none; }
+.lh-root .slp-pdf-page-input:focus { border-color: var(--primary); outline: none; }
+
+.lh-root .slp-pdf-of-label {
+  font-size: var(--text-sm);
+  color: var(--muted-foreground);
+  font-family: var(--font-mono);
+  font-variant-numeric: tabular-nums;
+  white-space: nowrap;
+}
+
+.lh-root .slp-pdf-zoom-select {
+  height: 28px;
+  border: 1px solid var(--border);
+  background: var(--background);
+  color: var(--primary);
+  border-radius: var(--radius-sm);
+  font-size: var(--text-sm);
+  padding: 0 4px;
+  cursor: pointer;
+}
+
+.lh-root .slp-pdf-zoom-select:focus { border-color: var(--primary); outline: none; }
+
+.lh-root .slp-pdf-search {
+  margin-left: auto;
+  width: 160px;
+  height: 28px;
+  border: 1px solid var(--border);
+  background: var(--background);
+  color: var(--primary);
+  border-radius: var(--radius-sm);
+  font-size: var(--text-sm);
+  padding: 0 8px;
+}
+
+.lh-root .slp-pdf-search:focus { border-color: var(--primary); outline: none; }
+.lh-root .slp-pdf-search::placeholder { color: var(--muted-foreground); }
+
+/* Viewer area ------------------------------------------------------ */
+.lh-root .slp-pdf-viewer-area {
+  flex: 1;
+  min-height: 0;
+  position: relative;
+  overflow: hidden;
+  background: var(--background);
+}
+
+.lh-root .slp-pdf-panel {
+  position: absolute;
+  inset: 0;
+  display: flex;
+  flex-direction: column;
+  overflow: hidden;
+}
+
+.lh-root .slp-pdf-canvas-area {
+  flex: 1;
+  overflow-y: auto;
+  overflow-x: auto;
+  scrollbar-width: thin;
+  scrollbar-color: var(--border) transparent;
+  display: flex;
+  flex-direction: column;
+  align-items: flex-start;
+  padding: 16px;
+  gap: 12px;
+  background: var(--accent);
+}
+
+.lh-root .slp-pdf-page-wrapper {
+  position: relative;
+  box-shadow: 0 2px 8px rgba(0,0,0,0.3);
+  border-radius: 2px;
+  overflow: hidden;
+  flex-shrink: 0;
+  margin-inline: auto;
+  background: #fff;
+}
+
+.lh-root .slp-pdf-canvas {
+  display: block;
+  max-width: 100%;
+}
+
+.lh-root .slp-pdf-loading {
+  display: flex;
+  align-items: center;
+  justify-content: center;
+  flex: 1;
+  color: var(--muted-foreground);
+  font-size: var(--text-sm);
+  font-family: var(--font-sans);
+}
+
+.lh-root .slp-pdf-no-text {
+  margin: 8px 16px;
+  padding: 8px 12px;
+  background: color-mix(in srgb, var(--lh-warning) 15%, transparent);
+  border: 1px solid color-mix(in srgb, var(--lh-warning) 40%, transparent);
+  border-radius: var(--radius-sm);
+  font-size: var(--text-sm);
+  color: var(--muted-foreground);
+}
+
+.lh-root .slp-pdf-page-error {
+  padding: 8px;
+  color: var(--lh-error);
+  font-size: var(--text-sm);
+}
+
+/* Empty state ------------------------------------------------------ */
+.lh-root .slp-pdf-empty {
+  position: absolute;
+  inset: 0;
+  display: flex;
+  flex-direction: column;
+  align-items: center;
+  justify-content: center;
+  gap: 8px;
+  color: var(--muted-foreground);
+  font-size: var(--text-sm);
+  font-family: var(--font-sans);
+  pointer-events: none;
+}
+
+.lh-root .slp-pdf-empty svg { opacity: 0.4; }
+
+.lh-root .slp-pdf-empty-hint {
+  font-size: var(--text-xs);
+  opacity: 0.7;
+}
+
+/* Drag-over highlight ---------------------------------------------- */
+.lh-root .slp-pdf-workspace.slp-pdf-drag-over::after {
+  content: "Rilascia per aprire i file";
+  position: absolute;
+  inset: 0;
+  display: flex;
+  align-items: center;
+  justify-content: center;
+  font-size: var(--text-lg);
+  font-family: var(--font-sans);
+  background: color-mix(in srgb, var(--primary) 10%, transparent);
+  border: 2px dashed var(--primary);
+  color: var(--primary);
+  z-index: 100;
+  border-radius: var(--radius-lg);
+  pointer-events: none;
+}
+
+/* PDF area fill ---------------------------------------------------- */
+.lh-root .slp-pdf-area {
+  flex: 1 1 0;
+  min-height: 0;
+  display: flex;
+  flex-direction: column;
+  position: relative;
+  overflow: hidden;
+}
+
+/* Workspace error banner ------------------------------------------- */
+.lh-root .slp-workspace-error {
+  position: absolute;
+  bottom: 16px;
+  left: 50%;
+  transform: translateX(-50%);
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  background: color-mix(in srgb, var(--lh-error) 15%, var(--card));
+  color: var(--lh-error);
+  border: 1px solid color-mix(in srgb, var(--lh-error) 40%, transparent);
+  border-radius: var(--radius-md);
+  padding: 8px 12px 8px 16px;
+  font-size: var(--text-sm);
+  font-family: var(--font-sans);
+  z-index: 50;
+  max-width: 480px;
+  text-align: left;
+}
+
+.lh-root .slp-workspace-error-dismiss {
+  flex-shrink: 0;
+  display: inline-flex;
+  align-items: center;
+}
+
+/* Contextual read-only assistant ----------------------------------- */
+.lh-root .slp-workspace-content {
+  display: flex;
+  position: relative;
+  flex: 1 1 0;
+  min-width: 0;
+  min-height: 0;
+  overflow: hidden;
+}
+
+.lh-root .slp-workspace-splitter {
+  position: relative;
+  z-index: 1;
+  flex: 0 0 16px;
+  width: 16px;
+  margin-left: -8px;
+  margin-right: -8px;
+  cursor: col-resize;
+  background: transparent;
+  transition: background-color 150ms ease;
+  -webkit-app-region: no-drag;
+}
+
+.lh-root .slp-workspace-splitter:hover,
+.lh-root .slp-workspace-splitter:focus-visible {
+  background: color-mix(in srgb, var(--foreground) 25%, var(--border));
+}
+
+.lh-root .slp-workspace-splitter[hidden] {
+  display: none;
+}
+
+.lh-root .slp-assistant-area {
+  position: relative;
+  min-width: 0;
+  min-height: 0;
+  overflow: hidden;
+}
+
+.lh-root .slp-assistant-drawer {
+  flex: 0 0 400px;
+  background: var(--card);
+  border-left: 1px solid var(--border);
+  transition: flex-basis 220ms cubic-bezier(0.16, 1, 0.3, 1);
+}
+
+.lh-root .slp-assistant-drawer.is-collapsed {
+  border-left: 0;
+}
+
+.lh-root .slp-assistant-panel {
+  display: flex;
+  flex-direction: column;
+  height: 100%;
+  min-height: 0;
+  color: var(--foreground);
+  font-family: var(--font-sans);
+  font-size: var(--text-base);
+}
+
+.lh-root .slp-assistant-toolbar {
+  display: flex;
+  flex: 0 0 48px;
+  align-items: center;
+  justify-content: flex-end;
+  min-height: 48px;
+  padding: 8px;
+  box-sizing: border-box;
+  -webkit-app-region: no-drag;
+}
+
+.lh-root .slp-assistant-close {
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  width: 32px;
+  height: 32px;
+  padding: 0;
+  border: none;
+  border-radius: 9999px;
+  background: transparent;
+  color: var(--muted-foreground);
+  cursor: pointer;
+  -webkit-app-region: no-drag;
+}
+
+.lh-root .slp-assistant-close:hover {
+  background: var(--accent);
+  color: var(--foreground);
+}
+
+.lh-root .slp-assistant-open-btn[hidden] {
+  display: none;
+}
+
+@media (prefers-reduced-motion: reduce) {
+  .lh-root .slp-assistant-area,
+  .lh-root .slp-workspace-splitter {
+    transition-duration: 1ms;
+  }
+}
+
+.lh-root .slp-assistant-panel .copilot-composer-footer {
+  display: flex;
+  align-items: center;
+  gap: 4px;
+  max-height: none;
+  padding-top: 8px;
+  overflow: hidden;
+}
+
+.lh-root .slp-assistant-panel .copilot-composer-footer > div:first-child { flex: 1 1 auto; min-width: 0; }
+.lh-root .slp-assistant-panel .copilot-composer-footer > div:last-child { flex: 0 0 112px; }
+
+.lh-root .slp-assistant-panel .copilot-composer-chip {
+  display: inline-flex;
+  align-items: center;
+  gap: 4px;
+  height: 24px;
+  padding: 0 8px;
+  border: 1px solid transparent;
+  border-radius: var(--radius-md, 8px);
+  background: transparent;
+  color: var(--muted-foreground);
+  font-family: var(--font-mono, monospace);
+  font-size: var(--text-xs, 11px);
+  line-height: 1.4;
+  white-space: nowrap;
+  flex-shrink: 0;
+  cursor: pointer;
+  outline: none;
+  transition: color 150ms ease, background-color 150ms ease, border-color 150ms ease;
+}
+
+.lh-root .slp-assistant-panel .copilot-composer-chip:hover {
+  color: var(--foreground);
+  background: var(--accent);
+  border-color: var(--border);
+}
+
+.lh-root .slp-assistant-panel .copilot-composer-chip:disabled {
+  cursor: default;
+  opacity: 0.5;
+}
+
+.lh-root .slp-assistant-panel .copilot-btn-model .copilot-chip-label,
+.lh-root .slp-assistant-panel .copilot-btn-thinking .copilot-chip-label {
+  font-family: var(--font-mono, monospace);
+  font-size: var(--text-xs, 11px);
+  font-weight: 400;
+  line-height: 1.4;
+  max-width: 112px;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+
+.lh-root .slp-assistant-panel .copilot-chip-chevron { display: inline-flex; align-items: center; }
+
+.lh-root .slp-assistant-status {
+  padding: 0 16px 8px;
+  color: var(--muted-foreground);
+  font-size: var(--text-xs);
+}
+
+.lh-root .slp-assistant-status:empty {
+  display: none;
+}
+
+.lh-root .slp-assistant-messages {
+  display: flex;
+  flex: 1 1 0;
+  flex-direction: column;
+  gap: 8px;
+  min-height: 0;
+  padding: 0 16px 12px;
+  overflow: auto;
+  scrollbar-width: thin;
+  scrollbar-color: var(--border) transparent;
+}
+
+.lh-root .slp-assistant-empty {
+  display: flex;
+  align-items: center;
+  justify-content: center;
+  margin: 0;
+  padding: 24px;
+  flex: 1 1 0;
+  color: var(--muted-foreground);
+  font-size: var(--text-sm);
+  text-align: center;
+}
+
+.lh-root .slp-assistant-message {
+  max-width: 94%;
+  padding: 8px 12px;
+  border: 1px solid var(--border);
+  border-radius: var(--radius-lg);
+  font-size: var(--text-sm, 12.5px);
+  line-height: 1.5;
+  overflow-wrap: anywhere;
+}
+
+.lh-root .slp-assistant-markdown .lh-prose {
+  font-size: var(--text-sm, 12.5px);
+  line-height: 1.5;
+}
+
+.lh-root .slp-assistant-message--user {
+  align-self: flex-end;
+  background: var(--accent);
+  white-space: pre-wrap;
+}
+
+.lh-root .slp-assistant-message--assistant {
+  align-self: flex-start;
+  background: var(--card);
+}
+
+.lh-root .slp-assistant-note {
+  margin: 8px 0 0;
+  color: var(--muted-foreground);
+  font-size: var(--text-xs);
+}
+
+.lh-root .slp-assistant-command-actions {
+  display: flex;
+  flex-direction: column;
+  gap: 8px;
+  margin-top: 12px;
+  padding-top: 8px;
+  border-top: 1px solid var(--border);
+}
+
+.lh-root .slp-assistant-actions-title {
+  color: var(--muted-foreground);
+  font-size: var(--text-xs);
+}
+
+.lh-root .slp-assistant-command-row {
+  display: flex;
+  flex-direction: column;
+  gap: 8px;
+  padding: 8px;
+  border: 1px solid var(--border);
+  border-radius: var(--radius-md);
+  background: var(--background);
+}
+
+.lh-root .slp-assistant-command-row code {
+  overflow: auto;
+  white-space: pre-wrap;
+  overflow-wrap: anywhere;
+  color: var(--foreground);
+  font-family: var(--font-mono);
+  font-size: var(--text-sm);
+}
+
+.lh-root .slp-assistant-command-controls {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 8px;
+}
+
+.lh-root .slp-assistant-command-feedback {
+  color: var(--muted-foreground);
+  font-size: var(--text-xs);
+}
+
+.lh-root .slp-assistant-tools {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 4px;
+  margin-bottom: 8px;
+}
+
+.lh-root .slp-assistant-tool-badge {
+  display: inline-flex;
+  align-items: center;
+  padding: 2px 8px;
+  border: 1px solid var(--border);
+  border-radius: var(--radius-sm);
+  background: var(--background);
+  color: var(--muted-foreground);
+  font-size: var(--text-xs);
+}
+
+.lh-root .slp-assistant-pending-list {
+  display: flex;
+  flex-direction: column;
+  gap: 8px;
+}
+
+.lh-root .slp-assistant-pending-card {
+  display: flex;
+  flex-direction: column;
+  gap: 8px;
+  padding: 12px;
+  border: 1px solid var(--border);
+  border-radius: var(--radius-lg);
+  background: var(--card);
+}
+
+.lh-root .slp-assistant-pending-title {
+  color: var(--foreground);
+  font-size: var(--text-sm);
+  font-weight: 600;
+}
+
+.lh-root .slp-assistant-pending-code {
+  padding: 8px;
+  border: 1px solid var(--border);
+  border-radius: var(--radius-md);
+  background: var(--background);
+  color: var(--foreground);
+  font-family: var(--font-mono);
+  font-size: var(--text-sm);
+  white-space: pre-wrap;
+  overflow-wrap: anywhere;
+}
+
+.lh-root .slp-assistant-pending-reason {
+  margin: 0;
+  color: var(--muted-foreground);
+  font-size: var(--text-xs);
+}
+
+.lh-root .slp-assistant-pending-actions {
+  display: flex;
+  gap: 8px;
+}
+
+.lh-root .slp-assistant-panel .copilot-composer {
+  display: flex;
+  flex-direction: column;
+  width: 100%;
+  max-width: calc(46rem - 32px);
+  margin-left: auto;
+  margin-right: auto;
+  padding: 4px 12px 12px;
+  border-top: 1px solid color-mix(in srgb, var(--border) 45%, transparent);
+  box-sizing: border-box;
+  flex-shrink: 0;
+}
+
+.lh-root .slp-assistant-panel .copilot-composer-surface {
+  display: flex;
+  align-items: center;
+  gap: 6px;
+  width: 100%;
+  border: none;
+  border-radius: 0;
+  background: transparent;
+  padding: 0;
+  box-sizing: border-box;
+  box-shadow: none;
+  backdrop-filter: none;
+  -webkit-backdrop-filter: none;
+}
+
+.lh-root .slp-assistant-panel .copilot-composer-surface:hover,
+.lh-root .slp-assistant-panel .copilot-composer-surface:focus-within {
+  border: none;
+  background: transparent;
+  box-shadow: none;
+  backdrop-filter: none;
+  -webkit-backdrop-filter: none;
+}
+
+.lh-root .slp-assistant-panel .copilot-composer-input {
+  flex: 1 1 auto;
+  width: 100%;
+  min-width: 0;
+  min-height: 40px;
+  max-height: 160px;
+  box-sizing: border-box;
+  field-sizing: content;
+  padding: 11px 0;
+  border: none;
+  border-radius: 0;
+  resize: none;
+  overflow-y: hidden;
+  background: transparent;
+  color: var(--foreground);
+  font-family: var(--font-mono, monospace);
+  font-size: var(--text-sm, 12.5px);
+  font-weight: 400;
+  line-height: 1.45;
+  outline: none;
+  scrollbar-width: thin;
+  scrollbar-color: var(--border) transparent;
+}
+
+.lh-root .slp-assistant-panel .copilot-composer-input::placeholder {
+  color: var(--muted-foreground);
+  font-family: var(--font-mono, monospace);
+  font-size: var(--text-sm, 12.5px);
+  font-weight: 400;
+  line-height: 1.45;
+}
+
+.lh-root .slp-assistant-panel .copilot-composer-actions {
+  display: flex;
+  align-items: center;
+  gap: 4px;
+  flex-shrink: 0;
+}
+
+.lh-root .slp-assistant-panel .copilot-btn-pill-mic {
+  display: inline-flex;
+  flex: 0 0 32px;
+  align-items: center;
+  justify-content: center;
+  width: 32px;
+  height: 32px;
+  padding: 0;
+  border: 0;
+  border-radius: 9999px;
+  background: transparent;
+  color: var(--muted-foreground);
+  cursor: pointer;
+  -webkit-app-region: no-drag;
+}
+
+.lh-root .slp-assistant-panel .copilot-btn-pill-mic:hover { color: var(--foreground); }
+.lh-root .slp-assistant-panel .copilot-btn-pill-mic.is-recording { color: var(--lh-error); }
+.lh-root .slp-assistant-panel .copilot-btn-pill-mic:disabled { opacity: 0.5; cursor: default; }
+
+
+@media (max-width: 900px) {
+  .lh-root .slp-assistant-area {
+    flex-basis: 320px;
+  }
+}
+
+.lh-root.shelldesk-settings-root {
+  display: flex;
+  flex-direction: column;
+  gap: 24px;
+  width: 100%;
+  min-width: 0;
+  padding: 24px;
+  color: var(--foreground);
+  font-family: var(--font-sans);
+}
+
+.lh-root.shelldesk-settings-root .slp-settings-prompt {
+  display: flex;
+  flex-direction: column;
+  gap: 8px;
+  max-width: 760px;
+}
+
+.lh-root.shelldesk-settings-root .slp-settings-label {
+  color: var(--foreground);
+  font-size: var(--text-base);
+  font-weight: 600;
+}
+
+.lh-root.shelldesk-settings-root .slp-settings-description {
+  margin: 0;
+  color: var(--muted-foreground);
+  font-size: var(--text-sm);
+  line-height: 1.45;
+}
+
+.lh-root.shelldesk-settings-root .slp-settings-prompt-editor {
+  box-sizing: border-box;
+  width: 100%;
+  min-height: 240px;
+  padding: 12px;
+  border: 1px solid var(--border);
+  border-radius: var(--radius);
+  background: var(--background);
+  color: var(--foreground);
+  font: var(--text-base) / 1.5 var(--font-sans);
+  resize: vertical;
+  scrollbar-width: thin;
+  scrollbar-color: var(--border) transparent;
+}
+
+.lh-root.shelldesk-settings-root .slp-settings-prompt-editor:focus-visible {
+  border-color: color-mix(in srgb, var(--foreground) 25%, var(--border));
+}
+
+.lh-root.shelldesk-settings-root .slp-settings-prompt-count {
+  align-self: flex-end;
+  color: var(--muted-foreground);
+  font-family: var(--font-mono);
+  font-size: var(--text-xs);
+  font-variant-numeric: tabular-nums;
+}
+
+.lh-root.shelldesk-settings-root .slp-settings-prompt-status {
+  min-height: 16px;
+  color: var(--muted-foreground);
+  font-size: var(--text-sm);
+}
+
+.lh-root.shelldesk-settings-root .slp-settings-rows {
+  max-width: 760px;
+}
+
+/* Study Hub-aligned document controls and fullscreen workspace surfaces */
+.lh-root .slp-pdf-tabbar {
+  gap: 4px;
+  min-height: 40px;
+  height: 40px;
+  padding: 0 8px;
+  background: var(--card);
+  border-bottom-color: color-mix(in srgb, var(--border) 70%, transparent);
+}
+
+.lh-root .slp-pdf-tablist {
+  container-type: inline-size;
+  gap: var(--slp-pdf-tab-gap, 4px);
+  padding: 0 4px;
+  scroll-behavior: smooth;
+  transition: gap 180ms ease;
+}
+
+.lh-root .slp-pdf-tab-item {
+  position: relative;
+  z-index: 1;
+  box-sizing: border-box;
+  display: flex;
+  align-items: center;
+  flex: 0 0 var(--slp-pdf-tab-width, 180px);
+  min-width: 96px;
+  max-width: 220px;
+  height: 40px;
+  margin-inline-start: 0;
+  overflow: hidden;
+  border: 1px solid color-mix(in srgb, var(--border) 55%, transparent);
+  border-radius: var(--radius-md, 8px) var(--radius-md, 8px) 0 0;
+  background: color-mix(in srgb, var(--background) 55%, var(--card));
+  transition: flex-basis 180ms ease, margin-inline-start 180ms ease, background 150ms ease, color 150ms ease, border-color 150ms ease;
+}
+
+.lh-root .slp-pdf-tab-item:not(:first-child):not(.slp-pdf-tab-item--active) {
+  margin-inline-start: var(--slp-pdf-tab-overlap, 0px);
+}
+
+.lh-root .slp-pdf-tab-item:hover,
+.lh-root .slp-pdf-tab-item:focus-within {
+  z-index: 3;
+}
+
+.lh-root .slp-pdf-tab-item--active,
+.lh-root .slp-pdf-tab-item--active:hover,
+.lh-root .slp-pdf-tab-item--active:focus-within {
+  z-index: 4;
+  height: 40px;
+  border-color: color-mix(in srgb, var(--border) 70%, transparent);
+  background: var(--background);
+}
+
+.lh-root .slp-pdf-tab {
+  flex: 1 1 auto;
+  min-width: 0;
+  max-width: none;
+  height: 100%;
+  padding: 0 8px;
+  gap: 4px;
+  border: 0;
+  border-radius: inherit;
+  background: transparent;
+}
+
+.lh-root .slp-pdf-tab--active {
+  height: 100%;
+  border: 0;
+  background: transparent;
+}
+
+@container (max-width: 560px) {
+  .lh-root .slp-pdf-tab-item--active .slp-pdf-tab-close {
+    opacity: 0;
+  }
+
+  .lh-root .slp-pdf-tab-item--active:hover .slp-pdf-tab-close,
+  .lh-root .slp-pdf-tab-item--active:focus-within .slp-pdf-tab-close {
+    opacity: 1;
+  }
+}
+
+.lh-root .slp-pdf-open-btn,
+.lh-root .slp-pdf-tb-btn {
+  width: 32px;
+  height: 32px;
+  border: 0;
+  border-radius: var(--radius-md, 8px);
+  background: transparent;
+  color: var(--muted-foreground);
+}
+
+.lh-root .slp-pdf-tb-btn:hover:not(:disabled),
+.lh-root .slp-pdf-open-btn:hover {
+  background: var(--accent);
+  color: var(--foreground);
+}
+
+.lh-root .slp-pdf-tb-btn:disabled {
+  opacity: 0.45;
+}
+
+.lh-root .slp-pdf-tb-btn:focus-visible,
+.lh-root .slp-pdf-open-btn:focus-visible {
+  outline: none;
+  background: var(--accent);
+  color: var(--foreground);
+}
+
+.lh-root .slp-pdf-toolbar {
+  gap: 4px;
+  height: 40px;
+  padding: 0 12px;
+  background: var(--card);
+  border-bottom-color: color-mix(in srgb, var(--border) 70%, transparent);
+}
+
+.lh-root .slp-pdf-page-input,
+.lh-root .slp-pdf-zoom-select,
+.lh-root .slp-pdf-search {
+  border-color: color-mix(in srgb, var(--border) 72%, transparent);
+  border-radius: var(--radius-md, 8px);
+}
+
+.lh-root .slp-pdf-page-input,
+.lh-root .slp-pdf-zoom-select {
+  height: 32px;
+}
+
+.lh-root .slp-pdf-search {
+  height: 32px;
+  width: 200px;
+}
+
+.lh-root .slp-pdf-page-input:focus,
+.lh-root .slp-pdf-zoom-select:focus,
+.lh-root .slp-pdf-search:focus {
+  border-color: color-mix(in srgb, var(--foreground) 25%, var(--border));
+  outline: none;
+}
+
+.lh-root .slp-pdf-canvas-area {
+  gap: 16px;
+  padding: 16px;
+  background: color-mix(in srgb, var(--background) 76%, var(--card));
+}
+
+.lh-root .slp-pdf-page-wrapper {
+  border-radius: var(--radius-sm, 4px);
+  box-shadow: 0 2px 8px color-mix(in srgb, var(--background) 35%, transparent);
+}
+
+
+.lh-root.slp-fullscreen-portal {
+  position: fixed;
+  top: 0;
+  left: 0;
+  width: 100%;
+  height: 100%;
+  z-index: 10001;
+  overflow: visible;
+  background: transparent;
+  pointer-events: none;
+}
+
+.lh-root .slp-pdf-workspace.slp-pdf-fullscreen,
+.lh-root .slp-assistant-panel.slp-assistant-fullscreen {
+  position: absolute;
+  z-index: 1;
+  top: 0;
+  left: 0;
+  right: auto;
+  bottom: auto;
+  width: 100%;
+  height: 100%;
+  max-height: 100%;
+  border: 0;
+  border-radius: 0;
+  box-shadow: none;
+  background: var(--background);
+  pointer-events: auto;
+}
+
+.lh-root .slp-pdf-workspace.slp-pdf-fullscreen {
+  min-height: 0;
+}
+
+.lh-root .slp-assistant-panel.slp-assistant-fullscreen {
+  background: var(--card);
+}
+
+.lh-root .slp-pdf-workspace.slp-entering-fullscreen,
+.lh-root .slp-assistant-panel.slp-entering-fullscreen {
+  animation: slp-surface-fullscreen-open 0.34s cubic-bezier(0.16, 1, 0.3, 1);
+}
+
+.lh-root .slp-pdf-workspace.slp-exiting-fullscreen,
+.lh-root .slp-assistant-panel.slp-exiting-fullscreen {
+  animation: slp-surface-fullscreen-close 0.34s cubic-bezier(0.16, 1, 0.3, 1);
+}
+
+@keyframes slp-surface-fullscreen-open {
+  from {
+    top: var(--slp-fullscreen-start-top, 0px);
+    left: var(--slp-fullscreen-start-left, 0px);
+    width: var(--slp-fullscreen-start-width, 100%);
+    height: var(--slp-fullscreen-start-height, 100%);
+    border-radius: var(--radius-lg, 12px);
+  }
+  to {
+    top: 0;
+    left: 0;
+    width: 100%;
+    height: 100%;
+    border-radius: 0;
+  }
+}
+
+@keyframes slp-surface-fullscreen-close {
+  from {
+    top: 0;
+    left: 0;
+    width: 100%;
+    height: 100%;
+    border-radius: 0;
+  }
+  to {
+    top: var(--slp-fullscreen-end-top, 0px);
+    left: var(--slp-fullscreen-end-left, 0px);
+    width: var(--slp-fullscreen-end-width, 100%);
+    height: var(--slp-fullscreen-end-height, 100%);
+    border-radius: var(--radius-lg, 12px);
+  }
+}
+
+.lh-root .slp-assistant-fullscreen-toggle {
+  margin-right: 4px;
+}
+
+.lh-root .slp-assistant-fullscreen-toggle:hover {
+  background: var(--accent);
+}
+
+.lh-root .slp-pdf-toolbar[hidden],
+.lh-root .slp-text-toolbar[hidden] {
+  display: none;
+}
+
+.lh-root .slp-text-toolbar {
+  justify-content: space-between;
+  gap: 12px;
+}
+
+.lh-root .slp-text-toolbar-label {
+  flex: 1;
+  min-width: 0;
+  overflow: hidden;
+  color: var(--muted-foreground);
+  font-family: var(--font-mono);
+  font-size: var(--text-sm);
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+
+.lh-root .slp-text-toolbar-actions {
+  display: flex;
+  align-items: center;
+  flex-shrink: 0;
+  gap: 8px;
+}
+
+.lh-root .slp-text-save {
+  width: auto;
+  min-width: 64px;
+  padding: 0 12px;
+}
+
+.lh-root .slp-text-tab-dirty {
+  width: 8px;
+  height: 8px;
+  flex: 0 0 8px;
+  border-radius: 9999px;
+  background: var(--lh-warning);
+}
+
+.lh-root .slp-text-tab-dirty[hidden] {
+  display: none;
+}
+
+.lh-root .slp-text-panel {
+  background: var(--background);
+}
+
+.lh-root .slp-text-editor {
+  width: 100%;
+  height: 100%;
+  min-width: 0;
+  min-height: 0;
+}
+
+.lh-root .slp-document-notice {
+  flex: 0 0 auto;
+  display: flex;
+  align-items: flex-start;
+  gap: 8px;
+  padding: 8px 12px;
+  border-bottom: 1px solid var(--border);
+  background: var(--card);
+  color: var(--muted-foreground);
+  font-family: var(--font-sans);
+  font-size: var(--text-sm);
+}
+
+.lh-root .slp-document-notice-message {
+  flex: 1 1 auto;
+  min-width: 0;
+  line-height: 1.4;
+}
+
+.lh-root .slp-document-notice-dismiss {
+  flex: 0 0 auto;
+  margin: -4px -8px -4px 0;
+  -webkit-app-region: no-drag;
+}
+
+.lh-root .slp-document-notice[hidden] {
+  display: none;
+}
+
+@media (prefers-reduced-motion: reduce) {
+  .lh-root .slp-pdf-workspace.slp-entering-fullscreen,
+  .lh-root .slp-assistant-panel.slp-entering-fullscreen,
+  .lh-root .slp-pdf-workspace.slp-exiting-fullscreen,
+  .lh-root .slp-assistant-panel.slp-exiting-fullscreen {
+    animation: none;
+  }
+
+  .lh-root .slp-pdf-tablist {
+    scroll-behavior: auto;
+    transition-duration: 1ms;
+  }
+
+  .lh-root .slp-pdf-tab-item {
+    transition-duration: 1ms;
+  }
+}

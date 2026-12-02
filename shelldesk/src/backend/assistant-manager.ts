@@ -1,0 +1,527 @@
+import type {
+  PluginAgentDefinition,
+  PluginAgentSnapshot,
+  PluginAgentTool,
+  PluginBackendContext,
+  PluginModelSpec,
+} from "learnharness-plugin-api";
+import { mkdir, readFile, stat, writeFile } from "node:fs/promises";
+import { join } from "node:path";
+import { Type } from "typebox";
+import { projectAgentSnapshot } from "../core/agent-messages.ts";
+import {
+  buildAssistantSystemInstructions,
+  DEFAULT_ASSISTANT_CONTEXT_SETTINGS,
+  parseAssistantContextSettings,
+  type AssistantContextSettings,
+} from "../core/assistant-settings.ts";
+import { getActiveConnection } from "./connection-manager.ts";
+import { executeTargetCommand } from "./target-exec.ts";
+
+const ASSISTANT_SETTINGS_FILE = "assistant-settings.json";
+const AGENT_DEFINITION_ID = "shelldesk-assistant";
+const MAX_WEB_FETCH_CHARS = 12_000;
+const MAX_PDF_EXTRACT_CHARS = 16_000;
+const SAFE_ID_PATTERN = /^[a-zA-Z0-9_-]{1,128}$/;
+
+interface SessionRuntimeContext {
+  workspaceId?: string;
+  activePdfTabId?: string;
+  activePdfName?: string;
+  containerId?: string;
+}
+
+interface AgentInitInput {
+  sessionId?: unknown;
+}
+
+interface AgentSendInput {
+  sessionId?: unknown;
+  requestId?: unknown;
+  model?: { provider?: unknown; id?: unknown };
+  thinkingLevel?: unknown;
+  userMessage?: unknown;
+  workspaceId?: unknown;
+  activePdfTabId?: unknown;
+  activePdfName?: unknown;
+  containerId?: unknown;
+}
+
+interface AgentAnswerInput {
+  sessionId?: unknown;
+  toolCallId?: unknown;
+  approved?: unknown;
+  requestId?: unknown;
+  containerId?: unknown;
+}
+
+interface AgentSessionInput {
+  sessionId?: unknown;
+}
+
+function isThinkingLevel(value: unknown): value is NonNullable<PluginModelSpec["thinkingLevel"]> {
+  return (
+    value === "off"
+    || value === "minimal"
+    || value === "low"
+    || value === "medium"
+    || value === "high"
+    || value === "xhigh"
+    || value === "max"
+  );
+}
+
+function isSafeId(value: unknown): value is string {
+  return typeof value === "string" && SAFE_ID_PATTERN.test(value);
+}
+
+function textResult(text: string, isError = false) {
+  return {
+    content: [{ type: "text" as const, text }],
+    details: null,
+    ...(isError ? { isError: true } : {}),
+  };
+}
+
+async function readSavedAssistantSettings(dataDirectory: string): Promise<AssistantContextSettings> {
+  try {
+    const saved: unknown = JSON.parse(await readFile(join(dataDirectory, ASSISTANT_SETTINGS_FILE), "utf8"));
+    return parseAssistantContextSettings(saved) ?? DEFAULT_ASSISTANT_CONTEXT_SETTINGS;
+  } catch {
+    return DEFAULT_ASSISTANT_CONTEXT_SETTINGS;
+  }
+}
+
+export function registerAssistantHandlers(ctx: PluginBackendContext): () => void {
+  const sessionContexts = new Map<string, SessionRuntimeContext>();
+  const subscriptions = new Map<string, () => void>();
+  let activeSessionId: string | undefined;
+  let unregisterDefinition: (() => void) | null = null;
+  let registeredSignature = "";
+
+  function subscribeSession(sessionId: string): void {
+    if (subscriptions.has(sessionId)) return;
+    try {
+      const unsubscribe = ctx.agents.subscribe(sessionId, (snapshot: PluginAgentSnapshot) => {
+        if (ctx.signal.aborted) return;
+        ctx.events.emit("ai-agent-snapshot", projectAgentSnapshot(snapshot));
+      });
+      subscriptions.set(sessionId, unsubscribe);
+    } catch {
+      // Ignore subscribe errors for missing sessions
+    }
+  }
+
+  function unsubscribeSession(sessionId: string): void {
+    const unsub = subscriptions.get(sessionId);
+    if (unsub) {
+      unsub();
+      subscriptions.delete(sessionId);
+    }
+  }
+
+  function buildTools(
+    settings: AssistantContextSettings,
+    getRuntimeContext: () => SessionRuntimeContext | undefined,
+  ): PluginAgentTool[] {
+    if (settings.permissionMode === "read_only") return [];
+
+    const readPdfTool: PluginAgentTool = {
+      name: "read_pdf",
+      description:
+        "Read or ask a question about the currently open PDF document beyond the visible page. " +
+        "Provide `question` to use the visual PDF reader subagent (best for diagrams, formulas, or full-document questions), " +
+        "or `pages` (e.g. '1-3' or '5,8') to extract raw text from specific pages.",
+      parameters: Type.Object({
+        question: Type.Optional(Type.String({ description: "Specific question to answer using the PDF." })),
+        pages: Type.Optional(Type.String({ description: "1-based page numbers or ranges, e.g. '1-3' or '5,7'." })),
+      }),
+      execute: async (_toolCallId, rawArgs, signal) => {
+        const args = (rawArgs ?? {}) as { question?: unknown; pages?: unknown };
+        const runtime = getRuntimeContext();
+        if (!runtime?.workspaceId || !runtime?.activePdfTabId) {
+          return textResult("No active PDF is open in the current workspace.");
+        }
+        if (!isSafeId(runtime.workspaceId) || !isSafeId(runtime.activePdfTabId)) {
+          return textResult("Invalid active PDF identifier.", true);
+        }
+        const pdfPath = join(ctx.dataDirectory, "pdf-cache", runtime.workspaceId, `${runtime.activePdfTabId}.pdf`);
+        try {
+          const info = await stat(pdfPath);
+          if (!info.isFile()) return textResult("Active PDF file is not available on disk.");
+        } catch {
+          return textResult(
+            "The active PDF is not cached on disk (local PDF persistence may be disabled in settings). Rely on the visible page text in context.",
+          );
+        }
+
+        const pages = typeof args.pages === "string" && args.pages.trim() ? args.pages.trim() : undefined;
+        const question = typeof args.question === "string" && args.question.trim() ? args.question.trim() : undefined;
+
+        if (pages && !question) {
+          try {
+            const extracted = await ctx.documents.extractPdfText(pdfPath, { pages, signal });
+            const clipped = extracted.length > MAX_PDF_EXTRACT_CHARS
+              ? `${extracted.slice(0, MAX_PDF_EXTRACT_CHARS)}\n... [truncated]`
+              : extracted;
+            return textResult(clipped || `No extractable text found on pages ${pages}.`);
+          } catch (error) {
+            return textResult(`PDF text extraction failed: ${error instanceof Error ? error.message : String(error)}`, true);
+          }
+        }
+
+        const query = question ?? `Read and summarize pages ${pages ?? "1-5"} of this PDF.`;
+        try {
+          const result = await ctx.subagents.readPdf({ path: pdfPath, question: query, signal });
+          const header = result.pagesRead.length
+            ? `[PDF pages read: ${result.pagesRead.join(", ")}]\n\n`
+            : "";
+          return textResult(`${header}${result.brief}`);
+        } catch (error) {
+          // Fallback to text extraction if vision subagent is unavailable
+          try {
+            const extracted = await ctx.documents.extractPdfText(pdfPath, {
+              pages: pages ?? "1-5",
+              signal,
+            });
+            const clipped = extracted.length > MAX_PDF_EXTRACT_CHARS
+              ? `${extracted.slice(0, MAX_PDF_EXTRACT_CHARS)}\n... [truncated]`
+              : extracted;
+            return textResult(
+              `[Fallback text extraction — vision PDF reader unavailable: ${error instanceof Error ? error.message : String(error)}]\n\n${clipped}`,
+            );
+          } catch (fallbackError) {
+            return textResult(
+              `PDF reading failed: ${fallbackError instanceof Error ? fallbackError.message : String(fallbackError)}`,
+              true,
+            );
+          }
+        }
+      },
+    };
+
+    const webSearchTool: PluginAgentTool = {
+      name: "web_search",
+      description: "Search the web using the search engine configured in LearnHarness when local PDF/terminal context is insufficient.",
+      parameters: Type.Object({
+        query: Type.String({ description: "Search query." }),
+        count: Type.Optional(Type.Number({ description: "Maximum number of results (1-10)." })),
+      }),
+      execute: async (_toolCallId, rawArgs, signal) => {
+        const args = (rawArgs ?? {}) as { query?: unknown; count?: unknown };
+        const query = typeof args.query === "string" ? args.query.trim() : "";
+        if (!query) return textResult("Search query cannot be empty.", true);
+        const status = ctx.web.status();
+        if (!status.available) {
+          return textResult("Web search is not available: no search engine is configured in LearnHarness settings.");
+        }
+        const count = typeof args.count === "number" && Number.isFinite(args.count)
+          ? Math.min(10, Math.max(1, Math.round(args.count)))
+          : 5;
+        try {
+          const hits = await ctx.web.search(query, count, { signal });
+          if (hits.length === 0) return textResult("No search results found.");
+          const formatted = hits
+            .map((hit, idx) => `${idx + 1}. ${hit.title}\n   URL: ${hit.url}\n   ${hit.snippet}`)
+            .join("\n\n");
+          return textResult(formatted);
+        } catch (error) {
+          return textResult(`Web search failed: ${error instanceof Error ? error.message : String(error)}`, true);
+        }
+      },
+    };
+
+    const webFetchTool: PluginAgentTool = {
+      name: "web_fetch",
+      description: "Fetch and extract readable text from a public HTTP/HTTPS URL.",
+      parameters: Type.Object({
+        url: Type.String({ description: "The HTTP/HTTPS URL to fetch." }),
+      }),
+      execute: async (_toolCallId, rawArgs, signal) => {
+        const args = (rawArgs ?? {}) as { url?: unknown };
+        const url = typeof args.url === "string" ? args.url.trim() : "";
+        if (!url) return textResult("URL cannot be empty.", true);
+        try {
+          const content = await ctx.web.fetch(url, { signal });
+          const clipped = content.length > MAX_WEB_FETCH_CHARS
+            ? `${content.slice(0, MAX_WEB_FETCH_CHARS)}\n... [truncated]`
+            : content;
+          return textResult(clipped || "Page returned empty content.");
+        } catch (error) {
+          return textResult(`Web fetch failed: ${error instanceof Error ? error.message : String(error)}`, true);
+        }
+      },
+    };
+
+    const execCommandTool: PluginAgentTool =
+      settings.permissionMode === "confirm_commands"
+        ? {
+            name: "exec_command",
+            kind: "input",
+            description:
+              "Propose a shell command to execute on the active Docker container or SSH host. " +
+              "The user will be prompted to approve or reject the command before execution.",
+            parameters: Type.Object({
+              command: Type.String({ description: "The shell command to run inside the active target." }),
+              reason: Type.String({ description: "Brief explanation of why this command is needed." }),
+            }),
+          }
+        : {
+            name: "exec_command",
+            kind: "server",
+            description:
+              "Execute a non-interactive shell command on the active Docker container or SSH host and return stdout, stderr, and exit code.",
+            parameters: Type.Object({
+              command: Type.String({ description: "The shell command to run inside the active target." }),
+              reason: Type.Optional(Type.String({ description: "Brief explanation of why this command is needed." })),
+            }),
+            execute: async (_toolCallId, rawArgs, signal) => {
+              const args = (rawArgs ?? {}) as { command?: unknown };
+              const command = typeof args.command === "string" ? args.command.trim() : "";
+              if (!command) return textResult("Command cannot be empty.", true);
+              const runtime = getRuntimeContext();
+              const result = await executeTargetCommand(ctx.dataDirectory, command, {
+                containerId: runtime?.containerId,
+                signal,
+              });
+              const parts = [`Target: ${result.target ?? "unknown"}`, `Exit code: ${result.exitCode}`];
+              if (result.stdout) parts.push(`STDOUT:\n${result.stdout}`);
+              if (result.stderr) parts.push(`STDERR:\n${result.stderr}`);
+              if (result.error && !result.ok) parts.push(`Error: ${result.error}`);
+              return textResult(parts.join("\n\n"), !result.ok && result.exitCode === -1);
+            },
+          };
+
+    return [readPdfTool, webSearchTool, webFetchTool, execCommandTool];
+  }
+
+  async function ensureDefinition(options?: {
+    model?: PluginModelSpec;
+    settings?: AssistantContextSettings;
+    sessionId?: string;
+    force?: boolean;
+  }): Promise<void> {
+    let model = options?.model;
+    if (!model) {
+      const catalog = await ctx.inference.catalog().catch(() => null);
+      const fallback = catalog?.defaults?.model ?? catalog?.models[0];
+      model = fallback
+        ? { provider: fallback.provider, id: fallback.id }
+        : { provider: "openai", id: "gpt-4o-mini" };
+    }
+
+    const settings = options?.settings ?? (await readSavedAssistantSettings(ctx.dataDirectory));
+    const runtime = options?.sessionId ? sessionContexts.get(options.sessionId) : undefined;
+    const activeConn = getActiveConnection();
+    const webStatus = ctx.web.status();
+
+    const instructions = buildAssistantSystemInstructions(settings.systemPrompt, settings.permissionMode, {
+      hasPdf: Boolean(runtime?.activePdfTabId),
+      hasTarget: Boolean(activeConn),
+      webEnabled: webStatus.available,
+    });
+
+    const signature = JSON.stringify({
+      model,
+      permissionMode: settings.permissionMode,
+      instructions,
+    });
+
+    if (unregisterDefinition && !options?.force && signature === registeredSignature) {
+      return;
+    }
+
+    // Avoid tearing down an active run if a definition is already registered
+    if (options?.sessionId) {
+      try {
+        const snap = ctx.agents.get(options.sessionId);
+        if (snap.status === "running") return;
+      } catch {
+        // Session may not exist yet
+      }
+    }
+
+    unregisterDefinition?.();
+    unregisterDefinition = null;
+
+    const definition: PluginAgentDefinition = {
+      id: AGENT_DEFINITION_ID,
+      instructions,
+      model,
+      tools: buildTools(settings, () => (activeSessionId ? sessionContexts.get(activeSessionId) : undefined)),
+      maxTurns: settings.permissionMode === "read_only" ? 1 : 12,
+    };
+
+    unregisterDefinition = ctx.agents.register(definition);
+    registeredSignature = signature;
+  }
+
+  const handles = [
+    ctx.handle("assistant-get-context-settings", async () => {
+      return readSavedAssistantSettings(ctx.dataDirectory);
+    }),
+    ctx.handle("assistant-save-context-settings", async (raw) => {
+      const settings = parseAssistantContextSettings(raw);
+      if (!settings) return { ok: false, error: "Impostazioni assistente non valide." };
+      await mkdir(ctx.dataDirectory, { recursive: true });
+      await writeFile(join(ctx.dataDirectory, ASSISTANT_SETTINGS_FILE), JSON.stringify(settings, null, 2), "utf8");
+      return { ok: true };
+    }),
+    ctx.handle("ai-get-model-catalog", () => ctx.inference.catalog()),
+
+    ctx.handle("ai-agent-init", async (raw) => {
+      const input = (raw ?? {}) as AgentInitInput;
+      await ensureDefinition();
+      let snapshot: PluginAgentSnapshot | null = null;
+      if (typeof input.sessionId === "string" && input.sessionId.trim()) {
+        try {
+          snapshot = ctx.agents.get(input.sessionId);
+        } catch {
+          snapshot = null;
+        }
+      }
+      if (!snapshot) {
+        snapshot = ctx.agents.create(AGENT_DEFINITION_ID);
+      }
+      activeSessionId = snapshot.id;
+      subscribeSession(snapshot.id);
+      return { ok: true, snapshot: projectAgentSnapshot(snapshot) };
+    }),
+
+    ctx.handle("ai-agent-send", async (raw) => {
+      const input = (raw ?? {}) as AgentSendInput;
+      if (typeof input.sessionId !== "string" || !input.sessionId.trim()) {
+        return { ok: false, error: "Sessione assistente non valida." };
+      }
+      if (typeof input.requestId !== "string" || !/^[\w-]{1,100}$/.test(input.requestId)) {
+        return { ok: false, error: "Richiesta assistente non valida." };
+      }
+      if (!input.model || typeof input.model.provider !== "string" || typeof input.model.id !== "string") {
+        return { ok: false, error: "Seleziona prima un modello AI nel catalogo dell’app." };
+      }
+      if (typeof input.userMessage !== "string" || !input.userMessage.trim() || input.userMessage.length > 40_000) {
+        return { ok: false, error: "Il messaggio per l’assistente è vuoto o supera il limite consentito." };
+      }
+
+      activeSessionId = input.sessionId;
+      sessionContexts.set(input.sessionId, {
+        workspaceId: isSafeId(input.workspaceId) ? input.workspaceId : undefined,
+        activePdfTabId: isSafeId(input.activePdfTabId) ? input.activePdfTabId : undefined,
+        activePdfName: typeof input.activePdfName === "string" ? input.activePdfName : undefined,
+        containerId: typeof input.containerId === "string" && input.containerId.trim() ? input.containerId.trim() : undefined,
+      });
+
+      const model: PluginModelSpec = {
+        provider: input.model.provider,
+        id: input.model.id,
+        ...(isThinkingLevel(input.thinkingLevel) ? { thinkingLevel: input.thinkingLevel } : {}),
+      };
+
+      await ensureDefinition({ model, sessionId: input.sessionId });
+      subscribeSession(input.sessionId);
+
+      try {
+        const snapshot = await ctx.agents.send(input.sessionId, input.userMessage, {
+          requestId: input.requestId,
+          purpose: "user",
+        });
+        return { ok: true, snapshot: projectAgentSnapshot(snapshot) };
+      } catch (error) {
+        return { ok: false, error: error instanceof Error ? error.message : String(error) };
+      }
+    }),
+
+    ctx.handle("ai-agent-answer", async (raw) => {
+      const input = (raw ?? {}) as AgentAnswerInput;
+      if (
+        typeof input.sessionId !== "string"
+        || typeof input.toolCallId !== "string"
+        || typeof input.requestId !== "string"
+        || typeof input.approved !== "boolean"
+      ) {
+        return { ok: false, error: "Parametri di conferma non validi." };
+      }
+
+      let current: PluginAgentSnapshot;
+      try {
+        current = ctx.agents.get(input.sessionId);
+      } catch (error) {
+        return { ok: false, error: error instanceof Error ? error.message : String(error) };
+      }
+      activeSessionId = input.sessionId;
+
+      const pendingItem = current.pending.find((item) => item.toolCallId === input.toolCallId);
+      if (!pendingItem) {
+        return { ok: false, error: "Richiesta di conferma non più attiva." };
+      }
+
+      let answerText: string;
+      if (!input.approved) {
+        answerText = "Command rejected by user. Do not run it; continue or explain an alternative.";
+      } else {
+        const args = (pendingItem.input ?? {}) as { command?: unknown };
+        const command = typeof args.command === "string" ? args.command.trim() : "";
+        const runtime = sessionContexts.get(input.sessionId);
+        const containerId = typeof input.containerId === "string" && input.containerId.trim()
+          ? input.containerId.trim()
+          : runtime?.containerId;
+
+        const result = await executeTargetCommand(ctx.dataDirectory, command, { containerId });
+        const parts = [`Approved by user. Target: ${result.target ?? "unknown"}`, `Exit code: ${result.exitCode}`];
+        if (result.stdout) parts.push(`STDOUT:\n${result.stdout}`);
+        if (result.stderr) parts.push(`STDERR:\n${result.stderr}`);
+        if (result.error && !result.ok) parts.push(`Error: ${result.error}`);
+        answerText = parts.join("\n\n");
+      }
+
+      try {
+        const snapshot = await ctx.agents.answer(input.sessionId, input.toolCallId, answerText, {
+          requestId: input.requestId,
+          purpose: "user",
+        });
+        return { ok: true, snapshot: projectAgentSnapshot(snapshot) };
+      } catch (error) {
+        return { ok: false, error: error instanceof Error ? error.message : String(error) };
+      }
+    }),
+
+    ctx.handle("ai-agent-abort", (raw) => {
+      const input = (raw ?? {}) as AgentSessionInput;
+      if (typeof input.sessionId === "string" && input.sessionId.trim()) {
+        try {
+          ctx.agents.abort(input.sessionId);
+        } catch {
+          // Ignore missing session
+        }
+      }
+      return { ok: true };
+    }),
+
+    ctx.handle("ai-agent-reset", async (raw) => {
+      const input = (raw ?? {}) as AgentSessionInput;
+      if (typeof input.sessionId === "string" && input.sessionId.trim()) {
+        try {
+          ctx.agents.abort(input.sessionId);
+        } catch {
+          // Ignore missing session
+        }
+        unsubscribeSession(input.sessionId);
+        sessionContexts.delete(input.sessionId);
+      }
+      await ensureDefinition();
+      const snapshot = ctx.agents.create(AGENT_DEFINITION_ID);
+      activeSessionId = snapshot.id;
+      subscribeSession(snapshot.id);
+      return { ok: true, snapshot: projectAgentSnapshot(snapshot) };
+    }),
+  ];
+
+  return () => {
+    for (const unsub of subscriptions.values()) unsub();
+    subscriptions.clear();
+    sessionContexts.clear();
+    unregisterDefinition?.();
+    unregisterDefinition = null;
+    for (const unregister of handles) unregister();
+  };
+}

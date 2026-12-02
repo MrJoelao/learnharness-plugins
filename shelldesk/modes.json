@@ -1,0 +1,13 @@
+{
+  "modes": [
+    {
+      "id": "shelldesk-mode",
+      "name": "ShellDesk",
+      "description": "Shell locale, Docker e SSH con lettore PDF e file a schede.",
+      "category": "Simulation",
+      "difficulty": "intermediate",
+      "tags": ["docker", "ssh", "shell", "terminal"],
+      "icon": "Code"
+    }
+  ]
+}
