@@ -5,6 +5,7 @@
 
 import type { PluginFrontendContext } from "learnharness-plugin-api";
 import type { ActiveConnection } from "../../types/connection.ts";
+import { dockerTargetLabel } from "../../core/connection-logic.ts";
 import { ICON_PLUG_X } from "./dom-helpers.ts";
 
 export interface StatusBarHandle {
@@ -50,18 +51,8 @@ export function mountConnectionStatusBar(
 
   const bar = document.createElement("div");
   bar.className = "cm-status-bar";
-  bar.style.cssText = [
-    "display:flex",
-    "align-items:center",
-    "gap:8px",
-    "padding:0 16px",
-    "height:36px",
-    "min-height:36px",
-    "background:var(--card)",
-    "border-bottom:1px solid var(--border)",
-    "flex-shrink:0",
-    "-webkit-app-region:no-drag",
-  ].join(";");
+  // An empty bar must not show before a connection is known.
+  bar.hidden = true;
 
   const dot = document.createElement("span");
   dot.className = "lh-dot";
@@ -88,15 +79,19 @@ export function mountConnectionStatusBar(
   );
 
   function update(conn: ActiveConnection | null): void {
+    bar.hidden = !conn;
+    // The sidebar toggle must stay reachable without the bar. Appended last, so that its
+    // no-drag area wins over the picker's window drag band.
+    backButtonContainer.classList.toggle("is-floating", !conn);
     if (!conn) {
-      bar.style.display = "none";
+      container.appendChild(backButtonContainer);
       return;
     }
-    bar.style.display = "flex";
+    bar.prepend(backButtonContainer);
     dot.className = "lh-dot lh-dot-success";
     const dest =
       conn.type === "docker"
-        ? (conn.profile as import("../../types/connection.ts").DockerProfile).endpoint
+        ? dockerTargetLabel(conn.profile as import("../../types/connection.ts").DockerProfile)
         : conn.type === "local"
           ? (conn.profile as import("../../types/connection.ts").LocalShellProfile).workingDirectory || "Shell di sistema"
           : `${(conn.profile as import("../../types/connection.ts").SshProfile).username}@${(conn.profile as import("../../types/connection.ts").SshProfile).host}:${(conn.profile as import("../../types/connection.ts").SshProfile).port}`;
@@ -106,6 +101,7 @@ export function mountConnectionStatusBar(
   function dispose(): void {
     backHandle.dispose();
     disconnectHandle.dispose();
+    backButtonContainer.remove();
     bar.remove();
   }
 

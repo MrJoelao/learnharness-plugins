@@ -70,3 +70,12 @@ test("cancelling the container picker rolls back a newly selected connection", a
   assert.match(main, /if \(!containerId\)\s*\{\s*if \(!context\.signal\.aborted && disconnectOnPickerCancel\) handleDisconnect\(\);\s*return;\s*\}/);
   assert.match(main, /launchTerminal\(conn, connectionAttempt\.signal, true\)/);
 });
+
+test("a failed disconnect reports it and leaves the workspace usable", async () => {
+  const main = await readFile(mainPath, "utf8");
+  const disconnect = main.match(/function handleDisconnect\([\s\S]*?\n      \}\n/)?.[0] ?? "";
+
+  assert.match(disconnect, /connectionAttempt = new AbortController\(\);\s*showWorkspaceError\("Impossibile disconnettersi\./);
+  // The error hides "Apri Terminale"; dismissing it must bring the button back.
+  assert.match(main, /onClick: \(\) => \{\s*clearWorkspaceError\(\);\s*if \(!terminalPanel\) showOpenTerminalButton\(\);/);
+});

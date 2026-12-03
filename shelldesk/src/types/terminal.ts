@@ -16,6 +16,8 @@ export type SessionStatus =
 
 export interface TerminalSession {
   id: SessionId;
+  /** The workspace showing this session, so a reopened window can find it again. */
+  workspaceId?: string;
   connectionType: ConnectionType;
   profile: ConnectionProfile;
   /**
@@ -38,6 +40,7 @@ export interface TerminalSession {
 export interface CreateSessionInput {
   connectionType: ConnectionType;
   profileId: string;
+  workspaceId?: string;
   /** Docker only: container id or name to exec into. */
   containerId?: string;
   cols?: number;
@@ -65,8 +68,21 @@ export interface CloseSessionInput {
   sessionId: SessionId;
 }
 
+export interface CloseConnectionInput {
+  profileId: string;
+}
+
 export interface GetSessionInput {
   sessionId: SessionId;
+}
+
+export interface AttachSessionResult {
+  ok: boolean;
+  session?: TerminalSession;
+  scrollbackBase64?: string;
+  /** Sequence number of the last output chunk contained in the scrollback. */
+  seq?: number;
+  error?: string;
 }
 
 export interface ListSessionsResult {
@@ -86,6 +102,8 @@ export interface TermDataPayload {
   sessionId: SessionId;
   /** Base64-encoded string; binary-safe across the JSON event channel. */
   data: string;
+  /** Position of this chunk in the session's output, starting at 1. */
+  seq: number;
 }
 
 export interface TermStatusPayload {

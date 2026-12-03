@@ -21,12 +21,46 @@ export function generateId(): string {
 }
 
 /* ------------------------------------------------------------------ */
+/* SSH host keys                                                        */
+/* ------------------------------------------------------------------ */
+
+/** The connection screen matches this text to reopen the SSH dialog. */
+export const HOST_KEY_CHANGED =
+  "SSH host key has changed; this may be a machine-in-the-middle attack. Verify the new fingerprint, then press “Connetti” on the profile, run “Verifica connessione” and choose “Accetta nuova chiave e connetti”.";
+
+export type HostPin = Pick<SshProfile, "knownHostFingerprint" | "knownHostKeyType">;
+type PinnedTarget = HostPin & Pick<SshProfile, "host" | "port">;
+
+/** The first stored or tested key that belongs to this host and port. */
+export function hostPinFor(
+  target: Pick<SshProfile, "host" | "port">,
+  ...candidates: Array<PinnedTarget | null>
+): HostPin {
+  const found = candidates.find((candidate) =>
+    candidate?.knownHostFingerprint && candidate.host === target.host && candidate.port === target.port);
+  return found
+    ? { knownHostFingerprint: found.knownHostFingerprint, knownHostKeyType: found.knownHostKeyType }
+    : {};
+}
+
+/* ------------------------------------------------------------------ */
 /* Validation                                                           */
 /* ------------------------------------------------------------------ */
 
 export interface ValidationError {
   field: string;
   message: string;
+}
+
+/** Rejects values that ssh or docker would read as a command-line option. */
+export function optionLikeError(fields: Record<string, string | undefined>): ValidationError | null {
+  const field = Object.keys(fields).find((name) => fields[name]?.trim().startsWith("-"));
+  return field ? { field, message: `${field} must not start with “-”.` } : null;
+}
+
+export function sshOptionLikeError(profile: Partial<TestSshInput>): ValidationError | null {
+  const { host, username, keyPath } = profile;
+  return optionLikeError({ host, username, keyPath });
 }
 
 export function validateDockerEndpoint(endpoint: string, contextName?: string): ValidationError | null {
@@ -60,6 +94,8 @@ export function validateDockerProfile(
 
   const endpointErr = validateDockerEndpoint(input.endpoint, input.contextName);
   if (endpointErr) errors.push(endpointErr);
+  const optionError = optionLikeError({ contextName: input.contextName });
+  if (optionError) errors.push(optionError);
 
   return errors;
 }
@@ -86,7 +122,70 @@ export function validateSshProfile(input: Partial<TestSshInput>): ValidationErro
     }
   }
 
+  const optionError = sshOptionLikeError(input);
+  if (optionError) errors.push(optionError);
+
   return errors;
+}
+
+/* ------------------------------------------------------------------ */
+/* Docker CLI                                                           */
+/* ------------------------------------------------------------------ */
+
+export const DEFAULT_DOCKER_ENDPOINT = "unix:///var/run/docker.sock";
+export const DOCKER_CLI_NOT_FOUND = "docker CLI not found. Install Docker and ensure it is in PATH.";
+
+/** Global `docker` flags that select the daemon of a profile. */
+export function buildDockerEndpointArgs(
+  profile: { endpoint?: string; contextName?: string },
+  env: Record<string, string | undefined>,
+): string[] {
+  const contextName = profile.contextName?.trim();
+  const optionError = optionLikeError({ contextName });
+  if (optionError) throw new Error(optionError.message);
+  if (contextName) return ["--context", contextName];
+  const { endpoint } = profile;
+  // No -H for the default: it would override the CLI's current context and DOCKER_HOST,
+  // and the socket may not exist (Colima, OrbStack, some Docker Desktop setups).
+  if (!endpoint || endpoint === DEFAULT_DOCKER_ENDPOINT) {
+    // DOCKER_HOST then picks the daemon. The CLI reads a value without a scheme as TCP.
+    const host = env.DOCKER_HOST?.trim();
+    if (host && !/^(unix|npipe|ssh|fd):\/\//i.test(host) && !env.DOCKER_TLS_VERIFY) {
+      throw new Error("DOCKER_HOST points to TCP without TLS verification. Configure TLS in a named Docker context and select that context.");
+    }
+    return [];
+  }
+  if (endpoint.startsWith("unix://") || endpoint.startsWith("npipe://")) return ["-H", endpoint];
+  throw new Error("Direct Docker TCP is blocked. Configure TLS in a named Docker context and select that context.");
+}
+
+/** Names the daemon `buildDockerEndpointArgs` selects, for profile lists and the status bar. */
+export function dockerTargetLabel(profile: { endpoint?: string; contextName?: string }): string {
+  const { endpoint } = profile;
+  const contextName = profile.contextName?.trim();
+  const custom = endpoint === DEFAULT_DOCKER_ENDPOINT ? undefined : endpoint;
+  if (contextName) return custom ? `${contextName} · ${custom}` : contextName;
+  // The UI cannot see DOCKER_HOST, so it must not promise the current context.
+  return custom || "Predefinito della CLI Docker";
+}
+
+/** User-facing text for a failed `docker` invocation. */
+export function dockerErrorMessage(error: unknown, platform: string): string {
+  if ((error as { code?: unknown } | null)?.code === "ENOENT") return DOCKER_CLI_NOT_FOUND;
+  const message = error instanceof Error ? error.message : String(error);
+  if (message.includes("permission denied")) {
+    if (platform === "darwin") {
+      return "Permission denied connecting to Docker. Check that Docker Desktop, Colima or OrbStack is running and accessible to your user.";
+    }
+    if (platform === "win32") {
+      return "Permission denied connecting to Docker. Check that Docker Desktop is running and accessible to your user.";
+    }
+    return "Permission denied connecting to Docker socket. Add your user to the docker group.";
+  }
+  if (/connection refused|cannot connect to the docker daemon|failed to connect to the docker api/i.test(message)) {
+    return "Connection refused. Is the Docker daemon running?";
+  }
+  return message.slice(0, 300);
 }
 
 /* ------------------------------------------------------------------ */
@@ -146,6 +245,7 @@ export function deserialiseSshProfile(raw: unknown): SshProfile | null {
     keyPath: typeof r["keyPath"] === "string" ? r["keyPath"] : undefined,
     initialDirectory: typeof r["initialDirectory"] === "string" ? r["initialDirectory"] : undefined,
     knownHostFingerprint: typeof r["knownHostFingerprint"] === "string" ? r["knownHostFingerprint"] : undefined,
+    knownHostKeyType: typeof r["knownHostKeyType"] === "string" ? r["knownHostKeyType"] : undefined,
     createdAt: r["createdAt"] as string,
     updatedAt: r["updatedAt"] as string,
   };
@@ -201,20 +301,4 @@ export function stripSecrets(profile: ConnectionProfile): ConnectionProfile {
     return { ...profile };
   }
   return { ...profile };
-}
-
-/* ------------------------------------------------------------------ */
-/* Host-key change detection                                            */
-/* ------------------------------------------------------------------ */
-
-/**
- * Returns true when a known fingerprint exists and the new one differs.
- * A missing known fingerprint is first-use TOFU — not a change.
- */
-export function isHostKeyChanged(
-  knownFingerprint: string | undefined,
-  newFingerprint: string
-): boolean {
-  if (!knownFingerprint) return false;
-  return knownFingerprint !== newFingerprint;
 }

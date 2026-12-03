@@ -17,6 +17,7 @@
  *  - Plugin deactivation kills all remaining sessions.
  */
 
+import { execFile } from "node:child_process";
 import { randomUUID } from "node:crypto";
 import type { PluginBackendContext } from "learnharness-plugin-api";
 import type {
@@ -27,6 +28,7 @@ import type {
   ResizeSessionInput,
   SendInputInput,
   CloseSessionInput,
+  CloseConnectionInput,
   GetSessionInput,
   ListSessionsResult,
   TermDataPayload,
@@ -38,16 +40,24 @@ import {
 } from "../types/terminal.ts";
 import type { ConnectionProfile } from "../types/connection.ts";
 import { getActiveConnection } from "./connection-manager.ts";
-import { buildDockerEndpointArgs, buildSshTransportArgs, createVerifiedKnownHosts } from "./target-exec.ts";
+import { createSingleFlight } from "../core/single-flight.ts";
+import { targetIdentity } from "../core/terminal-reattach.ts";
+import { buildDockerEndpointArgs, DOCKER_CLI_NOT_FOUND, optionLikeError } from "../core/connection-logic.ts";
+import { buildSshTransportArgs, cdCommand, createVerifiedKnownHosts, forgetRejectedHostKey, sshKeepAliveArgs } from "./target-exec.ts";
 import {
   buildLocalPtyArgs,
   buildLocalShellEnv,
+  ptyExecutable,
   resolveLocalShell,
   resolveLocalWorkingDirectory,
+  sanitizeChildEnv,
 } from "./local-shell.ts";
-import { readFile, rm } from "node:fs/promises";
+import { sshConfigOrEmpty } from "./ssh-config.ts";
+import { chmodSync, rmSync } from "node:fs";
+import { readFile } from "node:fs/promises";
 import { join } from "node:path";
 import { homedir } from "node:os";
+import { promisify } from "node:util";
 
 /* ------------------------------------------------------------------ */
 /* Types                                                                */
@@ -59,8 +69,11 @@ interface LiveSession {
   meta: TerminalSession;
   // eslint-disable-next-line @typescript-eslint/no-explicit-any
   pty: any; // node-pty ITerminalChildProcess — imported dynamically
+  cleanup: () => void;
   scrollbackChunks: string[];
   scrollbackBytes: number;
+  /** Output chunks emitted so far. */
+  seq: number;
 }
 
 export function appendScrollback(
@@ -85,11 +98,24 @@ export function backendWorkingDirectory(): string {
 /** Use Bash history when the container has Bash; preserve sh-only images. */
 function dockerExecArgs(containerId: string): string[] {
   const shellBootstrap = [
+    // Containers often set no locale; an image that sets its own keeps it. A glibc image
+    // without C.UTF-8 would warn on every command, so leave it alone there.
+    `[ -n "$LANG" ] || { command -v locale >/dev/null 2>&1 && ! locale -a 2>/dev/null | grep -qiE '^C\\.utf-?8$'; } || export LANG=C.UTF-8`,
     "if command -v bash >/dev/null 2>&1; then exec bash -i; fi",
     "printf '\\r\\nShellDesk: Bash is not installed; arrow-key command history is unavailable in this container.\\r\\n'",
     "exec sh -i",
   ].join("; ");
   return ["exec", "-it", containerId, "sh", "-c", shellBootstrap];
+}
+
+/** node-pty does not throw for a missing binary (the child just exits 1), so check first. */
+async function isDockerCliMissing(): Promise<boolean> {
+  try {
+    await promisify(execFile)("docker", ["--version"], { env: sanitizeChildEnv(), timeout: 8000, windowsHide: true });
+    return false;
+  } catch (error) {
+    return (error as NodeJS.ErrnoException).code === "ENOENT";
+  }
 }
 
 /** Build SSH args; host verification is enforced through the temporary known_hosts file. */
@@ -100,12 +126,32 @@ function sshArgs(profile: {
   authMethod: "key" | "password";
   keyPath?: string;
   initialDirectory?: string;
-}, knownHostsPath: string): string[] {
-  const args = buildSshTransportArgs(profile, knownHostsPath, { interactive: true });
+}, knownHostsPath: string, config: Map<string, string>, keepAlive: string[]): string[] {
+  const args = buildSshTransportArgs(profile, knownHostsPath, {
+    interactive: true,
+    keepAlive,
+    config,
+    remoteCommand: !!profile.initialDirectory,
+  });
   if (profile.initialDirectory) {
-    args.push(`cd ${JSON.stringify(profile.initialDirectory)} && exec $SHELL -l`);
+    args.push(`${cdCommand(profile.initialDirectory)} && exec $SHELL -l`);
   }
   return args;
+}
+
+/**
+ * LearnHarness cloud sync restores plugin files without their mode, and without
+ * the executable bit on node-pty's spawn-helper every macOS spawn fails.
+ */
+export function restoreSpawnHelperMode(ptyRoot: string, platform = process.platform, arch = process.arch): void {
+  if (platform !== "darwin") return;
+  for (const directory of [`prebuilds/darwin-${arch}`, "build/Release", "build/Debug"]) {
+    try {
+      chmodSync(join(ptyRoot, directory, "spawn-helper"), 0o755);
+    } catch {
+      // Absent in this layout, or read-only: node-pty reports any real failure on spawn.
+    }
+  }
 }
 
 /* ------------------------------------------------------------------ */
@@ -125,6 +171,53 @@ async function readProfile(
   }
 }
 
+interface PtyCommand {
+  file: string;
+  args: string[];
+  name: string;
+  cwd: string;
+  /** Removes the temporary files the process needs. */
+  cleanup?: () => void;
+}
+
+/** What to run for a session of `profile`. */
+async function prepareCommand(
+  profile: ConnectionProfile,
+  containerId: string | undefined,
+): Promise<PtyCommand | { error: string }> {
+  if (profile.type === "docker") {
+    if (!containerId) return { error: "containerId is required for Docker sessions." };
+    const optionError = optionLikeError({ containerId });
+    if (optionError) return { error: optionError.message };
+    if (await isDockerCliMissing()) return { error: DOCKER_CLI_NOT_FOUND };
+    return {
+      file: "docker",
+      // Build docker CLI args with endpoint or context
+      args: [...buildDockerEndpointArgs(profile, process.env), ...dockerExecArgs(containerId)],
+      name: "xterm-color",
+      cwd: backendWorkingDirectory(),
+    };
+  }
+  if (profile.type === "local") {
+    const shell = resolveLocalShell(profile.shellPath);
+    return {
+      file: shell,
+      args: buildLocalPtyArgs(shell),
+      name: "xterm-256color",
+      cwd: resolveLocalWorkingDirectory(profile.workingDirectory),
+    };
+  }
+  const knownHosts = await createVerifiedKnownHosts(profile);
+  const config = await sshConfigOrEmpty(profile);
+  return {
+    file: "ssh",
+    args: sshArgs(profile, knownHosts.path, config, await sshKeepAliveArgs(profile, config)),
+    name: "xterm-color",
+    cwd: backendWorkingDirectory(),
+    cleanup: () => rmSync(knownHosts.directory, { recursive: true, force: true }),
+  };
+}
+
 /* ------------------------------------------------------------------ */
 /* Backend registration                                                 */
 /* ------------------------------------------------------------------ */
@@ -139,18 +232,22 @@ export function registerTerminalManagerHandlers(
   // eslint-disable-next-line @typescript-eslint/no-require-imports
   let pty: typeof import("node-pty");
   try {
+    // `__dirname` exists only in the bundled backend.cjs, next to vendor/node-pty.
+    if (typeof __dirname === "string") restoreSpawnHelperMode(join(__dirname, "vendor", "node-pty"));
     // eslint-disable-next-line @typescript-eslint/no-require-imports
     pty = require("node-pty") as typeof import("node-pty");
-  } catch {
-    // node-pty is a native addon not available in test environments.
-    // Register stub handlers that return a clear error.
-    const stubErr = { ok: false as const, error: "node-pty not available in this environment." };
+  } catch (error) {
+    // The native addon does not match this system. Register stubs that say why.
+    const reason = error instanceof Error ? error.message : String(error);
+    const stubErr = { ok: false as const, error: `node-pty could not be loaded: ${reason}` };
     for (const name of [
       "term-create-session",
       "term-attach-session",
-      "term-send-input",
-      "term-resize-session",
+      "term-input",
+      "term-resize",
       "term-close-session",
+      "term-close-connection",
+      "term-get-session",
       "term-list-sessions",
     ] as const) {
       unregFns.push(ctx.handle(name, async () => stubErr));
@@ -159,10 +256,114 @@ export function registerTerminalManagerHandlers(
   }
 
   /* -- term-create-session ----------------------------------------- */
+  let disposed = false;
+  // Bumped when a connection is closed, so creations still running for it spawn nothing.
+  const closedConnections = new Map<string, number>();
+  const createOnce = createSingleFlight<string, CreateSessionResult>();
+
+  async function createSession(
+    input: CreateSessionInput,
+    profile: ConnectionProfile,
+    cancelled: () => boolean,
+  ): Promise<CreateSessionResult> {
+    const { connectionType, workspaceId, containerId, cols = 80, rows = 24 } = input;
+    const sessionId = randomUUID() as SessionId;
+
+    let ptyProcess: ReturnType<typeof pty.spawn>;
+    let cleanup = () => {};
+    const failed = (err: unknown): CreateSessionResult => {
+      cleanup();
+      return { ok: false, error: `Failed to start terminal: ${err instanceof Error ? err.message : String(err)}` };
+    };
+
+    try {
+      const command = await prepareCommand(profile, containerId);
+      if ("error" in command) return { ok: false, error: command.error };
+      cleanup = command.cleanup ?? cleanup;
+      // Preparing can be slow: a session spawned now would have nobody to end it.
+      if (cancelled()) {
+        cleanup();
+        return { ok: false, error: "The connection was closed." };
+      }
+      ptyProcess = pty.spawn(ptyExecutable(command.file), command.args, {
+        name: command.name,
+        cols,
+        rows,
+        cwd: command.cwd,
+        env: buildLocalShellEnv(),
+      });
+    } catch (err) {
+      return failed(err);
+    }
+
+    const session: TerminalSession = {
+      id: sessionId,
+      workspaceId,
+      connectionType,
+      profile,
+      containerTarget: containerId,
+      status: "starting",
+      cols,
+      rows,
+      createdAt: new Date().toISOString(),
+    };
+
+    const live: LiveSession = {
+      meta: session,
+      pty: ptyProcess,
+      cleanup,
+      scrollbackChunks: [],
+      scrollbackBytes: 0,
+      seq: 0,
+    };
+    sessions.set(sessionId, live);
+
+    // Stream PTY output → frontend via plugin-message event bus
+    ptyProcess.onData((data: string) => {
+      appendScrollback(live, data);
+      if (profile.type === "ssh") forgetRejectedHostKey(profile, data);
+      const payload: TermDataPayload = {
+        sessionId,
+        data: Buffer.from(data, "utf8").toString("base64"),
+        seq: ++live.seq,
+      };
+      ctx.events.emit(TOPIC_TERM_DATA, payload);
+    });
+
+    ptyProcess.onExit(({ exitCode }: { exitCode: number; signal?: number }) => {
+      cleanup();
+      const live2 = sessions.get(sessionId);
+      if (live2) {
+        live2.meta.status = exitCode === 0 ? "closed" : "error";
+        live2.meta.closedAt = new Date().toISOString();
+        if (exitCode !== 0) {
+          live2.meta.errorMessage = `Process exited with code ${exitCode}`;
+        }
+      }
+      sessions.delete(sessionId);
+
+      const payload: TermStatusPayload = {
+        sessionId,
+        status: exitCode === 0 ? "closed" : "error",
+        errorMessage: exitCode !== 0 ? `Exited with code ${exitCode}` : undefined,
+      };
+      ctx.events.emit(TOPIC_TERM_STATUS, payload);
+    });
+
+    // Mark as ready after PTY spawn (assume ready immediately; SSH may take a moment
+    // but we surface that via the first data chunk).
+    session.status = "ready";
+    const readyPayload: TermStatusPayload = { sessionId, status: "ready" };
+    ctx.events.emit(TOPIC_TERM_STATUS, readyPayload);
+
+    return { ok: true, sessionId };
+  }
+
   unregFns.push(
     ctx.handle("term-create-session", async (input: unknown): Promise<CreateSessionResult> => {
-      const { connectionType, profileId, containerId, cols = 80, rows = 24 } =
-        input as CreateSessionInput;
+      const { connectionType, profileId, workspaceId, containerId } = input as CreateSessionInput;
+      const generation = closedConnections.get(profileId) ?? 0;
+      const cancelled = () => disposed || (closedConnections.get(profileId) ?? 0) !== generation;
 
       const activeConnection = getActiveConnection();
       const profile = activeConnection?.profile.id === profileId
@@ -178,133 +379,9 @@ export function registerTerminalManagerHandlers(
         };
       }
 
-      const sessionId = randomUUID() as SessionId;
-
-      let ptyProcess: ReturnType<typeof pty.spawn>;
-      let cleanupSshHostFiles = async () => {};
-
-      try {
-        if (connectionType === "docker") {
-          if (!containerId) {
-            return { ok: false, error: "containerId is required for Docker sessions." };
-          }
-          if (profile.type !== "docker") {
-            return { ok: false, error: "Profile is not a Docker profile." };
-          }
-
-          const dockerArgs = dockerExecArgs(containerId);
-
-          // Build docker CLI args with endpoint or context
-          const finalArgs = [...buildDockerEndpointArgs(profile), ...dockerArgs];
-
-          ptyProcess = pty.spawn("docker", finalArgs, {
-            name: "xterm-color",
-            cols,
-            rows,
-            cwd: backendWorkingDirectory(),
-            env: process.env as Record<string, string>,
-          });
-        } else if (connectionType === "local") {
-          if (profile.type !== "local") {
-            return { ok: false, error: "Profile is not a local shell profile." };
-          }
-          const shell = resolveLocalShell(profile.shellPath);
-          const args = buildLocalPtyArgs(shell);
-          ptyProcess = pty.spawn(shell, args, {
-            name: "xterm-256color",
-            cols,
-            rows,
-            cwd: resolveLocalWorkingDirectory(profile.workingDirectory),
-            env: buildLocalShellEnv(),
-          });
-        } else {
-          // SSH
-          if (profile.type !== "ssh") {
-            return { ok: false, error: "Profile is not an SSH profile." };
-          }
-          const knownHosts = await createVerifiedKnownHosts(profile);
-          cleanupSshHostFiles = () => rm(knownHosts.directory, { recursive: true, force: true });
-          const sshArgsList = sshArgs({
-            host: profile.host,
-            port: profile.port,
-            username: profile.username,
-            authMethod: profile.authMethod,
-            keyPath: profile.keyPath,
-            initialDirectory: profile.initialDirectory,
-          }, knownHosts.path);
-
-          ptyProcess = pty.spawn("ssh", sshArgsList, {
-            name: "xterm-color",
-            cols,
-            rows,
-            cwd: backendWorkingDirectory(),
-            env: process.env as Record<string, string>,
-          });
-        }
-      } catch (err) {
-        await cleanupSshHostFiles();
-        return {
-          ok: false,
-          error: `Failed to start terminal: ${err instanceof Error ? err.message : String(err)}`,
-        };
-      }
-
-      const session: TerminalSession = {
-        id: sessionId,
-        connectionType,
-        profile,
-        containerTarget: containerId,
-        status: "starting",
-        cols,
-        rows,
-        createdAt: new Date().toISOString(),
-      };
-
-      const live: LiveSession = {
-        meta: session,
-        pty: ptyProcess,
-        scrollbackChunks: [],
-        scrollbackBytes: 0,
-      };
-      sessions.set(sessionId, live);
-
-      // Stream PTY output → frontend via plugin-message event bus
-      ptyProcess.onData((data: string) => {
-        appendScrollback(live, data);
-        const payload: TermDataPayload = {
-          sessionId,
-          data: btoa(unescape(encodeURIComponent(data))),
-        };
-        ctx.events.emit(TOPIC_TERM_DATA, payload);
-      });
-
-      ptyProcess.onExit(({ exitCode }: { exitCode: number; signal?: number }) => {
-        void cleanupSshHostFiles();
-        const live2 = sessions.get(sessionId);
-        if (live2) {
-          live2.meta.status = exitCode === 0 ? "closed" : "error";
-          live2.meta.closedAt = new Date().toISOString();
-          if (exitCode !== 0) {
-            live2.meta.errorMessage = `Process exited with code ${exitCode}`;
-          }
-        }
-        sessions.delete(sessionId);
-
-        const payload: TermStatusPayload = {
-          sessionId,
-          status: exitCode === 0 ? "closed" : "error",
-          errorMessage: exitCode !== 0 ? `Exited with code ${exitCode}` : undefined,
-        };
-        ctx.events.emit(TOPIC_TERM_STATUS, payload);
-      });
-
-      // Mark as ready after PTY spawn (assume ready immediately; SSH may take a moment
-      // but we surface that via the first data chunk).
-      session.status = "ready";
-      const readyPayload: TermStatusPayload = { sessionId, status: "ready" };
-      ctx.events.emit(TOPIC_TERM_STATUS, readyPayload);
-
-      return { ok: true, sessionId };
+      // A window reopened during a creation joins it instead of orphaning its session.
+      const key = JSON.stringify([generation, workspaceId, profileId, targetIdentity(profile), containerId]);
+      return createOnce(key, () => createSession(input as CreateSessionInput, profile, cancelled));
     })
   );
 
@@ -325,7 +402,12 @@ export function registerTerminalManagerHandlers(
       const { sessionId, cols, rows } = input as ResizeSessionInput;
       const live = sessions.get(sessionId);
       if (!live) return { ok: false, error: "Session not found." };
-      live.pty.resize(cols, rows);
+      try {
+        live.pty.resize(cols, rows);
+      } catch {
+        // Windows refuses to resize a process that has just exited.
+        return { ok: false, error: "Session has exited." };
+      }
       live.meta.cols = cols;
       live.meta.rows = rows;
       return { ok: true };
@@ -333,19 +415,38 @@ export function registerTerminalManagerHandlers(
   );
 
   /* -- term-close-session ------------------------------------------ */
+  function closeSession(live: LiveSession): void {
+    try {
+      live.pty.kill();
+    } catch {
+      // ignore
+    }
+    // The exit event may not arrive before the app quits.
+    live.cleanup();
+    live.meta.status = "closed";
+    live.meta.closedAt = new Date().toISOString();
+    sessions.delete(live.meta.id);
+  }
+
   unregFns.push(
     ctx.handle("term-close-session", (input: unknown) => {
       const { sessionId } = input as CloseSessionInput;
       const live = sessions.get(sessionId);
       if (!live) return { ok: false, error: "Session not found." };
-      try {
-        live.pty.kill();
-      } catch {
-        // ignore
+      closeSession(live);
+      return { ok: true };
+    })
+  );
+
+  /* -- term-close-connection --------------------------------------- */
+  // Disconnect or profile removal: no workspace can reach these sessions again.
+  unregFns.push(
+    ctx.handle("term-close-connection", (input: unknown) => {
+      const { profileId } = input as CloseConnectionInput;
+      closedConnections.set(profileId, (closedConnections.get(profileId) ?? 0) + 1);
+      for (const live of [...sessions.values()]) {
+        if (live.meta.profile.id === profileId) closeSession(live);
       }
-      live.meta.status = "closed";
-      live.meta.closedAt = new Date().toISOString();
-      sessions.delete(sessionId);
       return { ok: true };
     })
   );
@@ -359,7 +460,7 @@ export function registerTerminalManagerHandlers(
       const scrollbackBase64 = live.scrollbackChunks.length > 0
         ? Buffer.from(live.scrollbackChunks.join(""), "utf8").toString("base64")
         : "";
-      return { ok: true, session: live.meta, scrollbackBase64 };
+      return { ok: true, session: live.meta, scrollbackBase64, seq: live.seq };
     })
   );
 
@@ -381,14 +482,8 @@ export function registerTerminalManagerHandlers(
 
   // Deactivation cleanup: kill all sessions
   const deactivate = () => {
-    for (const [, live] of sessions) {
-      try {
-        live.pty.kill();
-      } catch {
-        // ignore
-      }
-    }
-    sessions.clear();
+    disposed = true;
+    for (const live of [...sessions.values()]) closeSession(live);
     for (const fn of unregFns) fn();
   };
 

@@ -6,7 +6,7 @@ ShellDesk è un plugin per LearnHarness che combina connessioni Docker/SSH, un t
 
 - LearnHarness con il runtime plugin compatibile con l'SDK incluso in `.sdk`.
 - Docker CLI sul backend host per usare Docker; i daemon remoti devono usare un Docker context configurato con TLS.
-- OpenSSH (`ssh` e `ssh-keyscan`) sul backend host per le connessioni SSH.
+- OpenSSH (`ssh` e `ssh-keyscan`) sul backend host per le connessioni SSH. Alias, `ProxyJump`, `ProxyCommand` e `HostKeyAlias` di `~/.ssh/config` sono supportati (vedi [Configurazione](docs/CONFIGURAZIONE.md)).
 - Un modello configurato in LearnHarness per usare l'assistente.
 - Build del plugin sullo stesso sistema e ABI Node del server LearnHarness: il bundle include il componente nativo di `node-pty`.
 
@@ -19,13 +19,13 @@ Consulta [Configurazione](docs/CONFIGURAZIONE.md), [Risoluzione problemi](docs/T
 3. Apri PDF e file di testo locali con il selettore standard nell'area a schede. I file testuali si modificano con l'editor integrato; usa Salva o `Ctrl/Cmd+S` per scegliere la destinazione di salvataggio.
 4. Il pannello AI resta a fianco e il terminale è flottante sopra la workspace. Invia una domanda dopo aver controllato l'anteprima dei dati che verranno inviati.
 
-Nascondere o ridurre il pannello terminale non chiude la shell; il pulsante di chiusura termina la sessione. Uscire dalla workspace o disattivare il plugin chiude le sessioni possedute dal plugin.
+Nascondere o ridurre il pannello terminale non chiude la shell, e nemmeno uscire dalla workspace o chiudere la finestra: riaprendola ritrovi la stessa sessione con l'output recente. La terminano **Disconnect** e l'eliminazione del profilo (in tutte le workspace che usano quella connessione), la riapertura dopo aver modificato host, porta, utente, endpoint o contesto del profilo, la chiusura di LearnHarness (su Windows e Linux chiudere l'ultima finestra chiude l'app) e la disattivazione del plugin. Una sessione SSH che non risponde per circa 90 secondi, per esempio dopo lo standby, viene segnalata come terminata.
 
 ## Dati e sicurezza
 
 - Le password SSH vengono richieste interattivamente nel terminale e non vengono salvate. Le chiavi private restano nei percorsi locali e il plugin non ne legge né copia il contenuto.
 - Il fingerprint host SSH viene mostrato al primo uso; un fingerprint diverso da quello salvato blocca la connessione.
-- Connessioni Docker TCP dirette sono bloccate. Per un daemon remoto seleziona un context Docker configurato con TLS e verifica la configurazione del context prima dell'uso.
+- Connessioni Docker TCP dirette sono bloccate, anche tramite `DOCKER_HOST` senza `DOCKER_TLS_VERIFY`. Per un daemon remoto seleziona un context Docker configurato con TLS e verifica la configurazione del context prima dell'uso.
 - L'accesso al socket o al gruppo `docker` può equivalere a privilegi root sull'host. Concedi al plugin accesso solo agli ambienti di cui ti fidi.
 - I PDF aperti vengono salvati per impostazione iniziale in una cache IndexedDB locale al profilo dell'app, così schede, pagina e zoom si ripristinano al riavvio. La cache non viene inviata al backend e non è cifrata dal plugin. L'opzione "Ripristina i PDF aperti all’avvio" nelle impostazioni è disattivabile; spegnendola, ShellDesk elimina le copie salvate. I file testuali non vengono memorizzati dopo la chiusura della workspace.
 - L'apertura dei file usa il selettore standard del sistema. Al salvataggio dei file testuali, ShellDesk propone il nome originale come destinazione: seleziona il file originale se vuoi sostituirlo. Se il runtime non consente la scrittura, viene scaricata una copia e segnalato che l'originale non è stato modificato.
@@ -41,7 +41,7 @@ Nascondere o ridurre il pannello terminale non chiude la shell; il pulsante di c
 - L'editor apre solo i formati testuali comuni in UTF-8 e rifiuta file oltre 2 MiB o schede oltre il limite totale di 10 documenti.
 - Le modifiche non salvate restano in memoria; chiudendo una scheda viene chiesta conferma. Salva prima di lasciare la workspace: il plugin non può bloccare in modo affidabile la navigazione interna dell'host. I file testuali vanno selezionati di nuovo dopo un riavvio.
 - La selezione di testo nel viewer PDF non è esposta all'assistente; i file testuali non entrano nel contesto AI.
-- Conversazione AI e sessione PTY non vengono ripristinate dopo uscita dalla workspace o riavvio backend.
+- La conversazione AI non viene ripristinata dopo uscita dalla workspace o riavvio backend; le sessioni PTY non sopravvivono a un riavvio del backend.
 - Non esiste un'azione AI “Esegui”; i comandi suggeriti si copiano o inseriscono senza invio.
 
 ## Sviluppo

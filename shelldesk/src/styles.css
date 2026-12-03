@@ -22,6 +22,20 @@
 .lh-root .cm-status-bar {
   position: relative;
   z-index: 2;
+  display: flex;
+  flex-shrink: 0;
+  align-items: center;
+  gap: 8px;
+  height: 36px;
+  min-height: 36px;
+  padding: 0 16px;
+  border-bottom: 1px solid var(--border);
+  background: var(--card);
+  -webkit-app-region: no-drag;
+}
+
+.lh-root .cm-status-bar[hidden] {
+  display: none;
 }
 
 .lh-root .slp-status-sidebar-toggle {
@@ -43,6 +57,15 @@
   opacity: 1;
   transform: translateX(0);
   pointer-events: auto;
+}
+
+/* Without a connection there is no status bar to hold the toggle. */
+.lh-root .slp-status-sidebar-toggle.is-floating {
+  position: absolute;
+  top: 8px;
+  left: 8px;
+  z-index: 3;
+  -webkit-app-region: no-drag;
 }
 
 /* ------------------------------------------------------------------ */
@@ -88,6 +111,8 @@
   flex-direction: column;
   overflow: hidden;
   pointer-events: auto;
+  /* The floating panel may be moved over a window drag area. */
+  -webkit-app-region: no-drag;
 
   /* Spring-like transition — matches Copilot pill feel */
   transition:
@@ -312,18 +337,18 @@
   flex-shrink: 0;
   user-select: none;
   transition: opacity 0.16s ease;
-  -webkit-app-region: drag; /* draggable by default */
+  /* The panel is moved by the JS drag handler. An app-region drag here would
+     move the whole desktop window instead. */
+  -webkit-app-region: no-drag;
   cursor: grab;
 }
 
 .lh-root .slp-terminal-panel[data-state="pill"] .slp-tp-toolbar,
 .lh-root .slp-terminal-panel[data-state="minimized"] .slp-tp-toolbar {
-  -webkit-app-region: no-drag;
   cursor: pointer;
 }
 
 .lh-root .slp-terminal-panel[data-state="fullscreen"] .slp-tp-toolbar {
-  -webkit-app-region: no-drag;
   cursor: default;
 }
 
@@ -2151,5 +2176,93 @@
 
   .lh-root .slp-pdf-tab-item {
     transition-duration: 1ms;
+  }
+}
+
+/* ------------------------------------------------------------------ */
+/* macOS traffic lights (desktop shell, hiddenInset)                    */
+/*                                                                      */
+/* ShellDesk hides the host header, so with the host sidebar closed the */
+/* native lights float over its top-left corner. The platform, zoom and */
+/* sidebar hooks are the host's own; open sidebar, browser, Windows and */
+/* Linux match nothing here. Lights are physical, so divide by zoom.    */
+/* ------------------------------------------------------------------ */
+
+/* A fullscreen surface sits above window drag areas and stays clickable. */
+.lh-root.slp-fullscreen-portal > * {
+  -webkit-app-region: no-drag;
+}
+
+html.lh-electron[data-lh-platform="darwin"]:has(aside.sidebar-motion[aria-hidden="true"]) .lh-root {
+  --slp-lights-width: calc(var(--lh-traffic-lights-width, 92px) / var(--lh-zoom, 1));
+  --slp-lights-height: calc(var(--lh-traffic-lights-height, 60px) / var(--lh-zoom, 1));
+}
+
+/* Status bar: clear the lights and stand in for the missing title bar. */
+html.lh-electron[data-lh-platform="darwin"]:has(aside.sidebar-motion[aria-hidden="true"]) .lh-root .cm-status-bar {
+  height: max(36px, var(--slp-lights-height));
+  min-height: max(36px, var(--slp-lights-height));
+  padding-left: calc(12px + var(--slp-lights-width));
+  -webkit-app-region: drag;
+}
+
+html.lh-electron[data-lh-platform="darwin"]:has(aside.sidebar-motion[aria-hidden="true"]) .lh-root .cm-status-bar :is(button, .slp-status-sidebar-toggle) {
+  -webkit-app-region: no-drag;
+}
+
+/* Connection picker without a status bar: a draggable band above the screen. */
+html.lh-electron[data-lh-platform="darwin"]:has(aside.sidebar-motion[aria-hidden="true"]) .lh-root .cm-status-bar[hidden] ~ .slp-workspace-area:has(> .slp-connection-manager)::before {
+  content: "";
+  position: absolute;
+  top: 0;
+  right: 0;
+  left: 0;
+  height: var(--slp-lights-height);
+  -webkit-app-region: drag;
+}
+
+html.lh-electron[data-lh-platform="darwin"]:has(aside.sidebar-motion[aria-hidden="true"]) .lh-root .cm-status-bar[hidden] ~ .slp-workspace-area > .slp-connection-manager {
+  margin-top: var(--slp-lights-height);
+  padding-top: 0;
+}
+
+/* The floating toggle sits beside the lights, inside the drag band. */
+html.lh-electron[data-lh-platform="darwin"]:has(aside.sidebar-motion[aria-hidden="true"]) .lh-root .slp-status-sidebar-toggle.is-floating {
+  top: calc((var(--slp-lights-height) - 24px) / 2);
+  left: var(--slp-lights-width);
+}
+
+/* Fullscreen surfaces cover the status bar and reach the same corner. */
+html.lh-electron[data-lh-platform="darwin"]:has(aside.sidebar-motion[aria-hidden="true"]) .lh-root .slp-pdf-workspace.slp-pdf-fullscreen .slp-pdf-tabbar {
+  align-items: flex-end;
+  height: max(40px, var(--slp-lights-height));
+  min-height: max(40px, var(--slp-lights-height));
+  padding-left: calc(12px + var(--slp-lights-width));
+}
+
+html.lh-electron[data-lh-platform="darwin"]:has(aside.sidebar-motion[aria-hidden="true"]) .lh-root .slp-pdf-workspace.slp-pdf-fullscreen .slp-pdf-tabbar > button {
+  align-self: center;
+}
+
+html.lh-electron[data-lh-platform="darwin"]:has(aside.sidebar-motion[aria-hidden="true"]) .lh-root .slp-assistant-panel.slp-assistant-fullscreen .slp-assistant-toolbar {
+  flex-basis: max(48px, var(--slp-lights-height));
+  min-height: max(48px, var(--slp-lights-height));
+  padding-left: calc(12px + var(--slp-lights-width));
+}
+
+html.lh-electron[data-lh-platform="darwin"]:has(aside.sidebar-motion[aria-hidden="true"]) .lh-root .slp-terminal-panel[data-state="fullscreen"] .slp-tp-toolbar {
+  height: max(44px, var(--slp-lights-height));
+  min-height: max(44px, var(--slp-lights-height));
+  padding-left: calc(12px + var(--slp-lights-width));
+}
+
+/* Move in step with the host sidebar (200ms). */
+html.lh-electron[data-lh-platform="darwin"] .lh-root .cm-status-bar {
+  transition: height 200ms cubic-bezier(0.4, 0, 0.2, 1), min-height 200ms cubic-bezier(0.4, 0, 0.2, 1), padding-left 200ms cubic-bezier(0.4, 0, 0.2, 1);
+}
+
+@media (prefers-reduced-motion: reduce) {
+  html.lh-electron[data-lh-platform="darwin"] .lh-root .cm-status-bar {
+    transition: none;
   }
 }

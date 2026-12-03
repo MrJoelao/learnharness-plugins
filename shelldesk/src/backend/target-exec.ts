@@ -1,10 +1,12 @@
 import { execFile } from "node:child_process";
-import { mkdtemp, rm, writeFile } from "node:fs/promises";
-import { homedir, tmpdir } from "node:os";
-import { join } from "node:path";
+import { rm } from "node:fs/promises";
+import { homedir } from "node:os";
 import { promisify } from "node:util";
 import { redactSensitiveText } from "../core/assistant-context.ts";
-import { buildLocalExecInvocation, buildLocalShellEnv, resolveLocalWorkingDirectory } from "./local-shell.ts";
+import { buildDockerEndpointArgs, DOCKER_CLI_NOT_FOUND, HOST_KEY_CHANGED, optionLikeError, sshOptionLikeError } from "../core/connection-logic.ts";
+import { forgetHostKey, hostVerificationArgs, verifiedHostKey, writeKnownHosts } from "./host-keys.ts";
+import { buildLocalExecInvocation, buildLocalShellEnv, resolveLocalWorkingDirectory, sanitizeChildEnv } from "./local-shell.ts";
+import { batchSshEnv, sshConfigArgs, sshConfigOrEmpty, sshOverrideArgs, sshPortArgs, type SshTarget } from "./ssh-config.ts";
 import type { ConnectionProfile } from "../types/connection.ts";
 import { getActiveConnection } from "./connection-manager.ts";
 
@@ -24,76 +26,92 @@ export interface TargetCommandResult {
   error?: string;
 }
 
-export function buildDockerEndpointArgs(profile: { endpoint?: string; contextName?: string }): string[] {
-  if (profile.contextName) return ["--context", profile.contextName];
-  if (profile.endpoint?.startsWith("unix://") || profile.endpoint?.startsWith("npipe://")) {
-    return ["-H", profile.endpoint];
-  }
-  if (profile.endpoint && profile.endpoint !== "unix:///var/run/docker.sock") {
-    throw new Error("Direct Docker TCP is blocked. Configure TLS in a named Docker context and select that context.");
-  }
-  return [];
-}
-
 export function buildSshTransportArgs(
   profile: {
     host: string;
     port: number;
     username: string;
-    authMethod: "key" | "password";
     keyPath?: string;
   },
   knownHostsPath: string,
-  options: { interactive: boolean },
+  options: {
+    interactive: boolean;
+    keepAlive?: string[];
+    /** `sshConfigOrEmpty` of the profile. */
+    config?: Map<string, string>;
+    /** The caller appends a command to an interactive session; the others always have one. */
+    remoteCommand?: boolean;
+  },
 ): string[] {
   const args = [
+    ...sshConfigArgs(),
     ...(options.interactive ? ["-tt"] : ["-T"]),
-    "-p", String(profile.port),
-    "-o", "StrictHostKeyChecking=yes",
-    "-o", `UserKnownHostsFile=${knownHostsPath}`,
-    "-o", "GlobalKnownHostsFile=none",
+    ...sshPortArgs(profile.port),
+    ...hostVerificationArgs(knownHostsPath),
+    ...sshOverrideArgs(options.config ?? new Map(), { remoteCommand: !options.interactive || !!options.remoteCommand }),
   ];
-  if (!options.interactive || profile.authMethod !== "password") {
-    args.push("-o", "BatchMode=yes");
+  // A terminal can answer password and key passphrase prompts; batch mode would refuse them.
+  if (!options.interactive) {
+    // A forwarding of ssh_config would fail next to the terminal that already holds its port.
+    args.push("-o", "BatchMode=yes", "-o", "ClearAllForwardings=yes");
+    // Nobody asked for a LocalCommand on this machine when the assistant runs a command.
+    args.push("-o", "PermitLocalCommand=no");
   }
   if (profile.keyPath) {
     args.push("-i", profile.keyPath.replace(/^~(?=$|[\\/])/, homedir()));
   }
-  args.push(`${profile.username}@${profile.host}`);
+  args.push(...(options.keepAlive ?? []));
+  // OpenSSH keeps reading options after the destination unless "--" came first, so a
+  // remote command such as "-oProxyCommand=…" would otherwise run on this machine.
+  args.push("--", `${profile.username}@${profile.host}`);
   return args;
+}
+
+const KEEPALIVE_INTERVAL = 30;
+const KEEPALIVE_COUNT = 3;
+
+/**
+ * Without keepalives a session that died during sleep stays frozen. Command-line
+ * options beat ssh_config, so ask ssh first and keep a setting that is as strict.
+ */
+export async function sshKeepAliveArgs(profile: SshTarget, known?: Map<string, string>): Promise<string[]> {
+  // No answer from `ssh -G` leaves the map empty: use the defaults.
+  const config = known ?? await sshConfigOrEmpty(profile);
+  const value = (name: string) => Number(config.get(name) ?? 0);
+  const detection = value("serveraliveinterval") * value("serveralivecountmax");
+  if (detection > 0 && detection <= KEEPALIVE_INTERVAL * KEEPALIVE_COUNT) return [];
+  return ["-o", `ServerAliveInterval=${KEEPALIVE_INTERVAL}`, "-o", `ServerAliveCountMax=${KEEPALIVE_COUNT}`];
+}
+
+/** `cd` into `directory` on the remote POSIX shell, with nothing in it expanded. */
+export function cdCommand(directory: string): string {
+  return `cd '${directory.replaceAll("'", "'\\''")}'`;
 }
 
 export async function createVerifiedKnownHosts(
   profile: Extract<ConnectionProfile, { type: "ssh" }>,
 ): Promise<{ path: string; directory: string }> {
+  const optionError = sshOptionLikeError(profile);
+  if (optionError) throw new Error(optionError.message);
+
   const expectedFingerprint = profile.knownHostFingerprint;
   if (!expectedFingerprint) {
     throw new Error("SSH host fingerprint is missing. Verify the host key in the connection manager before connecting.");
   }
 
-  const { stdout } = await execFileAsync("ssh-keyscan", [
-    "-p", String(profile.port), "-t", "ed25519,rsa,ecdsa", profile.host,
-  ], { timeout: 10_000 });
-  const entries = stdout.split(/\r?\n/).filter((line) => line.trim() && !line.startsWith("#"));
-  if (entries.length === 0) throw new Error("Could not retrieve the SSH host key for verification.");
+  const check = await verifiedHostKey(profile, {
+    fingerprint: expectedFingerprint,
+    type: profile.knownHostKeyType,
+  });
+  if (check.status === "failed") throw new Error(check.error);
+  if (check.status === "changed") throw new Error(HOST_KEY_CHANGED);
+  return writeKnownHosts(check.key);
+}
 
-  const directory = await mkdtemp(join(tmpdir(), "shelldesk-ssh-"));
-  const scanPath = join(directory, "scan.pub");
-  const knownHostsPath = join(directory, "known_hosts");
-  try {
-    for (const entry of entries) {
-      await writeFile(scanPath, `${entry}\n`, { encoding: "utf8", mode: 0o600 });
-      const { stdout: result } = await execFileAsync("ssh-keygen", ["-l", "-f", scanPath, "-E", "sha256"], { timeout: 5_000 });
-      const fingerprint = result.trim().split(/\s+/)[1];
-      if (fingerprint === expectedFingerprint) {
-        await writeFile(knownHostsPath, `${entry}\n`, { encoding: "utf8", mode: 0o600 });
-        return { path: knownHostsPath, directory };
-      }
-    }
-    throw new Error("SSH host key has changed. Verify the new fingerprint in the connection manager before reconnecting.");
-  } catch (error) {
-    await rm(directory, { recursive: true, force: true });
-    throw error;
+/** The server no longer matches the cached key: the next connection must scan again. */
+export function forgetRejectedHostKey(profile: Extract<ConnectionProfile, { type: "ssh" }>, output: string): void {
+  if (profile.knownHostFingerprint && output.includes("Host key verification failed")) {
+    forgetHostKey(profile, profile.knownHostFingerprint);
   }
 }
 
@@ -135,9 +153,14 @@ export async function executeTargetCommand(
       };
     }
 
+    const optionError = optionLikeError({ containerId });
+    if (optionError) {
+      return { ok: false, exitCode: -1, stdout: "", stderr: "", error: optionError.message };
+    }
+
     let endpointArgs: string[];
     try {
-      endpointArgs = buildDockerEndpointArgs(active.profile);
+      endpointArgs = buildDockerEndpointArgs(active.profile, process.env);
     } catch (error) {
       return { ok: false, exitCode: -1, stdout: "", stderr: "", error: error instanceof Error ? error.message : String(error) };
     }
@@ -162,6 +185,7 @@ export async function executeTargetCommand(
           timeout: timeoutMs,
           maxBuffer: 1024 * 1024,
           windowsHide: true,
+          windowsVerbatimArguments: invocation.windowsVerbatimArguments,
           signal: options?.signal,
         },
         (error, stdout, stderr) => {
@@ -192,16 +216,19 @@ export async function executeTargetCommand(
 
   try {
     const remoteCommand = active.profile.initialDirectory
-      ? `cd ${JSON.stringify(active.profile.initialDirectory)} && ${trimmed}`
+      ? `${cdCommand(active.profile.initialDirectory)} && ${trimmed}`
       : trimmed;
-    const args = [...buildSshTransportArgs(active.profile, knownHosts.path, { interactive: false }), remoteCommand];
+    const config = await sshConfigOrEmpty(active.profile);
+    const args = [...buildSshTransportArgs(active.profile, knownHosts.path, { interactive: false, config }), remoteCommand];
     const result = await runChild(
       "ssh",
       args,
       `SSH · ${active.profile.username}@${active.profile.host}`,
       timeoutMs,
       options?.signal,
+      batchSshEnv(),
     );
+    forgetRejectedHostKey(active.profile, result.stderr);
     if (!result.ok && active.profile.authMethod === "password" && /permission denied|publickey|password/i.test(result.stderr)) {
       return {
         ...result,
@@ -220,11 +247,14 @@ async function runChild(
   target: string,
   timeoutMs: number,
   signal?: AbortSignal,
+  env = sanitizeChildEnv(),
 ): Promise<TargetCommandResult> {
   try {
     const { stdout, stderr } = await execFileAsync(binary, args, {
+      env,
       timeout: timeoutMs,
       maxBuffer: MAX_EXEC_BUFFER,
+      windowsHide: true,
       signal,
     });
     return {
@@ -246,7 +276,9 @@ async function runChild(
     const stderr = truncateAndRedact(err.stderr ?? "");
     const message = err.killed
       ? `Command timed out after ${Math.round(timeoutMs / 1000)}s.`
-      : err.message;
+      : binary === "docker" && err.code === "ENOENT"
+        ? DOCKER_CLI_NOT_FOUND
+        : err.message;
     return {
       ok: false,
       exitCode,

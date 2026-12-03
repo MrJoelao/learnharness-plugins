@@ -13,17 +13,20 @@
  * - prefers-reduced-motion: transitions collapse to instant cuts.
  */
 
-import type { PluginFrontendContext } from "learnharness-plugin-api";
+import type { PluginFrontendContext, PluginNotification } from "learnharness-plugin-api";
 import type { ActiveConnection } from "../../types/connection.ts";
 import type {
   SessionId,
   PanelState,
   TermDataPayload,
   TermStatusPayload,
+  AttachSessionResult,
 } from "../../types/terminal.ts";
 import { TOPIC_TERM_DATA, TOPIC_TERM_STATUS } from "../../types/terminal.ts";
+import { createSessionFeed } from "../../core/terminal-reattach.ts";
 import { canHandleEscape, nextEscapePanelState } from "../../core/terminal-panel-state.ts";
 import {
+  clearTopLeftObstruction,
   getTerminalBubblePosition,
   nearestTerminalBubbleCorner,
   type TerminalBubbleCorner,
@@ -77,6 +80,7 @@ export function mountTerminalPanel(
   onAutoHide?: () => void,
   initialSettings: TerminalPanelSettings = { autoHideSeconds: 0, escapeBehavior: "terminal" },
   existingSessionId?: SessionId,
+  workspaceId?: string,
 ): TerminalPanelHandle {
   const reducedMotion =
     typeof window !== "undefined" &&
@@ -89,6 +93,7 @@ export function mountTerminalPanel(
   let sessionStatus: SessionStatus = "starting";
   let panelState: PanelState = "pill";
   let disposed = false;
+  let closeRequested = false;
   let terminalHasFocus = false;
   let lastEscapeAt = Number.NEGATIVE_INFINITY;
   let xtermInstance: XTerminal | null = null;
@@ -188,9 +193,22 @@ export function mountTerminalPanel(
   minimizedWrapper.appendChild(bubbleButton);
   updateBubblePosition();
 
-  function updateBubblePosition(
-    point = getTerminalBubblePosition(bubbleCorner, workspaceRoot.getBoundingClientRect()),
-  ): void {
+  /** The corner's resting point, kept clear of the macOS traffic lights. */
+  function restingBubblePosition(): { x: number; y: number } {
+    const point = getTerminalBubblePosition(bubbleCorner, workspaceRoot.getBoundingClientRect());
+    // Same host hooks as the traffic-light rules in styles.css.
+    const html = document.documentElement;
+    if (html?.dataset.lhPlatform !== "darwin" || !html.classList.contains("lh-electron")) return point;
+    if (!document.querySelector('aside.sidebar-motion[aria-hidden="true"]')) return point;
+    const css = getComputedStyle(html);
+    const zoom = Number.parseFloat(css.getPropertyValue("--lh-zoom")) || 1;
+    return clearTopLeftObstruction(point, {
+      width: (Number.parseFloat(css.getPropertyValue("--lh-traffic-lights-width")) || 92) / zoom,
+      height: (Number.parseFloat(css.getPropertyValue("--lh-traffic-lights-height")) || 60) / zoom,
+    });
+  }
+
+  function updateBubblePosition(point = restingBubblePosition()): void {
     minimizedWrapper.style.left = `${point.x}px`;
     minimizedWrapper.style.top = `${point.y}px`;
     minimizedWrapper.style.right = "auto";
@@ -362,20 +380,23 @@ export function mountTerminalPanel(
     updateStatus("starting");
     try {
       if (existingSessionId) {
-        const attached = await ctx.call<{
-          ok: boolean;
-          session?: { status: SessionStatus };
-          scrollbackBase64?: string;
-        }>("term-attach-session", { sessionId: existingSessionId }).catch(() => ({ ok: false as const }));
-        if (disposed || signal.aborted) return;
-        if (attached.ok) {
+        const attached = await ctx.call<AttachSessionResult>("term-attach-session", { sessionId: existingSessionId })
+          .catch((): AttachSessionResult => ({ ok: false }));
+        if (disposed || signal.aborted) {
+          if (closeRequested) closeBackendSession(existingSessionId);
+          return;
+        }
+        if (attached.ok && attached.session) {
           sessionId = existingSessionId;
+          updateStatus(attached.session.status);
+          updateTargetLabel();
+          // Replay at the size the output was written for; the panel's own size follows.
+          xtermInstance?.resize(attached.session.cols, attached.session.rows);
           if (attached.scrollbackBase64) {
             xtermInstance?.write(decodeBase64Utf8(attached.scrollbackBase64));
           }
-          updateStatus(attached.session?.status ?? "ready");
-          updateTargetLabel();
-          fitAndSync();
+          feed.bind(sessionId, attached.seq ?? 0);
+          xtermInstance?.write("", fitIfVisible);
           return;
         }
       }
@@ -385,41 +406,57 @@ export function mountTerminalPanel(
         {
           connectionType: connection.type,
           profileId: connection.profile.id,
+          workspaceId,
           containerId: containerId,
           cols: xtermInstance?.cols ?? 80,
           rows: xtermInstance?.rows ?? 24,
         }
       );
+      // A panel torn down meanwhile leaves the session for the next mount, unless it was closed.
+      if (disposed || signal.aborted) {
+        if (closeRequested && result.sessionId) closeBackendSession(result.sessionId);
+        return;
+      }
       if (!result.ok || !result.sessionId) {
         updateStatus("error");
         xtermInstance?.writeln(`\r\n\x1b[31mError: ${result.error ?? "Unknown error"}\x1b[0m`);
+        feed.bind("", 0);
         return;
       }
       sessionId = result.sessionId;
       updateTargetLabel();
+      feed.bind(sessionId, 0);
+      fitIfVisible();
     } catch (err) {
       updateStatus("error");
       xtermInstance?.writeln(
         `\r\n\x1b[31mFailed to start session: ${err instanceof Error ? err.message : String(err)}\x1b[0m`
       );
+      feed.bind("", 0);
     }
+  }
+
+  function fitIfVisible(): void {
+    if (panelState === "expanded" || panelState === "fullscreen") fitAndSync();
+  }
+
+  function closeBackendSession(id: SessionId): void {
+    void ctx.call("term-close-session", { sessionId: id });
   }
 
   /* ---------------------------------------------------------------- */
   /* Streaming: backend → xterm via plugin-message                     */
   /* ---------------------------------------------------------------- */
-  const unsubscribeNotification = ctx.onNotification((event) => {
+  const feed = createSessionFeed<PluginNotification>((event) => {
     if (event.topic === TOPIC_TERM_DATA) {
       const payload = event.data as TermDataPayload;
-      if (payload.sessionId !== sessionId) return;
       try {
         xtermInstance?.write(decodeBase64Utf8(payload.data));
       } catch {
         xtermInstance?.write(payload.data);
       }
-    } else if (event.topic === TOPIC_TERM_STATUS) {
+    } else {
       const payload = event.data as TermStatusPayload;
-      if (payload.sessionId !== sessionId) return;
       updateStatus(payload.status);
       if (payload.status === "closed" || payload.status === "error") {
         const msg =
@@ -430,6 +467,11 @@ export function mountTerminalPanel(
         sessionId = null;
       }
     }
+  });
+  const unsubscribeNotification = ctx.onNotification((event) => {
+    if (event.topic !== TOPIC_TERM_DATA && event.topic !== TOPIC_TERM_STATUS) return;
+    const payload = event.data as TermDataPayload | TermStatusPayload;
+    feed.receive(payload.sessionId, event, "seq" in payload ? payload.seq : undefined);
   });
 
   /* ---------------------------------------------------------------- */
@@ -749,6 +791,7 @@ export function mountTerminalPanel(
   function dispose(closeSession = true): void {
     if (disposed) return;
     disposed = true;
+    closeRequested = closeSession;
     clearPanelTransition();
     clearAutoHideTimer();
     clearBubbleHoldTimer();
@@ -760,7 +803,7 @@ export function mountTerminalPanel(
     if (resizeTimer) clearTimeout(resizeTimer);
 
     if (sessionId) {
-      if (closeSession) void ctx.call("term-close-session", { sessionId });
+      if (closeSession) closeBackendSession(sessionId);
       sessionId = null;
     }
 

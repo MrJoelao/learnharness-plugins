@@ -5,7 +5,9 @@ import { mountConnectionManagerScreen } from "./ui/connection-manager/index.ts";
 import { mountConnectionStatusBar } from "./ui/connection-manager/status-bar.ts";
 import { mountTerminalPanel } from "./ui/terminal-panel/index.ts";
 import type { TerminalPanelHandle } from "./ui/terminal-panel/index.ts";
-import type { SessionId } from "./types/terminal.ts";
+import type { ListSessionsResult, SessionId, TerminalSession } from "./types/terminal.ts";
+import { pickSessions } from "./core/terminal-reattach.ts";
+import { createSingleFlight } from "./core/single-flight.ts";
 import { mountPdfWorkspace } from "./ui/pdf-workspace/index.ts";
 import type { PdfTabId, PdfWorkspaceHandle, PdfWorkspaceSavedState } from "./types/pdf.ts";
 import { mountAssistant } from "./ui/assistant/index.ts";
@@ -180,12 +182,6 @@ export function activate(ctx: PluginFrontendContext): () => void {
     if (settings) publishPdfWorkspaceSettings(settings);
   }).catch(() => undefined);
 
-  const workspaceSessions = new Map<string, {
-    profileId: string;
-    containerId?: string;
-    terminalSessionId?: SessionId;
-  }>();
-
   const unregisterMode = ctx.registerModeRenderer("shelldesk", "shelldesk-mode", {
     mount(container: HTMLElement, context: PluginWorkspaceRendererContext) {
       const root = document.createElement("div");
@@ -196,7 +192,7 @@ export function activate(ctx: PluginFrontendContext): () => void {
       // Active connection + terminal panel state
       // ----------------------------------------------------------------
       let activeConn: ActiveConnection | null = null;
-      let activeContainerId: string | undefined = workspaceSessions.get(context.workspace.id)?.containerId;
+      let activeContainerId: string | undefined;
       let terminalPanel: TerminalPanelHandle | null = null;
       let pdfWorkspace: PdfWorkspaceHandle | null = null;
       let pdfWorkspaceAc: AbortController | null = null;
@@ -292,7 +288,7 @@ export function activate(ctx: PluginFrontendContext): () => void {
         root,
         ctx,
         context.signal,
-        handleDisconnect
+        () => handleDisconnect(true)
       );
 
       // ----------------------------------------------------------------
@@ -437,7 +433,6 @@ export function activate(ctx: PluginFrontendContext): () => void {
       function handleConnected(conn: ActiveConnection): void {
         connectionAttempt.abort();
         connectionAttempt = new AbortController();
-        workspaceSessions.delete(context.workspace.id);
         activeContainerId = undefined;
         terminalPanel?.dispose(true);
         terminalPanel = null;
@@ -448,34 +443,76 @@ export function activate(ctx: PluginFrontendContext): () => void {
         launchTerminal(conn, connectionAttempt.signal, true);
       }
 
-      function handleDisconnect(): void {
+      /** `explicit` is the Disconnect button, as opposed to rolling back a cancelled connection. */
+      function handleDisconnect(explicit = false): void {
+        const profileId = activeConn?.profile.id;
         connectionAttempt.abort();
-        workspaceSessions.delete(context.workspace.id);
         // Kill terminal before disconnecting
         terminalPanel?.dispose(true);
         terminalPanel = null;
 
-        void ctx.call("cm-disconnect").then(() => {
-          activeConn = null;
-          activeContainerId = undefined;
-          statusBar.update(null);
-          renderMainContent();
-        });
+        // Also kill sessions no panel is showing yet.
+        void listSessions()
+          .then((sessions) => closeSessions(pickSessions(sessions, { workspaceId: context.workspace.id }).close))
+          // The active connection is shared: other workspaces could not reach these sessions again.
+          .then(() => explicit && profileId ? ctx.call("term-close-connection", { profileId }).catch(() => undefined) : undefined)
+          .then(() => ctx.call("cm-disconnect"))
+          .then(() => {
+            activeConn = null;
+            activeContainerId = undefined;
+            statusBar.update(null);
+            renderMainContent();
+          }, () => {
+            if (context.signal.aborted) return;
+            // Still connected: a new terminal needs a signal that is not aborted.
+            connectionAttempt = new AbortController();
+            showWorkspaceError("Impossibile disconnettersi. Riprova.");
+          });
       }
 
-      async function launchTerminal(
+      async function listSessions(): Promise<TerminalSession[]> {
+        const result = await ctx.call<ListSessionsResult>("term-list-sessions").catch(() => undefined);
+        return result?.sessions ?? [];
+      }
+
+      async function closeSessions(ids: SessionId[]): Promise<void> {
+        await Promise.all(ids.map((sessionId) => ctx.call("term-close-session", { sessionId }).catch(() => undefined)));
+      }
+
+      // A second click must not open a second container picker or terminal.
+      const launchOnce = createSingleFlight<AbortSignal, void>();
+
+      function launchTerminal(
         conn: ActiveConnection,
         attemptSignal = connectionAttempt.signal,
         disconnectOnPickerCancel = false,
       ): Promise<void> {
-        if (context.signal.aborted || attemptSignal.aborted || activeConn?.profile.id !== conn.profile.id) return;
-        clearWorkspaceError();
-        const savedSession = workspaceSessions.get(context.workspace.id);
-        const canReuseSaved = savedSession?.profileId === conn.profile.id;
-        // If Docker: pick running container first (unless we already have an active running container)
-        let containerId: string | undefined = canReuseSaved ? (activeContainerId ?? savedSession?.containerId) : undefined;
+        return launchOnce(attemptSignal, async () => {
+          await openTerminal(conn, attemptSignal, disconnectOnPickerCancel);
+          // The button was removed by the click, also when the picker was then cancelled.
+          if (!terminalPanel && !attemptSignal.aborted && !context.signal.aborted) showOpenTerminalButton();
+        });
+      }
 
-        if (conn.type === "docker") {
+      async function openTerminal(
+        conn: ActiveConnection,
+        attemptSignal: AbortSignal,
+        disconnectOnPickerCancel: boolean,
+      ): Promise<void> {
+        const stale = () => context.signal.aborted || attemptSignal.aborted || activeConn?.profile.id !== conn.profile.id || terminalPanel !== null;
+        if (stale()) return;
+        clearWorkspaceError();
+        // Resume the session that outlived a closed window or a workspace switch.
+        const { attach, close } = pickSessions(await listSessions(), {
+          workspaceId: context.workspace.id,
+          connection: conn,
+        });
+        if (stale()) return;
+        void closeSessions(close);
+        let containerId = attach?.containerTarget;
+
+        // If Docker without a live session: pick a running container first
+        if (conn.type === "docker" && !attach) {
           const dockerProfile = conn.profile as { endpoint: string; contextName?: string };
           try {
             const result = await ctx.call<{ ok: boolean; containers?: ContainerInfo[] }>(
@@ -485,17 +522,13 @@ export function activate(ctx: PluginFrontendContext): () => void {
                 contextName: dockerProfile.contextName,
               }
             );
-            if (context.signal.aborted || attemptSignal.aborted || activeConn?.profile.id !== conn.profile.id) return;
+            if (stale()) return;
 
             if (result.ok && result.containers && result.containers.length > 0) {
-              const stillRunning = containerId ? result.containers.some((c) => c.id === containerId) : false;
-              if (!stillRunning) {
-                containerId = await pickContainer(ctx, result.containers, attemptSignal);
-                if (!containerId) {
-                  if (!context.signal.aborted && disconnectOnPickerCancel) handleDisconnect();
-                  return;
-                }
-                if (attemptSignal.aborted) return;
+              containerId = await pickContainer(ctx, result.containers, attemptSignal);
+              if (!containerId) {
+                if (!context.signal.aborted && disconnectOnPickerCancel) handleDisconnect();
+                return;
               }
             } else {
               // No running containers — show error
@@ -509,18 +542,8 @@ export function activate(ctx: PluginFrontendContext): () => void {
           }
         }
 
-        const existingSessionId = canReuseSaved && savedSession?.containerId === containerId
-          ? savedSession.terminalSessionId
-          : undefined;
-
-        // Dispose previous panel if any
+        if (stale()) return;
         activeContainerId = containerId;
-        workspaceSessions.set(context.workspace.id, {
-          profileId: conn.profile.id,
-          containerId,
-          terminalSessionId: existingSessionId,
-        });
-        terminalPanel?.dispose(true);
         terminalPanel = mountTerminalPanel(
           root,
           ctx,
@@ -529,7 +552,8 @@ export function activate(ctx: PluginFrontendContext): () => void {
           containerId,
           showOpenTerminalButton,
           terminalPanelSettings,
-          existingSessionId,
+          attach?.id,
+          context.workspace.id,
         );
         terminalButton?.remove();
         terminalButton = null;
@@ -581,7 +605,10 @@ export function activate(ctx: PluginFrontendContext): () => void {
             variant: "ghost",
             size: "icon-xs",
             title: "Chiudi errore",
-            onClick: () => clearWorkspaceError(),
+            onClick: () => {
+              clearWorkspaceError();
+              if (!terminalPanel) showOpenTerminalButton();
+            },
           }, { signal: context.signal });
         }
         const msgEl = errEl.querySelector<HTMLElement>(".slp-workspace-error-message");
@@ -591,11 +618,10 @@ export function activate(ctx: PluginFrontendContext): () => void {
       // Bootstrap: check for existing active connection
       void ctx.call<ActiveConnection | null>("cm-get-active").then((conn) => {
         if (context.signal.aborted) return;
-        if (conn) {
-          activeConn = conn;
-          statusBar.update(conn);
-        }
+        if (conn) activeConn = conn;
         renderMainContent();
+        // After the screen: without a connection the sidebar toggle floats above it.
+        statusBar.update(conn);
         if (conn) launchTerminal(conn, connectionAttempt.signal);
       });
 
@@ -611,14 +637,6 @@ export function activate(ctx: PluginFrontendContext): () => void {
         if (rendererAbortListener) context.signal.removeEventListener("abort", rendererAbortListener);
         rendererAbortListener = null;
         cleanupPromise = flushWorkspaceState();
-        if (activeConn) {
-          const previous = workspaceSessions.get(context.workspace.id);
-          workspaceSessions.set(context.workspace.id, {
-            profileId: activeConn.profile.id,
-            containerId: activeContainerId,
-            terminalSessionId: terminalPanel?.getSessionId() ?? previous?.terminalSessionId,
-          });
-        }
         pdfUnsubscribe?.();
         pdfUnsubscribe = null;
         connectionAttempt.abort();

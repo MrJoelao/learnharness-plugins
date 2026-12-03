@@ -1,13 +1,14 @@
 import { spawnSync } from "node:child_process";
 import { statSync } from "node:fs";
 import { homedir } from "node:os";
-import { basename } from "node:path";
+import { basename, extname } from "node:path";
 
 let cachedWinShell: string | null = null;
 
 function isExecutableAvailable(command: string): boolean {
   try {
     const result = spawnSync(command, ["-NoLogo", "-NoProfile", "-Command", "exit 0"], {
+      env: sanitizeChildEnv(),
       timeout: 1_500,
       windowsHide: true,
       stdio: "ignore",
@@ -48,6 +49,11 @@ export function resolveLocalShell(
   return platform === "darwin" ? "/bin/zsh" : "/bin/bash";
 }
 
+/** node-pty searches PATH on Windows for the exact file name, without adding ".exe". */
+export function ptyExecutable(file: string, platform: NodeJS.Platform = process.platform): string {
+  return platform === "win32" && !extname(file) ? `${file}.exe` : file;
+}
+
 export function buildLocalPtyArgs(
   shellPath: string,
   platform: NodeJS.Platform = process.platform,
@@ -77,13 +83,14 @@ export function buildLocalExecInvocation(
   explicitShellPath?: string,
   platform: NodeJS.Platform = process.platform,
   env: NodeJS.ProcessEnv = process.env,
-): { file: string; args: string[] } {
+): { file: string; args: string[]; windowsVerbatimArguments?: true } {
   const shellPath = resolveLocalShell(explicitShellPath, platform, env);
   const name = basename(shellPath).toLowerCase();
 
   if (platform === "win32") {
     if (name === "cmd.exe" || name === "cmd") {
-      return { file: shellPath, args: ["/d", "/s", "/c", `chcp 65001 >nul && ${command}`] };
+      // cmd does not understand the backslash escaping Node would apply to quotes.
+      return { file: shellPath, args: ["/d", "/s", "/c", `"chcp 65001 >nul && ${command}"`], windowsVerbatimArguments: true };
     }
     if (name === "pwsh.exe" || name === "pwsh") {
       return { file: shellPath, args: ["-NoLogo", "-NoProfile", "-Command", command] };
@@ -103,14 +110,28 @@ export function resolveLocalWorkingDirectory(explicitDir?: string): string {
   return homedir();
 }
 
-export function buildLocalShellEnv(
+// LearnHarness server internals and app-held secrets that user-facing children must not inherit.
+const HOST_ONLY_ENV_NAME = /^(NODE_ENV|PORT|HOSTNAME|(ELECTRON|LH|__NEXT)_.*)$|_(API_KEY|TOKEN|SECRET)$/;
+
+/** The environment for every child process ShellDesk spawns. */
+export function sanitizeChildEnv(
   env: NodeJS.ProcessEnv = process.env,
   platform: NodeJS.Platform = process.platform,
 ): Record<string, string> {
   const next: Record<string, string> = {};
   for (const [key, value] of Object.entries(env)) {
-    if (typeof value === "string") next[key] = value;
+    // Windows environment variable names are case-insensitive.
+    const name = platform === "win32" ? key.toUpperCase() : key;
+    if (typeof value === "string" && !HOST_ONLY_ENV_NAME.test(name)) next[key] = value;
   }
+  return next;
+}
+
+export function buildLocalShellEnv(
+  env: NodeJS.ProcessEnv = process.env,
+  platform: NodeJS.Platform = process.platform,
+): Record<string, string> {
+  const next = sanitizeChildEnv(env, platform);
   if (platform !== "win32" && !next.LANG) {
     next.LANG = "en_US.UTF-8";
   }

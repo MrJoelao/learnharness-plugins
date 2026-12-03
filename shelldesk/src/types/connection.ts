@@ -28,6 +28,8 @@ export interface SshProfile {
   initialDirectory?: string;
   /** Stored fingerprint of the host key — used to detect TOFU violations. */
   knownHostFingerprint?: string;
+  /** Key type of that fingerprint. Absent in profiles saved before 1.0.1. */
+  knownHostKeyType?: string;
   createdAt: string;
   updatedAt: string;
 }
@@ -104,12 +106,16 @@ export interface TestSshInput {
   password?: string;
   /** Previously accepted fingerprint (for TOFU comparison). */
   knownFingerprint?: string;
+  knownKeyType?: string;
 }
 
 export interface TestSshResult {
   ok: boolean;
   error?: string;
   hostKeyFingerprint?: string;
+  hostKeyType?: string;
+  /** True when the scan could not obtain what is needed to check the stored key. */
+  hostKeyIncomplete?: boolean;
   /** True when the host key differs from the previously stored one. */
   hostKeyChanged?: boolean;
 }

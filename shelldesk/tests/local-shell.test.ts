@@ -59,7 +59,8 @@ test("local-shell helpers configure Windows 11, macOS, and Linux shells correctl
   });
   assert.deepEqual(buildLocalExecInvocation("dir", "cmd.exe", "win32", {}), {
     file: "cmd.exe",
-    args: ["/d", "/s", "/c", "chcp 65001 >nul && dir"],
+    args: ["/d", "/s", "/c", '"chcp 65001 >nul && dir"'],
+    windowsVerbatimArguments: true,
   });
 
   assert.equal(buildLocalShellEnv({}, "darwin").LANG, "en_US.UTF-8");

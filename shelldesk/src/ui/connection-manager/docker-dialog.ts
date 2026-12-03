@@ -12,7 +12,7 @@ import {
   setButtonBusy,
 
 } from "./dom-helpers.ts";
-import { generateId, validateDockerEndpoint } from "../../core/connection-logic.ts";
+import { DEFAULT_DOCKER_ENDPOINT, generateId, validateDockerEndpoint } from "../../core/connection-logic.ts";
 
 export function openDockerDialog(
   ctx: PluginFrontendContext,
@@ -41,8 +41,8 @@ export function openDockerDialog(
       placeholder: "Docker locale",
     });
     const endpointInput = makeInput({
-      value: existingProfile?.endpoint ?? "unix:///var/run/docker.sock",
-      placeholder: "unix:///var/run/docker.sock",
+      value: existingProfile?.endpoint ?? DEFAULT_DOCKER_ENDPOINT,
+      placeholder: DEFAULT_DOCKER_ENDPOINT,
     });
     const contextInput = makeInput({
       value: existingProfile?.contextName ?? "",
@@ -56,7 +56,7 @@ export function openDockerDialog(
     );
     const securityHint = document.createElement("p");
     securityHint.style.cssText = "margin:0;color:var(--muted-foreground);font-size:var(--lh-text-xs,11px);line-height:1.4;";
-    securityHint.textContent = "Inserisci un contesto esistente da “docker context ls”. Se lo lasci vuoto, useremo l’endpoint. Le connessioni TCP remote richiedono un contesto configurato con TLS.";
+    securityHint.textContent = `Inserisci un contesto esistente da “docker context ls”. Se lo lasci vuoto, useremo l’endpoint; con quello predefinito (${DEFAULT_DOCKER_ENDPOINT}) la CLI Docker usa DOCKER_HOST, se impostato, altrimenti il contesto corrente. Le connessioni TCP remote richiedono un contesto configurato con TLS.`;
     container.appendChild(securityHint);
 
     // — Inline message area

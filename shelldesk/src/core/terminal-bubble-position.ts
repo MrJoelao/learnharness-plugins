@@ -31,6 +31,16 @@ export function getTerminalBubblePosition(
   };
 }
 
+/** Moves a resting bubble below a native obstruction in the window's top-left corner. */
+export function clearTopLeftObstruction(
+  point: TerminalBubblePoint,
+  size: { width: number; height: number },
+): TerminalBubblePoint {
+  const radius = BUBBLE_DIAMETER / 2;
+  if (point.x - radius >= size.width || point.y - radius >= size.height) return point;
+  return { x: point.x, y: size.height + radius };
+}
+
 export function nearestTerminalBubbleCorner(
   point: TerminalBubblePoint,
   bounds: TerminalBubbleBounds,

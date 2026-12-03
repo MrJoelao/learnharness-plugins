@@ -8,8 +8,8 @@ import {
   deserialiseSshProfile,
   deserialiseProfile,
   stripSecrets,
-  isHostKeyChanged,
   generateId,
+  hostPinFor,
 } from "../src/core/connection-logic.ts";
 import type { DockerProfile, SshProfile } from "../src/types/connection.ts";
 
@@ -253,6 +253,7 @@ test("SSH profile survives JSON round-trip", () => {
     keyPath: "~/.ssh/deploy_key",
     initialDirectory: "/var/www",
     knownHostFingerprint: "SHA256:abc123",
+    knownHostKeyType: "ssh-ed25519",
     createdAt: "2024-06-01T12:00:00Z",
     updatedAt: "2024-06-01T13:00:00Z",
   };
@@ -277,26 +278,6 @@ test("stripSecrets: returns a copy (no mutation)", () => {
   const stripped = stripSecrets(profile);
   assert.notEqual(stripped, profile);
   assert.deepEqual(stripped, profile);
-});
-
-// =========================================================================
-// isHostKeyChanged
-// =========================================================================
-test("isHostKeyChanged: no known fingerprint → not changed (TOFU first use)", () => {
-  assert.equal(isHostKeyChanged(undefined, "SHA256:newKey"), false);
-});
-
-test("isHostKeyChanged: same fingerprint → not changed", () => {
-  assert.equal(isHostKeyChanged("SHA256:abc", "SHA256:abc"), false);
-});
-
-test("isHostKeyChanged: different fingerprint → changed", () => {
-  assert.equal(isHostKeyChanged("SHA256:old", "SHA256:new"), true);
-});
-
-test("isHostKeyChanged: empty string as known → treated as known, different → changed", () => {
-  // Empty string is falsy, so treated as first-use (not changed)
-  assert.equal(isHostKeyChanged("", "SHA256:new"), false);
 });
 
 // =========================================================================
@@ -365,4 +346,18 @@ test("Storage mock: delete profile", async () => {
   profiles = await readProfiles();
   assert.equal(profiles.length, 1);
   assert.equal(profiles[0]!.id, "p2");
+});
+
+// =========================================================================
+// hostPinFor
+// =========================================================================
+test("hostPinFor: a pin follows its host and port only", () => {
+  const saved = { host: "a", port: 22, knownHostFingerprint: "SHA256:saved", knownHostKeyType: "ssh-ed25519" };
+  const tested = { host: "b", port: 22, knownHostFingerprint: "SHA256:tested", knownHostKeyType: "ssh-rsa" };
+  const pin = (host: string, port: number) => hostPinFor({ host, port }, tested, saved);
+  assert.deepEqual(pin("a", 22), { knownHostFingerprint: "SHA256:saved", knownHostKeyType: "ssh-ed25519" });
+  assert.deepEqual(pin("b", 22), { knownHostFingerprint: "SHA256:tested", knownHostKeyType: "ssh-rsa" });
+  assert.deepEqual(pin("a", 2222), {});
+  assert.deepEqual(pin("c", 22), {});
+  assert.deepEqual(hostPinFor({ host: "a", port: 22 }, null, { host: "a", port: 22 }), {});
 });

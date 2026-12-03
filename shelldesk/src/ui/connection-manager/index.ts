@@ -11,6 +11,7 @@ import type {
   SshProfile,
 } from "../../types/connection.ts";
 import { ICON_DOCKER, ICON_LOCAL_SHELL, ICON_PLUS, ICON_SSH, ICON_TRASH, svgIcon } from "./dom-helpers.ts";
+import { dockerTargetLabel, HOST_KEY_CHANGED } from "../../core/connection-logic.ts";
 import { openDockerDialog } from "./docker-dialog.ts";
 import { openSshDialog } from "./ssh-dialog.ts";
 
@@ -180,7 +181,7 @@ export function mountConnectionManagerScreen(
       onConnected(connection);
     } catch (error: unknown) {
       const message = error instanceof Error ? error.message : "Connessione non riuscita.";
-      if (profile.type === "ssh" && message.includes("Host key changed")) {
+      if (profile.type === "ssh" && message.includes(HOST_KEY_CHANGED)) {
         openSshDialog(ctx, signal, profile, saveAndConnectSsh, connectTemporary);
         return;
       }
@@ -191,6 +192,7 @@ export function mountConnectionManagerScreen(
   async function deleteProfile(id: string): Promise<void> {
     try {
       await ctx.call("cm-delete-profile", { id });
+      await ctx.call("term-close-connection", { profileId: id });
       await refresh();
     } catch (error: unknown) {
       showError(error);
@@ -232,7 +234,7 @@ export function mountConnectionManagerScreen(
       const endpoint = document.createElement("span");
       endpoint.className = "slp-connection-profile-endpoint";
       endpoint.textContent = profile.type === "docker"
-        ? profile.contextName ? `${profile.contextName} · ${profile.endpoint}` : profile.endpoint
+        ? dockerTargetLabel(profile)
         : profile.type === "local"
           ? profile.workingDirectory || profile.shellPath || "Shell di sistema"
           : `${profile.username}@${profile.host}:${profile.port}`;

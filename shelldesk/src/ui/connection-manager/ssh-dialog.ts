@@ -12,7 +12,7 @@ import {
   svgIcon,
   ICON_WARNING,
 } from "./dom-helpers.ts";
-import { generateId } from "../../core/connection-logic.ts";
+import { generateId, hostPinFor } from "../../core/connection-logic.ts";
 
 export function openSshDialog(
   ctx: PluginFrontendContext,
@@ -23,6 +23,8 @@ export function openSshDialog(
 ): void {
   const isEdit = existingProfile !== null;
   let dialogHandle: ReturnType<PluginFrontendContext["ui"]["openDialog"]> | undefined;
+  // One id per dialog: saving again after a failed connection must not add a second profile.
+  const profileId = existingProfile?.id ?? generateId();
 
   function buildContent(container: HTMLElement, dialogSignal: AbortSignal): () => void {
     container.style.cssText = "display:flex;flex-direction:column;gap:16px;padding:16px;min-width:460px;max-width:540px;";
@@ -34,7 +36,7 @@ export function openSshDialog(
 
     // — Fields
     const displayNameInput = makeInput({ value: existingProfile?.displayName ?? "", placeholder: "Il mio server" });
-    const hostInput = makeInput({ value: existingProfile?.host ?? "", placeholder: "192.168.1.100" });
+    const hostInput = makeInput({ value: existingProfile?.host ?? "", placeholder: "192.168.1.100 o alias" });
 
     const portInput = makeInput({ value: String(existingProfile?.port ?? 22), placeholder: "22", type: "number" });
     portInput.min = "1";
@@ -73,9 +75,15 @@ export function openSshDialog(
     }
     authMethodSelect.addEventListener("change", updateAuthFields);
 
+    const hostRow = fieldRow("Host", hostInput);
+    const hostHint = document.createElement("div");
+    hostHint.style.cssText = "font-size:var(--lh-text-xs,11px);color:var(--muted-foreground);line-height:1.4;";
+    hostHint.textContent = "Indirizzo o alias di ~/.ssh/config. Con la porta 22 vale la porta indicata nel file, se presente.";
+    hostRow.appendChild(hostHint);
+
     container.append(
       fieldRow("Nome", displayNameInput),
-      fieldRow("Host", hostInput),
+      hostRow,
       fieldRow("Porta", portInput),
       fieldRow("Utente", usernameInput),
       fieldRow("Cartella iniziale (opzionale)", dirInput),
@@ -117,7 +125,14 @@ export function openSshDialog(
     buttonsRow.appendChild(saveBtnContainer);
     container.appendChild(buttonsRow);
 
-    let lastTestResult: TestSshResult | null = null;
+    // The last test, together with the target it ran against.
+    let lastTest: (TestSshResult & { host: string; port: number }) | null = null;
+    const testedPin = () => lastTest && {
+      host: lastTest.host,
+      port: lastTest.port,
+      knownHostFingerprint: lastTest.hostKeyFingerprint,
+      knownHostKeyType: lastTest.hostKeyType,
+    };
     let hostKeyBlocked = false;
     let isTesting = false;
     let temporaryHandle: ReturnType<PluginFrontendContext["ui"]["mountButton"]> | null = null;
@@ -153,7 +168,7 @@ export function openSshDialog(
           testHandle.update({ disabled: true, label: "Verifica…" });
           temporaryHandle?.update({ disabled: true });
           for (const input of profileInputs) input.disabled = true;
-          lastTestResult = null;
+          lastTest = null;
           hostKeyBlocked = false;
           saveHandle.update({ disabled: false });
           setInlineMessage(msgEl, null, "");
@@ -163,15 +178,17 @@ export function openSshDialog(
           trustKeyHandle.update({ disabled: true });
 
           try {
+            const pin = hostPinFor({ host, port }, existingProfile);
             const result = await ctx.call<TestSshResult>("cm-test-ssh", {
               host,
               port,
               username,
               authMethod,
               keyPath,
-              knownFingerprint: existingProfile?.knownHostFingerprint,
+              knownFingerprint: pin.knownHostFingerprint,
+              knownKeyType: pin.knownHostKeyType,
             });
-            lastTestResult = result;
+            lastTest = { ...result, host, port };
 
             if (result.hostKeyChanged) {
               hostKeyBlocked = true;
@@ -231,13 +248,12 @@ export function openSshDialog(
         variant: "secondary",
         size: "sm",
         onClick: async () => {
-          const fingerprint = lastTestResult?.hostKeyFingerprint;
-          if (!hostKeyBlocked || !fingerprint) return;
+          if (!hostKeyBlocked || !lastTest?.hostKeyFingerprint) return;
 
           trustKeyHandle.update({ disabled: true, label: "Aggiornamento chiave…" });
           for (const input of profileInputs) input.disabled = true;
           try {
-            await onSave(createProfile(fingerprint));
+            await onSave(createProfile());
             dialogHandle?.dispose();
           } catch (err: unknown) {
             for (const input of profileInputs) input.disabled = false;
@@ -249,7 +265,7 @@ export function openSshDialog(
       { signal: dialogSignal }
     );
 
-    function createProfile(knownHostFingerprint?: string): SshProfile {
+    function createProfile(): SshProfile {
       const displayName = displayNameInput.value.trim();
       const host = hostInput.value.trim();
       const port = parseInt(portInput.value, 10);
@@ -257,7 +273,7 @@ export function openSshDialog(
       const authMethod = authMethodSelect.value as "key" | "password";
       return {
         type: "ssh",
-        id: existingProfile?.id ?? generateId(),
+        id: profileId,
         displayName,
         host,
         port,
@@ -265,7 +281,7 @@ export function openSshDialog(
         authMethod,
         keyPath: authMethod === "key" ? (keyPathInput.value.trim() || undefined) : undefined,
         initialDirectory: dirInput.value.trim() || undefined,
-        knownHostFingerprint: knownHostFingerprint ?? existingProfile?.knownHostFingerprint,
+        ...hostPinFor({ host, port }, testedPin(), existingProfile),
         createdAt: existingProfile?.createdAt ?? new Date().toISOString(),
         updatedAt: new Date().toISOString(),
       };
@@ -280,7 +296,7 @@ export function openSshDialog(
           size: "sm",
           onClick: async () => {
             if (isTesting || hostKeyBlocked) return;
-            const profile = createProfile(lastTestResult?.hostKeyFingerprint);
+            const profile = createProfile();
             if (!profile.displayName || !profile.host || !profile.username || !Number.isInteger(profile.port) || profile.port < 1 || profile.port > 65535) {
               setInlineMessage(msgEl, "error", "Nome, host, porta valida e utente sono obbligatori.");
               return;
@@ -310,7 +326,7 @@ export function openSshDialog(
             setInlineMessage(msgEl, "error", "Prima di salvare devi verificare la nuova chiave del server.");
             return;
           }
-          const profile = createProfile(lastTestResult?.hostKeyFingerprint);
+          const profile = createProfile();
 
           if (!profile.displayName || !profile.host || !profile.username || isNaN(profile.port)) {
             setInlineMessage(msgEl, "error", "Nome, host, porta e utente sono obbligatori.");
@@ -330,6 +346,22 @@ export function openSshDialog(
       },
       { signal: dialogSignal }
     );
+
+    // A test result describes one host and port; editing either discards it.
+    const discardTest = () => {
+      if (!lastTest) return;
+      lastTest = null;
+      hostKeyBlocked = false;
+      setInlineMessage(msgEl, null, "");
+      fpEl.style.display = "none";
+      hkcWarning.style.display = "none";
+      trustKeyBtnContainer.style.display = "none";
+      trustKeyHandle.update({ disabled: true });
+      temporaryHandle?.update({ disabled: false });
+      saveHandle.update({ disabled: false });
+    };
+    hostInput.addEventListener("input", discardTest, { signal: dialogSignal });
+    portInput.addEventListener("input", discardTest, { signal: dialogSignal });
 
     return () => {
       testHandle.dispose();

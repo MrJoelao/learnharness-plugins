@@ -1,9 +1,9 @@
 import fs from "node:fs";
 import path from "node:path";
-import { execSync } from "node:child_process";
 import { fileURLToPath } from "node:url";
 import { createRequire } from "node:module";
 import { build } from "esbuild";
+import { isNodePtyRuntimeFile } from "./node-pty-files.mjs";
 
 const root = fileURLToPath(new URL("../", import.meta.url));
 const output = path.join(root, "dist");
@@ -38,13 +38,20 @@ for (const directory of ["build/Release", "build/Debug", "prebuilds"]) {
   if (fs.existsSync(source)) {
     fs.cpSync(source, path.join(ptyOutput, directory), {
       recursive: true,
-      filter: (item) => fs.statSync(item).isDirectory() || item.endsWith(".node"),
+      filter: (item) => fs.statSync(item).isDirectory() || isNodePtyRuntimeFile(item),
     });
   }
+}
+// node-pty 1.1.0 publishes its macOS prebuilt spawn-helper without the executable
+// bit, and node-pty then fails every spawn with "posix_spawnp failed".
+for (const entry of fs.readdirSync(ptyOutput, { recursive: true })) {
+  if (path.basename(entry) === "spawn-helper") fs.chmodSync(path.join(ptyOutput, entry), 0o755);
 }
 try {
   const requireFromBundle = createRequire(path.join(output, "backend.cjs"));
   if (typeof requireFromBundle("./vendor/node-pty").spawn !== "function") throw new Error("node-pty spawn API is missing");
+  // On Windows, requiring node-pty loads no native addon: load it explicitly.
+  requireFromBundle("./vendor/node-pty/lib/utils").loadNativeModule(process.platform === "win32" ? "conpty" : "pty");
 } catch (error) {
   throw new Error(`node-pty cannot load for ${process.platform}-${process.arch} in this Node runtime; rebuild it before packaging.`, { cause: error });
 }

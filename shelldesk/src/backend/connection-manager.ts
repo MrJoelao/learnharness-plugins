@@ -13,9 +13,9 @@
 
 import { execFile } from "node:child_process";
 import { promisify } from "node:util";
-import { readFile, writeFile, mkdir, unlink } from "node:fs/promises";
+import { readFile, writeFile, mkdir, rm, unlink } from "node:fs/promises";
+import { homedir } from "node:os";
 import { join } from "node:path";
-import { tmpdir } from "node:os";
 import type { PluginBackendContext } from "learnharness-plugin-api";
 import type {
   ConnectionProfile,
@@ -37,9 +37,15 @@ import {
   validateLocalProfile,
   validateSshProfile,
   stripSecrets,
-  isHostKeyChanged,
   generateId,
+  buildDockerEndpointArgs,
+  dockerErrorMessage,
+  sshOptionLikeError,
+  HOST_KEY_CHANGED,
 } from "../core/connection-logic.ts";
+import { checkHostKey, hostVerificationArgs, writeKnownHosts } from "./host-keys.ts";
+import { sanitizeChildEnv } from "./local-shell.ts";
+import { batchSshEnv, sshConfigArgs, sshConfigOrEmpty, sshOverrideArgs, sshPortArgs } from "./ssh-config.ts";
 
 const execFileAsync = promisify(execFile);
 
@@ -113,39 +119,27 @@ async function writeActive(
 /* Docker helpers                                                        */
 /* ------------------------------------------------------------------ */
 
-function buildDockerArgs(input: { endpoint: string; contextName?: string }): string[] {
-  const args: string[] = [];
-  if (input.contextName) {
-    args.push("--context", input.contextName);
-  } else if (input.endpoint.startsWith("unix://")) {
-    args.push("-H", input.endpoint);
-  } else if (input.endpoint.startsWith("npipe://")) {
-    args.push("-H", input.endpoint);
-  } else {
-    throw new Error("Direct Docker TCP is blocked. Configure TLS in a named Docker context and select that context.");
-  }
-  return args;
-}
-
 async function testDockerConnection(
   input: TestDockerInput
 ): Promise<TestDockerResult> {
   try {
-    const baseArgs = buildDockerArgs(input);
-    if (input.contextName?.trim()) {
+    const baseArgs = buildDockerEndpointArgs(input, process.env);
+    const contextName = input.contextName?.trim();
+    if (contextName) {
       try {
-        await execFileAsync("docker", ["context", "inspect", input.contextName.trim(), "--format", "{{.Name}}"], { timeout: 8000 });
-      } catch {
+        await execFileAsync("docker", ["context", "inspect", contextName, "--format", "{{.Name}}"], { env: sanitizeChildEnv(), timeout: 8000, windowsHide: true });
+      } catch (error) {
+        if ((error as NodeJS.ErrnoException).code === "ENOENT") throw error;
         return {
           ok: false,
-          error: `Docker context “${input.contextName.trim()}” was not found. Choose a context from “docker context ls” or leave the context name empty to use the endpoint above.`,
+          error: `Docker context “${contextName}” was not found. Choose a context from “docker context ls” or leave the context name empty to use the endpoint above.`,
         };
       }
     }
     const { stdout } = await execFileAsync(
       "docker",
       [...baseArgs, "ps", "--format", "{{.ID}}\t{{.Names}}\t{{.Status}}\t{{.Image}}"],
-      { timeout: 8000 }
+      { env: sanitizeChildEnv(), timeout: 8000, windowsHide: true }
     );
     const containers: ContainerInfo[] = stdout
       .split("\n")
@@ -156,16 +150,7 @@ async function testDockerConnection(
       });
     return { ok: true, containers };
   } catch (err: unknown) {
-    const msg = err instanceof Error ? err.message : String(err);
-    // Surface a user-friendly error
-    const userMsg = msg.includes("command not found")
-      ? "docker CLI not found. Install Docker and ensure it is in PATH."
-      : msg.includes("permission denied") || msg.includes("connect: permission denied")
-      ? "Permission denied connecting to Docker socket. Add your user to the docker group."
-      : msg.includes("connection refused")
-      ? "Connection refused. Is the Docker daemon running?"
-      : msg.slice(0, 300);
-    return { ok: false, error: userMsg };
+    return { ok: false, error: dockerErrorMessage(err, process.platform) };
   }
 }
 
@@ -180,98 +165,68 @@ async function listDockerContainers(
 /* ------------------------------------------------------------------ */
 
 /**
- * We use `ssh` CLI with BatchMode and verbose output to get the host key
- * fingerprint without actually logging in. This avoids storing passwords and
- * relies on the system's known_hosts + ssh_config.
- *
- * We pass `-o StrictHostKeyChecking=no` ONLY to gather the fingerprint; the
- * plugin then compares it against stored TOFU data and blocks if changed.
+ * Check the server's host key against the stored one, then try a BatchMode login that trusts only the matched (or, on first use, the
+ * preferred) key. Passwords are never stored.
  */
 async function testSshConnection(
   input: TestSshInput
 ): Promise<TestSshResult> {
   try {
-    // Use ssh-keyscan to get the host key fingerprint safely.
-    const { stdout: keyscanOut, stderr: keyscanErr } = await execFileAsync(
-      "ssh-keyscan",
-      ["-p", String(input.port), "-t", "ed25519,rsa,ecdsa", input.host],
-      { timeout: 10000 }
-    ).catch(() => ({ stdout: "", stderr: "" }));
+    const optionError = sshOptionLikeError(input);
+    if (optionError) return { ok: false, error: optionError.message };
 
-    let hostKeyFingerprint: string | undefined;
-
-    if (keyscanOut.trim()) {
-      // Get the fingerprint: write keyscan output to a temp file, then run ssh-keygen -l -f
-      const tmpFile = join(tmpdir(), `shelldesk-keyscan-${Date.now()}.pub`);
-      try {
-        await writeFile(tmpFile, keyscanOut, "utf8");
-        const { stdout: fpOut } = await execFileAsync(
-          "ssh-keygen",
-          ["-l", "-f", tmpFile],
-          { timeout: 5000 }
-        );
-        const firstLine = fpOut.trim().split("\n")[0] ?? "";
-        const match = firstLine.match(/SHA256:[A-Za-z0-9+/=]+/);
-        hostKeyFingerprint = match?.[0];
-      } catch {
-        /* fall through without fingerprint */
-      } finally {
-        await unlink(tmpFile).catch(() => { /* ignore */ });
-      }
-    } else {
-      // keyscan stderr might have useful info
-      const errMsg = keyscanErr.trim();
-      if (errMsg.includes("Connection refused")) {
-        return { ok: false, error: `SSH connection refused on port ${input.port}.` };
-      }
-      if (errMsg.includes("No route to host") || errMsg.includes("Network")) {
-        return { ok: false, error: `Cannot reach host ${input.host}.` };
-      }
+    const check = await checkHostKey(input, {
+      fingerprint: input.knownFingerprint,
+      type: input.knownKeyType,
+    });
+    // Without a verified host key there is nothing to log in against.
+    if (check.status === "failed") {
+      return { ok: false, error: check.error, ...(check.incomplete && { hostKeyIncomplete: true }) };
     }
 
-    const changed =
-      hostKeyFingerprint !== undefined
-        ? isHostKeyChanged(input.knownFingerprint, hostKeyFingerprint)
-        : false;
+    const { key } = check;
+    const hostKeyFingerprint = key.fingerprint;
+    const hostKeyType = key.type;
 
     // If host key changed, block immediately — do not attempt login.
-    if (changed) {
-      return {
-        ok: false,
-        error:
-          "Host key has changed. This may indicate a machine-in-the-middle attack. Remove the old key from known_hosts after verifying the new fingerprint.",
-        hostKeyFingerprint,
-        hostKeyChanged: true,
-      };
+    if (check.status === "changed") {
+      return { ok: false, error: HOST_KEY_CHANGED, hostKeyFingerprint, hostKeyType, hostKeyChanged: true };
     }
 
     // Now try a quick SSH login (BatchMode prevents password prompts).
+    const knownHosts = await writeKnownHosts(key);
     const sshArgs: string[] = [
-      "-p", String(input.port),
+      ...sshConfigArgs(),
+      ...sshPortArgs(input.port),
       "-o", "BatchMode=yes",
       "-o", "ConnectTimeout=8",
-      "-o", "StrictHostKeyChecking=no",
+      ...hostVerificationArgs(knownHosts.path),
+      ...sshOverrideArgs(await sshConfigOrEmpty(input), { remoteCommand: true }),
+      // The test only logs in: no agent or X11 forwarding, tunnels or LocalCommand.
+      "-a", "-x",
+      "-o", "ClearAllForwardings=yes",
+      "-o", "PermitLocalCommand=no",
     ];
 
     if (input.authMethod === "key" && input.keyPath) {
-      sshArgs.push("-i", input.keyPath);
+      sshArgs.push("-i", input.keyPath.replace(/^~(?=$|[\\/])/, homedir()));
     }
 
     sshArgs.push(
+      // Nothing after "--" is read as an option.
+      "--",
       `${input.username}@${input.host}`,
       "exit 0"
     );
 
     try {
       await execFileAsync("ssh", sshArgs, {
-        timeout: 12000,
-        env: {
-          ...process.env,
-          // If a password is provided (session-only), use sshpass if available.
-          // This is explicitly documented as a gap in TECHNICAL_DECISIONS.md.
-        },
+        // ConnectTimeout does not cover the hops of a proxy.
+        timeout: 20_000,
+        env: batchSshEnv(),
+        windowsHide: true,
       });
-      return { ok: true, hostKeyFingerprint, hostKeyChanged: false };
+      return { ok: true, hostKeyFingerprint, hostKeyType, hostKeyChanged: false };
     } catch (sshErr: unknown) {
       const msg = sshErr instanceof Error ? sshErr.message : String(sshErr);
 
@@ -286,17 +241,30 @@ async function testSshConnection(
           error:
             input.authMethod === "password"
               ? "Host key verified. OpenSSH will ask for the password in the terminal when you connect."
-              : "Public key authentication failed. Check the key path and ensure the public key is in authorized_keys.",
+              : "Public key authentication failed. Check the key path and authorized_keys. A key with a passphrase must be loaded in ssh-agent (ssh-add) for this test; the terminal asks for the passphrase.",
           hostKeyFingerprint,
+          hostKeyType,
           hostKeyChanged: false,
         };
       }
-      return { ok: false, error: msg.slice(0, 300), hostKeyFingerprint };
+      // `msg` starts with the whole command line; ssh's own words are more useful.
+      const stderr = (sshErr as { stderr?: string }).stderr?.trim();
+      return { ok: false, error: (stderr || msg).slice(0, 300), hostKeyFingerprint, hostKeyType };
+    } finally {
+      await rm(knownHosts.directory, { recursive: true, force: true }).catch(() => undefined);
     }
   } catch (err: unknown) {
     const msg = err instanceof Error ? err.message : String(err);
-    return { ok: false, error: msg.slice(0, 300) };
+    return { ok: false, error: msg.slice(0, 600) };
   }
+}
+
+/**
+ * A changed or unchecked host key blocks the connection. A failed login does not:
+ * the terminal can still ask for a password or passphrase.
+ */
+function throwIfHostKeyUnverified(result: TestSshResult): void {
+  if (result.hostKeyChanged || (!result.ok && !result.hostKeyFingerprint)) throw new Error(result.error);
 }
 
 /* ------------------------------------------------------------------ */
@@ -359,7 +327,10 @@ export function registerConnectionManagerHandlers(
       if (!profile || typeof profile !== "object") {
         throw new Error("Invalid profile data.");
       }
-      if (profile.type === "docker") {
+      if (profile.type === "ssh") {
+        const errors = validateSshProfile(profile);
+        if (errors.length) throw new Error(errors[0]?.message ?? "Invalid SSH profile.");
+      } else if (profile.type === "docker") {
         const errors = validateDockerProfile(profile);
         if (errors.length) throw new Error(errors[0]?.message ?? "Invalid Docker profile.");
       } else if (profile.type === "local") {
@@ -457,6 +428,8 @@ export function registerConnectionManagerHandlers(
           throw new Error(`Docker connection failed: ${result.error}`);
         }
       } else if (profile.type === "ssh") {
+        const optionError = sshOptionLikeError(profile);
+        if (optionError) throw new Error(optionError.message);
         const result = await testSshConnection({
           host: profile.host,
           port: profile.port,
@@ -465,20 +438,13 @@ export function registerConnectionManagerHandlers(
           keyPath: profile.keyPath,
           password,
           knownFingerprint: profile.knownHostFingerprint,
+          knownKeyType: profile.knownHostKeyType,
         });
-        if (result.hostKeyChanged) {
-          throw new Error(
-            "Host key changed – connection blocked for security. Remove the old known host entry first."
-          );
-        }
-        if (!result.ok) {
-          // For SSH, we still allow connection even if BatchMode auth fails
-          // (the terminal engine will handle interactive auth in Task 2).
-          // We only block if the host key changed.
-        }
-        // Update stored fingerprint on first connect (TOFU).
-        if (result.hostKeyFingerprint && !profile.knownHostFingerprint) {
+        throwIfHostKeyUnverified(result);
+        // Store the fingerprint on first connect (TOFU), and the key type once verified.
+        if (result.hostKeyFingerprint && (!profile.knownHostFingerprint || !profile.knownHostKeyType)) {
           profile.knownHostFingerprint = result.hostKeyFingerprint;
+          profile.knownHostKeyType = result.hostKeyType;
           const idx = profiles.findIndex((p) => p.id === profile.id);
           if (idx >= 0) profiles[idx] = profile;
           await writeProfiles(dataDirectory, profiles);
@@ -528,9 +494,12 @@ export function registerConnectionManagerHandlers(
           keyPath: profile.keyPath,
           password,
           knownFingerprint: profile.knownHostFingerprint,
+          knownKeyType: profile.knownHostKeyType,
         });
-        if (result.hostKeyChanged) throw new Error("Host key changed. Verify it before connecting.");
-        profile = { ...profile, knownHostFingerprint: result.hostKeyFingerprint ?? profile.knownHostFingerprint };
+        throwIfHostKeyUnverified(result);
+        if (result.hostKeyFingerprint) {
+          profile = { ...profile, knownHostFingerprint: result.hostKeyFingerprint, knownHostKeyType: result.hostKeyType };
+        }
       }
 
       const connection: ActiveConnection = {

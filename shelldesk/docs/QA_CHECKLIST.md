@@ -9,9 +9,11 @@ I test unitari coprono logica pura e input di sicurezza. Le verifiche che richie
 - [ ] Container con `/bin/sh`; immagine senza shell mostra errore esplicito.
 - [ ] Container con Bash: frecce su/giù richiamano la cronologia; senza Bash viene mostrato il limite e si avvia `sh`.
 - [ ] SSH con chiave: fingerprint, PTY, resize e disconnessione.
+- [ ] SSH tramite alias di `~/.ssh/config` con `ProxyJump`: verifica, terminale, e errore leggibile se il jump host non è in `known_hosts`.
 - [ ] Fingerprint SSH modificato blocca la connessione fino alla verifica e all'accettazione esplicita della nuova fingerprint.
 - [ ] Pannello flottante: pill, espansione, minimizzazione, fullscreen e ripristino non chiudono la shell.
-- [ ] Chiusura esplicita e uscita dalla workspace terminano la sessione.
+- [ ] Senza connessione non compare la barra di stato; con la barra laterale chiusa il pulsante per riaprirla è visibile e, su macOS, non è coperto dai semafori.
+- [ ] Disconnect termina le sessioni di quella connessione in tutte le workspace; uscita dalla workspace e chiusura finestra la conservano e la riaprono con l'output recente.
 
 ## Documenti, AI e lifecycle
 
