@@ -158,6 +158,11 @@
    5. Buttons (.lh-btn)
    Multiples of 4px height (32px default, 24px xs), 8px radius, quiet states
    -------------------------------------------------------------------------- */
+.lh-root button:not(:disabled):not([aria-disabled="true"]),
+.lh-root [role="button"]:not([aria-disabled="true"]) {
+  cursor: pointer;
+}
+
 .lh-root .lh-btn {
   display: inline-flex;
   align-items: center;
@@ -174,13 +179,31 @@
   cursor: pointer;
   white-space: nowrap;
   user-select: none;
-  transition: background-color 0.15s ease, border-color 0.15s ease, color 0.15s ease;
+  transition: background-color 0.15s ease, border-color 0.15s ease, color 0.15s ease, scale 0.15s cubic-bezier(0.16, 1, 0.3, 1);
+}
+
+.lh-root .lh-btn:active:not(:disabled):not([aria-disabled="true"]) {
+  scale: 0.97;
 }
 
 .lh-root .lh-btn:disabled {
   opacity: 0.5;
   cursor: not-allowed;
   pointer-events: none;
+}
+
+.lh-root .lh-btn[aria-disabled="true"] {
+  opacity: 0.5;
+  cursor: not-allowed;
+}
+
+@media (prefers-reduced-motion: reduce) {
+  .lh-root .lh-btn {
+    transition: none;
+  }
+  .lh-root .lh-btn:active:not(:disabled):not([aria-disabled="true"]) {
+    scale: 1;
+  }
 }
 
 .lh-root .lh-btn:focus-visible {

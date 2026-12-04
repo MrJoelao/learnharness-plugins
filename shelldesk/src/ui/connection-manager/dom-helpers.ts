@@ -99,8 +99,23 @@ export function setInlineMessage(
   container.textContent = text;
 }
 
-/** Show/hide a spinner on a button. */
+/** Show/hide a busy indicator on a button without changing its width. */
 export function setButtonBusy(btn: HTMLButtonElement, busy: boolean, originalLabel: string): void {
   btn.disabled = busy;
-  btn.textContent = busy ? "…" : originalLabel;
+  btn.setAttribute("aria-busy", String(busy));
+  btn.style.display = "inline-grid";
+  btn.style.placeItems = "center";
+  btn.replaceChildren();
+
+  const reserve = document.createElement("span");
+  reserve.style.gridArea = "1 / 1";
+  reserve.style.visibility = "hidden";
+  reserve.setAttribute("aria-hidden", "true");
+  reserve.textContent = originalLabel;
+
+  const active = document.createElement("span");
+  active.style.gridArea = "1 / 1";
+  active.textContent = busy ? "…" : originalLabel;
+
+  btn.append(reserve, active);
 }

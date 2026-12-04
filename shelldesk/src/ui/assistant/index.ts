@@ -87,7 +87,7 @@ export function mountAssistant(
   clearButton.className = "slp-assistant-close slp-assistant-clear lh-no-drag";
   clearButton.setAttribute("aria-label", "Cancella chat");
   clearButton.title = "Cancella chat";
-  clearButton.disabled = true;
+  clearButton.setAttribute("aria-disabled", "true");
   clearButton.innerHTML =
     '<svg width="15" height="15" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M3 6h18"/><path d="M19 6v14c0 1-1 2-2 2H7c-1 0-2-1-2-2V6"/><path d="M8 6V4c0-1 1-2 2-2h4c1 0 2 1 2 2v2"/></svg>';
 
@@ -220,11 +220,12 @@ export function mountAssistant(
   const widgetSignal = AbortSignal.any ? AbortSignal.any([signal, widgetAc.signal]) : signal;
 
   clearButton.addEventListener("click", () => {
+    if (clearButton.getAttribute("aria-disabled") === "true") return;
     void handleClearChat();
   }, { signal: widgetSignal });
 
   modelHost.addEventListener("click", () => {
-    if (!catalog || busy) return;
+    if (!catalog || busy || modelHost.getAttribute("aria-disabled") === "true") return;
     ctx.ui.openMenu(modelHost, {
       label: "Seleziona modello",
       preferredSide: "up",
@@ -270,7 +271,10 @@ export function mountAssistant(
       dictationButton.title = state.error ?? (state.active ? "Ferma dettatura" : "Dettatura vocale");
     },
   }, { signal: widgetSignal });
-  dictationButton.addEventListener("click", () => dictationHandle.toggle());
+  dictationButton.addEventListener("click", () => {
+    if (dictationButton.getAttribute("aria-disabled") === "true") return;
+    dictationHandle.toggle();
+  }, { signal: widgetSignal });
   composerInput.addEventListener("input", () => {
     draft = composerInput.value;
     autoGrowComposer();
@@ -386,7 +390,7 @@ export function mountAssistant(
     if (disposed) return;
     busy = snapshot.status === "running";
     waitingForInput = snapshot.status === "waiting" && snapshot.pendingCommands.length > 0;
-    dictationButton.disabled = busy;
+    dictationButton.setAttribute("aria-disabled", String(busy));
     syncModelControls();
 
     if (snapshot.status === "running") {
@@ -452,7 +456,7 @@ export function mountAssistant(
     } else if (!empty.isConnected) {
       messages.insertBefore(empty, pendingContainer);
     }
-    clearButton.disabled = busy || !hasContent;
+    clearButton.setAttribute("aria-disabled", String(busy || !hasContent));
 
     messages.scrollTop = messages.scrollHeight;
   }
@@ -699,7 +703,7 @@ export function mountAssistant(
     draft = "";
     composerInput.value = "";
     autoGrowComposer();
-    dictationButton.disabled = true;
+    dictationButton.setAttribute("aria-disabled", "true");
     syncModelControls();
     updateStatus("Generazione in corso…");
 
@@ -719,13 +723,13 @@ export function mountAssistant(
         applySnapshot(result.snapshot);
       } else if (!result.ok) {
         busy = false;
-        dictationButton.disabled = false;
+        dictationButton.setAttribute("aria-disabled", "false");
         syncModelControls();
         updateStatus(result.error || "La richiesta non è stata avviata.");
       }
     } catch (error) {
       busy = false;
-      dictationButton.disabled = false;
+      dictationButton.setAttribute("aria-disabled", "false");
       syncModelControls();
       updateStatus(error instanceof Error ? error.message : String(error));
     }
@@ -754,10 +758,10 @@ export function mountAssistant(
   function syncModelControls(): void {
     modelLabel.textContent = modelValue?.id ?? "Modello";
     modelHost.title = modelValue ? `${modelValue.provider} · ${modelValue.id}` : "Seleziona modello";
-    modelHost.disabled = !catalog || busy;
+    modelHost.setAttribute("aria-disabled", String(!catalog || busy));
     thinkingLabel.textContent = thinkingValue ?? "off";
     const selected = catalog?.models.find((model) => model.provider === modelValue?.provider && model.id === modelValue?.id);
-    thinkingHost.disabled = busy || !selected?.reasoning || selected.supportedLevels.length === 0;
+    thinkingHost.setAttribute("aria-disabled", String(busy || !selected?.reasoning || selected.supportedLevels.length === 0));
   }
 
   function updateStatus(override?: string): void {
