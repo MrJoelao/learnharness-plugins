@@ -596,3 +596,33 @@
   border-top: 1px solid var(--border);
   box-sizing: border-box;
 }
+
+/* --------------------------------------------------------------------------
+   Text pills (.lh-pill): optical padding, see docs/pill-buttons.md
+   -------------------------------------------------------------------------- */
+.lh-root .lh-pill {
+  --pill: 28px;
+  --r: calc(var(--pill) / 2);
+  --py: 0px;
+  --px: calc(var(--pill) / 3);
+  --edge: calc(var(--pill) * (1 - pi / 4) / 4);
+  --bw: 1px;
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  gap: 6px;
+  height: var(--pill);
+  border-radius: var(--r);
+  padding: var(--py) calc(var(--px) + var(--edge) - var(--bw));
+}
+.lh-root .lh-pill > svg {
+  width: 1lh;
+  height: 1lh;
+  flex-shrink: 0;
+}
+.lh-root .lh-pill:is([data-icon="start"], [data-icon="both"]) {
+  padding-inline-start: calc((var(--pill) - 1lh) / 2 - var(--bw));
+}
+.lh-root .lh-pill:is([data-icon="end"], [data-icon="both"]) {
+  padding-inline-end: calc((var(--pill) - 1lh) / 2 - var(--bw));
+}
