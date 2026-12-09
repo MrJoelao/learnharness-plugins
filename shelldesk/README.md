@@ -1,6 +1,6 @@
 # ShellDesk
 
-ShellDesk è un plugin per LearnHarness che combina connessioni Docker/SSH, un terminale Linux reale, un viewer PDF a schede e un assistente AI con tre modalità di permesso (solo lettura, comandi con conferma, comandi autonomi).
+ShellDesk è un plugin per LearnHarness che combina connessioni Docker/SSH, un terminale Linux reale, un viewer PDF a schede e un assistente AI con strumenti, tre modalità di permesso (solo lettura, comandi con conferma, comandi autonomi) e tre modalità didattiche (Tutor Socratico, Scaffolding Progressivo, Co-pilota Operativo).
 
 ## Prerequisiti
 
@@ -29,20 +29,24 @@ Nascondere o ridurre il pannello terminale non chiude la shell, e nemmeno uscire
 - L'accesso al socket o al gruppo `docker` può equivalere a privilegi root sull'host. Concedi al plugin accesso solo agli ambienti di cui ti fidi.
 - I PDF aperti vengono salvati per impostazione iniziale in una cache IndexedDB locale al profilo dell'app, così schede, pagina e zoom si ripristinano al riavvio. La cache non viene inviata al backend e non è cifrata dal plugin. L'opzione "Ripristina i PDF aperti all’avvio" nelle impostazioni è disattivabile; spegnendola, ShellDesk elimina le copie salvate. I file testuali non vengono memorizzati dopo la chiusura della workspace.
 - L'apertura dei file usa il selettore standard del sistema. Al salvataggio dei file testuali, ShellDesk propone il nome originale come destinazione: seleziona il file originale se vuoi sostituirlo. Se il runtime non consente la scrittura, viene scaricata una copia e segnalato che l'originale non è stato modificato.
-- L'AI riceve la domanda e il contesto selezionato: PDF attivo (pagine visibili e margine di una pagina) e, solo se abilitato, fino a 4.000 caratteri recenti del terminale. L'anteprima è mostrata prima dell'invio.
-- Il terminale è escluso dal contesto AI per impostazione iniziale. Password, chiavi e token comuni vengono oscurati; controlla comunque l'anteprima e non includere segreti.
-- Le modalità dell'assistente: «Solo lettura» offre solo `read_pdf`, `web_search` e `web_fetch` e nessun comando; «Assistito» esegue comandi solo dopo la tua conferma; «Libero arbitrio» li esegue senza conferma. Blocchi shell espliciti offrono Copia e Inserisci; Inserisci accetta una sola riga e non invia Enter.
+- L'AI riceve la domanda e il contesto selezionato: il documento attivo e, solo se abilitato, fino a 4.000 caratteri recenti del terminale. Per un PDF sono le pagine visibili con un margine di una pagina; per un file di testo aperto nell'editor è il contenuto corrente, comprese le modifiche non salvate, fino a 18.000 caratteri e con le credenziali comuni oscurate. Entrambi seguono l'opzione «Includi il PDF attivo». L'anteprima «Contesto attivo» mostra prima dell'invio cosa verrà inviato.
+- I file sensibili si aprono nell'editor ma non vengono mai inviati all'AI: `.env`, `.env.*`, `.envrc` e i file `*.env`, `.npmrc`, `.netrc`, `.pgpass`, `.pypirc`, `.htpasswd`, `kubeconfig`, chiavi SSH `id_rsa`/`id_dsa`/`id_ecdsa`/`id_ed25519` (anche con suffisso), estensioni `.pem`, `.key`, `.p12`, `.pfx`, `.tfvars`, `.tfstate`, `.kdbx`, `.keystore`; il controllo usa solo il nome base del percorso, quindi anche `config/.npmrc` è escluso. Nomi che contengono la parola intera `secret`, `password`, `passwd`, `token`, `key` o `credential` (anche al plurale; `keyboard.md` resta incluso) e file che contengono un'intestazione di chiave privata PEM. L'anteprima del contesto segnala l'esclusione.
+- Il terminale è escluso dal contesto AI per impostazione iniziale. Password, chiavi e token comuni, credenziali negli URL (`schema://utente:[REDACTED]@host`) e blocchi di chiave privata PEM vengono oscurati; controlla comunque l'anteprima e non includere segreti.
+- Le modalità di permesso: «Solo lettura» offre solo `read_pdf`, `web_search` e `web_fetch` e nessun comando; «Assistito» aggiunge `exec_command` sul target connesso solo dopo la tua conferma; «Libero arbitrio» lo esegue senza conferma. Le chiamate agli strumenti compaiono nella conversazione come dettagli espandibili, con argomenti e output oscurati e troncati. Ogni workspace ha la propria sessione assistente e usa solo la propria connessione, il proprio PDF e il proprio container. Blocchi shell espliciti offrono Copia e Inserisci; Inserisci accetta una sola riga e non invia Enter.
+- Le modalità didattiche si scelgono dal chip accanto a modello e ragionamento nel composer. «Tutor Socratico» (predefinita) guida con domande e piccoli esperimenti nel terminale e non dà il comando completo finché non lo chiedi esplicitamente o non hai già provato più volte; «Scaffolding Progressivo» fornisce uno scheletro con parti da completare o passi numerati e verifica la comprensione a ogni passo; «Co-pilota Operativo» risponde direttamente con comandi e debug. In Socratico e Scaffolding l'assistente non esegue la soluzione finale al posto tuo, anche se la modalità di permesso consente `exec_command`, salvo richiesta esplicita.
+- Modalità di permesso, modalità didattica e prompt di sistema si salvano nelle impostazioni del plugin e nello stato della workspace.
 
-## Limiti MVP
+## Limiti
 
 - SSH con password usa il prompt interattivo di OpenSSH nel terminale; non richiede `sshpass`.
 - I container devono essere già in esecuzione e contenere `/bin/sh`; ShellDesk non avvia container.
 - PDF scansionati non hanno OCR. Senza testo estraibile l'assistente dichiara il limite.
 - L'editor apre solo i formati testuali comuni in UTF-8 e rifiuta file oltre 2 MiB o schede oltre il limite totale di 10 documenti.
 - Le modifiche non salvate restano in memoria; chiudendo una scheda viene chiesta conferma. Salva prima di lasciare la workspace: il plugin non può bloccare in modo affidabile la navigazione interna dell'host. I file testuali vanno selezionati di nuovo dopo un riavvio.
-- La selezione di testo nel viewer PDF non è esposta all'assistente; i file testuali non entrano nel contesto AI.
+- La selezione di testo nel viewer PDF non è esposta all'assistente. Il file di testo attivo entra nel contesto solo all'invio: non esiste uno strumento `read_active_document`.
+- Il backend legge le impostazioni globali dell'assistente: la modalità didattica o di permesso salvata in una workspace si applica quando viene scritta nelle impostazioni globali, per esempio riselezionandola.
 - La conversazione AI non viene ripristinata dopo uscita dalla workspace o riavvio backend; le sessioni PTY non sopravvivono a un riavvio del backend.
-- Non esiste un'azione AI “Esegui”; i comandi suggeriti si copiano o inseriscono senza invio.
+- I blocchi shell nelle risposte non hanno un pulsante “Esegui”: si copiano o inseriscono senza invio. Solo l'assistente può eseguire comandi, tramite `exec_command` e secondo la modalità di permesso.
 
 ## Sviluppo
 

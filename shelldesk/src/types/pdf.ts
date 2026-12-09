@@ -48,6 +48,7 @@ export interface PdfWorkspaceSavedState {
 
 /** Active-document summary exposed to other modules (e.g., AI context builder). */
 export interface ActivePdfContext {
+  kind: "pdf";
   tabId: PdfTabId;
   name: string;
   currentPage: number;
@@ -56,6 +57,17 @@ export interface ActivePdfContext {
   /** Extracted text for the visible pages + margin. Empty string if no text. */
   visibleText: string;
 }
+
+/** Active CodeMirror text document; content is the live editor value, not yet truncated or redacted. */
+export interface ActiveTextContext {
+  kind: "text";
+  tabId: PdfTabId;
+  name: string;
+  content: string;
+  dirty: boolean;
+}
+
+export type ActiveDocumentContext = ActivePdfContext | ActiveTextContext;
 
 /** Events emitted by the PDF workspace. */
 export type PdfWorkspaceEvent =
@@ -71,8 +83,8 @@ export interface PdfWorkspaceHandle {
   openFile(file: File): Promise<void>;
   /** Close a tab by ID. */
   closeTab(id: PdfTabId): void;
-  /** Get context about the currently active PDF for AI use. */
-  getActiveContext(): ActivePdfContext | null;
+  /** Get context about the currently active document (PDF or text) for AI use. */
+  getActiveContext(): ActiveDocumentContext | null;
   /** Restore cached PDFs and their saved page/zoom state. */
   restoreState(state: PdfWorkspaceSavedState): Promise<void>;
   /** Enable or disable local caching of open PDF bytes. */

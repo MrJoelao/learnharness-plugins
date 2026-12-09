@@ -181,3 +181,16 @@ test("autonomous exec_command without a workspace is refused and runs nothing", 
   assert.match(text, /workspace/i);
   assert.doesNotMatch(text, /Exit code|Target:/);
 });
+
+test("changing pedagogicalMode rebuilds the agent definition", async () => {
+  const s = await setup();
+  const base = { includePdf: true, includeTerminal: false, permissionMode: "read_only", systemPrompt: "x" };
+  await s.call("assistant-save-context-settings", { ...base, pedagogicalMode: "socratic" });
+  const a = await initSession(s);
+  await s.send(a, {});
+  const defId = s.sessions.get(a)!.definitionId;
+  const before = s.definitions.get(defId)!;
+  await s.call("assistant-save-context-settings", { ...base, pedagogicalMode: "copilot" });
+  await s.send(a, {});
+  assert.notEqual(s.definitions.get(defId), before);
+});

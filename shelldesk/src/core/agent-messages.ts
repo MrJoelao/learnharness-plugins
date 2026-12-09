@@ -90,7 +90,7 @@ export function extractUserQuestionText(rawText: string): string {
   const trimmed = rawText.trim();
   const prefix = "User question:\n";
   const body = trimmed.startsWith(prefix) ? trimmed.slice(prefix.length) : trimmed;
-  const contextMarker = body.search(/\n\n<(?:active_pdf|terminal_output)\b/);
+  const contextMarker = body.search(/\n\n<(?:active_pdf|active_document|terminal_output)\b/);
   return (contextMarker >= 0 ? body.slice(0, contextMarker) : body).trim();
 }
 

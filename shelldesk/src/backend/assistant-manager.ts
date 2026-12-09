@@ -342,13 +342,13 @@ export function registerAssistantHandlers(ctx: PluginBackendContext): () => void
     const runtime = getRuntimeContext();
     const webStatus = ctx.web.status();
 
-    const instructions = buildAssistantSystemInstructions(settings.systemPrompt, settings.permissionMode, {
+    const instructions = buildAssistantSystemInstructions(settings.systemPrompt, settings.permissionMode, settings.pedagogicalMode, {
       hasPdf: Boolean(runtime?.activePdfTabId),
       hasTarget: Boolean(getActiveConnection(runtime?.workspaceId)),
       webEnabled: webStatus.available,
     });
 
-    const signature = JSON.stringify({ model, permissionMode: settings.permissionMode, instructions });
+    const signature = JSON.stringify({ model, permissionMode: settings.permissionMode, pedagogicalMode: settings.pedagogicalMode, instructions });
     const registered = definitions.get(options.definitionId);
     if (registered?.signature === signature) return;
 

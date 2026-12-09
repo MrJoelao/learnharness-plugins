@@ -22,7 +22,7 @@ export function activate(ctx: PluginBackendContext): () => void {
         version: 1,
         assistantWidth: 360,
         assistantOpen: true,
-        assistant: { includePdf: true, includeTerminal: false, permissionMode: "read_only" },
+        assistant: { includePdf: true, includeTerminal: false, permissionMode: "read_only", pedagogicalMode: "socratic" },
         pdf: { tabs: [], activeName: null },
       });
     }

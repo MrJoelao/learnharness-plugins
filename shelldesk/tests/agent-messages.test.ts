@@ -12,6 +12,11 @@ test("extractUserQuestionText strips injected PDF and terminal context", () => {
   assert.equal(extractUserQuestionText(raw), "Perché il servizio nginx non parte?");
 });
 
+test("extractUserQuestionText strips injected active_document context", () => {
+  const raw = 'User question:\nSpiega\n\n<active_document name="a.ts" dirty="true">\nconst x = 1;\n</active_document>';
+  assert.equal(extractUserQuestionText(raw), "Spiega");
+});
+
 test("projectAgentSnapshot merges multi-turn tool calls and exposes pending commands", () => {
   const projected = projectAgentSnapshot({
     id: "sess-1",

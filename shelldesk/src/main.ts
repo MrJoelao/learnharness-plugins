@@ -15,6 +15,7 @@ import type { AssistantPreferences } from "./ui/assistant/index.ts";
 import {
   DEFAULT_ASSISTANT_CONTEXT_SETTINGS,
   isAssistantPermissionMode,
+  isAssistantPedagogicalMode,
   parseAssistantContextSettings,
 } from "./core/assistant-settings.ts";
 import type { AssistantContextSettings } from "./core/assistant-settings.ts";
@@ -404,6 +405,7 @@ export function activate(ctx: PluginFrontendContext): () => void {
               () => setAssistantOpen(false),
               context.workspace.id,
               () => activeContainerId,
+              (settings) => { void saveAssistantSettings(settings).catch(() => undefined); },
             );
             persistWorkspaceState();
           });
@@ -863,6 +865,9 @@ function parseWorkspaceState(value: unknown): ShellDeskWorkspaceState | undefine
     permissionMode: isAssistantPermissionMode(rawPrefs?.permissionMode)
       ? rawPrefs.permissionMode
       : DEFAULT_ASSISTANT_CONTEXT_SETTINGS.permissionMode,
+    pedagogicalMode: isAssistantPedagogicalMode(rawPrefs?.pedagogicalMode)
+      ? rawPrefs.pedagogicalMode
+      : DEFAULT_ASSISTANT_CONTEXT_SETTINGS.pedagogicalMode,
     systemPrompt: typeof rawPrefs?.systemPrompt === "string" && rawPrefs.systemPrompt.length <= 5_000
       ? rawPrefs.systemPrompt
       : DEFAULT_ASSISTANT_CONTEXT_SETTINGS.systemPrompt,

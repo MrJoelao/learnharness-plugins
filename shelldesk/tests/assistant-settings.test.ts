@@ -42,6 +42,7 @@ test("assistant settings preserve a customized system prompt", () => {
     includePdf: true,
     includeTerminal: false,
     permissionMode: "autonomous",
+    pedagogicalMode: "socratic",
     systemPrompt: "Answer in Italian.",
   });
 });
@@ -60,7 +61,7 @@ test("assistant settings reject invalid permissionMode and oversized prompts", (
 });
 
 test("buildAssistantSystemInstructions reflects each permission mode", () => {
-  const readOnly = buildAssistantSystemInstructions("Base", "read_only", {
+  const readOnly = buildAssistantSystemInstructions("Base", "read_only", "copilot", {
     hasPdf: true,
     hasTarget: true,
     webEnabled: true,
@@ -70,7 +71,7 @@ test("buildAssistantSystemInstructions reflects each permission mode", () => {
   assert.match(readOnly, /Never claim to execute commands/);
   assert.match(readOnly, /never attempt to call `exec_command`/);
 
-  const assisted = buildAssistantSystemInstructions("Base", "confirm_commands", {
+  const assisted = buildAssistantSystemInstructions("Base", "confirm_commands", "copilot", {
     hasPdf: true,
     hasTarget: true,
     webEnabled: true,
@@ -80,11 +81,37 @@ test("buildAssistantSystemInstructions reflects each permission mode", () => {
   assert.match(assisted, /web_search/);
   assert.match(assisted, /exec_command/);
 
-  const autonomous = buildAssistantSystemInstructions("Base", "autonomous", {
+  const autonomous = buildAssistantSystemInstructions("Base", "autonomous", "copilot", {
     hasPdf: true,
     hasTarget: true,
     webEnabled: false,
   });
   assert.match(autonomous, /AUTONOMOUS \(FULL ACCESS\)/);
   assert.match(autonomous, /without asking confirmation/);
+});
+
+test("pedagogicalMode defaults to socratic and is parsed robustly", () => {
+  assert.equal(DEFAULT_ASSISTANT_CONTEXT_SETTINGS.pedagogicalMode, "socratic");
+  const base = { includePdf: true, includeTerminal: false };
+  assert.equal(parseAssistantContextSettings(base)?.pedagogicalMode, "socratic");
+  assert.equal(parseAssistantContextSettings({ ...base, pedagogicalMode: "bogus" })?.pedagogicalMode, "socratic");
+  assert.equal(parseAssistantContextSettings({ ...base, pedagogicalMode: 3 })?.pedagogicalMode, "socratic");
+  for (const mode of ["socratic", "scaffolding", "copilot"] as const) {
+    assert.equal(parseAssistantContextSettings({ ...base, pedagogicalMode: mode })?.pedagogicalMode, mode);
+  }
+});
+
+test("system instructions include only the active pedagogical mode, guardrail only when not copilot", () => {
+  const caps = { hasPdf: true, hasTarget: true, webEnabled: true };
+  const build = (mode: "socratic" | "scaffolding" | "copilot") =>
+    buildAssistantSystemInstructions("Base", "autonomous", mode, caps);
+  const marks = { socratic: /PEDAGOGICAL MODE: SOCRATIC/, scaffolding: /PEDAGOGICAL MODE: SCAFFOLDING/, copilot: /PEDAGOGICAL MODE: COPILOT/ };
+  const guardrail = /do not solve the exercise for the student by executing/i;
+  for (const mode of ["socratic", "scaffolding", "copilot"] as const) {
+    const text = build(mode);
+    for (const other of ["socratic", "scaffolding", "copilot"] as const) {
+      assert.equal(marks[other].test(text), other === mode, `${mode} vs ${other}`);
+    }
+    assert.equal(guardrail.test(text), mode !== "copilot", `guardrail in ${mode}`);
+  }
 });

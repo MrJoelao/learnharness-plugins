@@ -8,11 +8,13 @@ import type { ProjectedAgentSnapshot, ProjectedToolCall } from "../../core/agent
 import { extractShellCommandSuggestions, validateInsertableCommand } from "../../core/assistant-actions.ts";
 import { buildAssistantPrompt, describeAssistantContext } from "../../core/assistant-context.ts";
 import {
+  ASSISTANT_PEDAGOGICAL_MODES,
   DEFAULT_ASSISTANT_CONTEXT_SETTINGS,
   type AssistantContextSettings,
+  type AssistantPedagogicalMode,
   type AssistantPermissionMode,
 } from "../../core/assistant-settings.ts";
-import type { ActivePdfContext } from "../../types/pdf.ts";
+import type { ActiveDocumentContext } from "../../types/pdf.ts";
 import type { SessionId } from "../../types/terminal.ts";
 import { confirmAction } from "../confirm-action.ts";
 import { mountFullscreenPortal } from "../fullscreen-portal.ts";
@@ -51,6 +53,7 @@ export interface AssistantPreferences {
   includePdf: boolean;
   includeTerminal: boolean;
   permissionMode: AssistantPermissionMode;
+  pedagogicalMode: AssistantPedagogicalMode;
   systemPrompt: string;
   agentSessionId?: string;
 }
@@ -62,6 +65,14 @@ const TOOL_LABELS: Record<string, string> = {
   exec_command: "comando terminale",
 };
 
+function createChipChevron(): HTMLSpanElement {
+  const chevron = document.createElement("span");
+  chevron.className = "copilot-chip-chevron";
+  chevron.innerHTML =
+    '<svg width="12" height="12" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="m6 9 6 6 6-6"/></svg>';
+  return chevron;
+}
+
 function formatToolLabel(name: string): string {
   return TOOL_LABELS[name] ?? name;
 }
@@ -70,7 +81,7 @@ export function mountAssistant(
   container: HTMLElement,
   ctx: PluginFrontendContext,
   signal: AbortSignal,
-  getPdfContext: () => ActivePdfContext | null,
+  getActiveDocument: () => ActiveDocumentContext | null,
   getTerminalContext: () => TerminalContext | null,
   getTerminalCommandTarget: () => TerminalCommandTarget | null,
   initialPreferences?: AssistantPreferences,
@@ -78,6 +89,7 @@ export function mountAssistant(
   onClose?: () => void,
   workspaceId?: string,
   getTargetContainerId?: () => string | undefined,
+  onContextSettingsChange?: (settings: AssistantContextSettings) => void,
 ): { dispose(): void; getPreferences(): AssistantPreferences; setContextSettings(settings: AssistantContextSettings): void } {
   const root = document.createElement("section");
   root.className = "slp-assistant-panel";
@@ -126,10 +138,7 @@ export function mountAssistant(
   modelHost.setAttribute("aria-label", "Seleziona modello");
   const modelLabel = document.createElement("span");
   modelLabel.className = "copilot-chip-label";
-  const modelChevron = document.createElement("span");
-  modelChevron.className = "copilot-chip-chevron";
-  modelChevron.innerHTML =
-    '<svg width="12" height="12" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="m6 9 6 6 6-6"/></svg>';
+  const modelChevron = createChipChevron();
   modelHost.append(modelLabel, modelChevron);
 
   const thinkingHost = document.createElement("button");
@@ -138,16 +147,23 @@ export function mountAssistant(
   thinkingHost.setAttribute("aria-label", "Livello di ragionamento");
   const thinkingLabel = document.createElement("span");
   thinkingLabel.className = "copilot-chip-label";
-  const thinkingChevron = document.createElement("span");
-  thinkingChevron.className = "copilot-chip-chevron";
-  thinkingChevron.innerHTML =
-    '<svg width="12" height="12" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="m6 9 6 6 6-6"/></svg>';
+  const thinkingChevron = createChipChevron();
   thinkingHost.append(thinkingLabel, thinkingChevron);
+
+  const modeHost = document.createElement("button");
+  modeHost.type = "button";
+  modeHost.className = "copilot-composer-chip copilot-btn-mode lh-no-drag";
+  modeHost.setAttribute("aria-label", "Modalità didattica");
+  const modeLabel = document.createElement("span");
+  modeLabel.className = "copilot-chip-label";
+  const modeChevron = createChipChevron();
+  modeHost.append(modeLabel, modeChevron);
 
   let contextSettings: AssistantContextSettings = {
     includePdf: initialPreferences?.includePdf ?? DEFAULT_ASSISTANT_CONTEXT_SETTINGS.includePdf,
     includeTerminal: initialPreferences?.includeTerminal ?? DEFAULT_ASSISTANT_CONTEXT_SETTINGS.includeTerminal,
     permissionMode: initialPreferences?.permissionMode ?? DEFAULT_ASSISTANT_CONTEXT_SETTINGS.permissionMode,
+    pedagogicalMode: initialPreferences?.pedagogicalMode ?? DEFAULT_ASSISTANT_CONTEXT_SETTINGS.pedagogicalMode,
     systemPrompt: initialPreferences?.systemPrompt ?? DEFAULT_ASSISTANT_CONTEXT_SETTINGS.systemPrompt,
   };
 
@@ -188,7 +204,7 @@ export function mountAssistant(
   composerSurface.append(composerInput, composerActions);
   const composerFooter = document.createElement("div");
   composerFooter.className = "copilot-composer-footer lh-no-drag";
-  composerFooter.append(modelHost, thinkingHost);
+  composerFooter.append(modelHost, thinkingHost, modeHost);
   const contextPreview = document.createElement("details");
   contextPreview.className = "slp-assistant-context lh-no-drag";
   const contextSummary = document.createElement("summary");
@@ -263,6 +279,24 @@ export function mountAssistant(
           thinkingValue = level;
           syncModelControls();
           publishPreferences();
+        },
+      })),
+    }, { signal: widgetSignal });
+  }, { signal: widgetSignal });
+
+  modeHost.addEventListener("click", () => {
+    if (busy || modeHost.getAttribute("aria-disabled") === "true") return;
+    ctx.ui.openMenu(modeHost, {
+      label: "Modalità didattica",
+      preferredSide: "up",
+      items: ASSISTANT_PEDAGOGICAL_MODES.map((mode) => ({
+        key: mode.value,
+        label: mode.label,
+        onSelect: () => {
+          contextSettings = { ...contextSettings, pedagogicalMode: mode.value };
+          syncModelControls();
+          publishPreferences();
+          onContextSettingsChange?.(contextSettings);
         },
       })),
     }, { signal: widgetSignal });
@@ -610,6 +644,7 @@ export function mountAssistant(
       includePdf: contextSettings.includePdf,
       includeTerminal: contextSettings.includeTerminal,
       permissionMode: contextSettings.permissionMode,
+      pedagogicalMode: contextSettings.pedagogicalMode,
       systemPrompt: contextSettings.systemPrompt,
       agentSessionId,
     };
@@ -617,6 +652,7 @@ export function mountAssistant(
 
   function setContextSettings(settings: AssistantContextSettings): void {
     contextSettings = settings;
+    syncModelControls();
     refreshContextPreview();
   }
 
@@ -626,7 +662,7 @@ export function mountAssistant(
     const key = JSON.stringify([sources, notices]);
     if (key === contextPreviewKey) return;
     contextPreviewKey = key;
-    const kinds = sources.map((source) => (source.startsWith("PDF") ? "PDF" : "Terminale"));
+    const kinds = sources.map((source) => (source.startsWith("PDF") ? "PDF" : source.startsWith("Document") ? "File" : "Terminale"));
     contextSummary.textContent = kinds.length ? `Contesto attivo · ${kinds.join(", ")}` : "Nessun contesto";
     const sections: HTMLElement[] = [];
     for (const [items, className] of [[sources, "slp-assistant-context-sources"], [notices, "slp-assistant-context-notices"]] as const) {
@@ -645,10 +681,12 @@ export function mountAssistant(
   }
 
   function currentContextSelection() {
-    const pdfContext = getPdfContext();
+    const active = getActiveDocument();
+    const pdfContext = active?.kind === "pdf" ? active : null;
     return {
       includePdf: contextSettings.includePdf,
       includeTerminal: contextSettings.includeTerminal,
+      document: active?.kind === "text" ? { name: active.name, content: active.content, dirty: active.dirty } : undefined,
       pdf: pdfContext ? {
         name: pdfContext.name,
         visiblePages: pdfContext.visiblePages,
@@ -732,7 +770,8 @@ export function mountAssistant(
   }
 
   function assembleContext(question: string) {
-    const pdfContext = getPdfContext();
+    const active = getActiveDocument();
+    const pdfContext = active?.kind === "pdf" ? active : null;
     const built = buildAssistantPrompt({
       question,
       systemPrompt: contextSettings.systemPrompt,
@@ -824,6 +863,10 @@ export function mountAssistant(
     modelLabel.textContent = modelValue?.id ?? "Modello";
     modelHost.title = modelValue ? `${modelValue.provider} · ${modelValue.id}` : "Seleziona modello";
     modelHost.setAttribute("aria-disabled", String(!catalog || busy));
+    const activeMode = ASSISTANT_PEDAGOGICAL_MODES.find((mode) => mode.value === contextSettings.pedagogicalMode);
+    modeLabel.textContent = activeMode?.label ?? "";
+    modeHost.title = `Modalità didattica: ${modeLabel.textContent}`;
+    modeHost.setAttribute("aria-disabled", String(busy));
     thinkingLabel.textContent = thinkingValue ?? "off";
     const selected = catalog?.models.find((model) => model.provider === modelValue?.provider && model.id === modelValue?.id);
     thinkingHost.setAttribute("aria-disabled", String(busy || !selected?.reasoning || selected.supportedLevels.length === 0));
@@ -852,5 +895,6 @@ export function mountAssistant(
   contextPreview.addEventListener("toggle", refreshContextPreview);
 
   signal.addEventListener("abort", dispose, { once: true });
+  syncModelControls();
   return { dispose, getPreferences, setContextSettings };
 }

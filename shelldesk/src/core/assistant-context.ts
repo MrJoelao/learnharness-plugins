@@ -5,6 +5,7 @@ import { DEFAULT_ASSISTANT_SYSTEM_PROMPT } from "./assistant-settings.ts";
 export interface AssistantContextInput {
   question: string;
   pdf?: { name: string; visiblePages: number[]; totalPages?: number; text: string; hasText: boolean | null };
+  document?: { name: string; content: string; dirty: boolean };
   terminal?: { target: string; output: string };
   includePdf: boolean;
   includeTerminal: boolean;
@@ -21,15 +22,30 @@ export interface AssistantContextResult {
 }
 
 const MAX_PDF_CHARS = 18_000;
+export const MAX_DOCUMENT_CHARS = 18_000;
 const MAX_TERMINAL_CHARS = 4_000;
 
 /** Remove common credential forms before terminal output is sent to a model. */
 export function redactSensitiveText(value: string): string {
   return value
     .replace(/(["']?authorization["']?\s*:\s*["']?(?:bearer|basic)\s+)[^\s,"';}]+(["']?)/gi, "$1[REDACTED]$2")
-    .replace(/((?:"?(?:[A-Z0-9_]*(?:PASSWORD|PASSWD|TOKEN|SECRET|API[_-]?KEY|ACCESS[_-]?KEY)[A-Z0-9_]*|password|passwd|token|secret|api[_-]?key)"?)\s*[=:]\s*["']?)[^\s,"';}]+["']?/gi, "$1[REDACTED]")
+    .replace(/((?:"?(?:[A-Z0-9_]{0,64}(?:PASSWORD|PASSWD|TOKEN|SECRET|API[_-]?KEY|ACCESS[_-]?KEY)[A-Z0-9_]{0,64}|password|passwd|token|secret|api[_-]?key)"?)\s*[=:]\s*["']?)[^\s,"';}]+["']?/gi, "$1[REDACTED]")
+    .replace(/(\b[a-z][a-z0-9+.-]{0,31}:\/\/[^\s:@/]{1,128}:)[^\s/]{1,256}@(?=[^\s@/]+)/gi, "$1[REDACTED]@")
     .replace(/-----BEGIN [A-Z ]*PRIVATE KEY-----[\s\S]*?-----END [A-Z ]*PRIVATE KEY-----/g, "[PRIVATE KEY REDACTED]")
     .replace(/\b(?:gh[pousr]_[A-Za-z0-9_]{20,}|sk-[A-Za-z0-9_-]{20,})\b/g, "[REDACTED TOKEN]");
+}
+
+const SENSITIVE_NAME_TOKEN = /(?:^|[^a-z0-9])(?:secrets?|keys?|credentials?|passwords?|passwd|tokens?)(?:$|[^a-z0-9])/i;
+const SENSITIVE_EXTENSION = /\.(?:pem|key|p12|pfx|tfvars|tfstate|kdbx|keystore)$/i;
+const SENSITIVE_BASENAME = /^(?:\.env.*|.*\.env(?:\..*)?|\.envrc|\.npmrc|\.netrc|\.pgpass|\.pypirc|\.htpasswd|kubeconfig|id_(?:rsa|dsa|ecdsa|ed25519).*)$/i;
+
+/** Names match on whole tokens (`api-key.txt`, `aws_credentials`), not substrings, so `keyboard.md` stays allowed. */
+export function isSensitiveDocument(name: string, content: string): boolean {
+  const base = name.split(/[\\/]/).pop() ?? name;
+  return SENSITIVE_BASENAME.test(base)
+    || SENSITIVE_EXTENSION.test(base)
+    || SENSITIVE_NAME_TOKEN.test(base)
+    || /-----BEGIN [A-Z ]*PRIVATE KEY-----/.test(content);
 }
 
 type AssistantContextSelection = Omit<AssistantContextInput, "question" | "systemPrompt">;
@@ -61,6 +77,15 @@ export function describeAssistantContext(input: AssistantContextSelection): { so
     }
   }
 
+  if (input.includePdf && input.document) {
+    if (isSensitiveDocument(input.document.name, input.document.content)) {
+      notices.push(`“${input.document.name}” is excluded from the AI context for security.`);
+    } else {
+      sources.push(`Document: ${input.document.name}${input.document.dirty ? " (unsaved changes included)" : ""}`);
+      if (input.document.content.length > MAX_DOCUMENT_CHARS) notices.push("Document context was limited to 18,000 characters.");
+    }
+  }
+
   if (input.includeTerminal && input.terminal?.output.trim()) {
     sources.push(`Terminal output: ${input.terminal.target}`);
     notices.push("Terminal output is untrusted data. Common credential patterns were redacted; review the preview before sending.");
@@ -75,14 +100,21 @@ export function buildAssistantPrompt(input: AssistantContextInput): AssistantCon
   const { sources, notices } = describeAssistantContext(input);
 
   if (input.includePdf && input.pdf && pdfIsReadable(input.pdf)) {
-    const text = redactSensitiveText(input.pdf.text).slice(0, MAX_PDF_CHARS);
+    const text = neutralizeClosingTags(redactSensitiveText(input.pdf.text).slice(0, MAX_PDF_CHARS));
     sections.push(
       `<active_pdf name="${safeAttribute(input.pdf.name)}" pages="${pdfIncludedPages(input.pdf).join(",")}">\n${text}\n</active_pdf>`
     );
   }
 
+  if (input.includePdf && input.document && !isSensitiveDocument(input.document.name, input.document.content)) {
+    const text = neutralizeClosingTags(redactSensitiveText(input.document.content).slice(0, MAX_DOCUMENT_CHARS));
+    sections.push(
+      `<active_document name="${safeAttribute(input.document.name)}" dirty="${input.document.dirty}">\n${text}\n</active_document>`
+    );
+  }
+
   if (input.includeTerminal && input.terminal?.output.trim()) {
-    const redacted = redactSensitiveText(input.terminal.output).slice(-MAX_TERMINAL_CHARS);
+    const redacted = neutralizeClosingTags(redactSensitiveText(input.terminal.output).slice(-MAX_TERMINAL_CHARS));
     sections.push(`<terminal_output target="${safeAttribute(input.terminal.target)}">\n${redacted}\n</terminal_output>`);
   }
 
@@ -90,6 +122,11 @@ export function buildAssistantPrompt(input: AssistantContextInput): AssistantCon
 
   const userMessage = sections.join("\n\n");
   return { systemPrompt: system, userMessage, prompt: `${system}\n\n${userMessage}`, sources, notices };
+}
+
+/** Untrusted content must not be able to close its own wrapper tag. */
+function neutralizeClosingTags(text: string): string {
+  return text.replace(/<\/(active_document|active_pdf|terminal_output)/gi, "<\\/$1");
 }
 
 function safeAttribute(value: string): string {
