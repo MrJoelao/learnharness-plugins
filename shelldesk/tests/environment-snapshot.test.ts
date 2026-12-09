@@ -130,3 +130,21 @@ test("withTimeout yields the fallback when the promise is slow", async () => {
   assert.equal(await withTimeout(new Promise<string>(() => {}), 10, "late"), "late");
   assert.equal(await withTimeout(Promise.resolve("v"), 50, "late"), "v");
 });
+
+test("the probe also checks every lab check command, from the lab check allowlist", async () => {
+  const { LAB_CHECK_COMMANDS } = await import("../src/core/lab-checks.ts");
+  const { PROBE_COMMANDS } = await import("../src/core/environment-snapshot.ts");
+  for (const tool of LAB_CHECK_COMMANDS) assert.ok(PROBE_COMMANDS.includes(tool), tool);
+  assert.equal(new Set(PROBE_COMMANDS).size, PROBE_COMMANDS.length, "no duplicates");
+  assert.ok(ENV_PROBE_COMMAND.includes(" getent "));
+});
+
+test("lab check tools are parsed, but only the missing ones reach the formatted summary", () => {
+  const snap = parseEnvironmentProbe("###tools\npresent:git\npresent:grep\npresent:cat\nmissing:ss\nmissing:netstat\nmissing:curl\n");
+  assert.deepEqual(snap.present, ["git", "grep", "cat"]);
+  assert.deepEqual(snap.missing, ["ss", "netstat", "curl"]);
+  const text = formatEnvironmentSnapshot(snap);
+  assert.match(text, /present: git(;|$)/);
+  assert.match(text, /missing: ss, netstat, curl/);
+  assert.ok(parseWorkerEnvironmentSnapshot({ os: null, kernel: null, distro: null, shell: null, present: ["grep"], missing: ["getent"] }));
+});

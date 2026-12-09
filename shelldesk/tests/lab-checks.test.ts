@@ -5,6 +5,7 @@ import {
   evaluateLabCheck,
   formatOutcomeForModel,
   parseLabCheck,
+  pipelineCommands,
   type LabCheck,
 } from "../src/core/lab-checks.ts";
 import { runLabCheck } from "../src/backend/lab-check-runner.ts";
@@ -140,4 +141,35 @@ test("runner executes with login:false and a timeout, redacts and evaluates", as
 
   const failedExec = await runLabCheck(check(), { dataDirectory: "/d" }, async () => ({ ok: false, exitCode: -1, stdout: "", stderr: "", error: "No active Docker or SSH connection." }));
   assert.equal(failedExec.kind, "error");
+});
+
+test("exit 126/127 means the target lacks a tool, not that the student failed", () => {
+  const ss = check({ verificationCommand: "ss -ltn", assertions: [] });
+  for (const stderr of ["sh: ss: not found\n", "bash: line 1: ss: command not found\n", "/bin/sh: 1: /usr/bin/ss: not found\n"]) {
+    assert.deepEqual(evaluateLabCheck(ss, { exitCode: 127, stdout: "", stderr }), { kind: "unavailable", tool: "ss" }, stderr);
+  }
+  const docker = 'OCI runtime exec failed: exec failed: unable to start container process: exec: "sh": executable file not found in $PATH';
+  assert.deepEqual(evaluateLabCheck(ss, { exitCode: 126, stdout: "", stderr: docker }), { kind: "unavailable", tool: "sh" });
+  assert.deepEqual(evaluateLabCheck(ss, { exitCode: 127, stdout: "", stderr: "weird" }), { kind: "unavailable", tool: null });
+  assert.deepEqual(evaluateLabCheck(ss, { exitCode: 127, stdout: "", stderr: "sh: evil<x>: not found" }), { kind: "unavailable", tool: null });
+
+  const expects127 = check({ verificationCommand: "which nmap", expectedExitCode: 127, assertions: [] });
+  assert.equal(evaluateLabCheck(expects127, { exitCode: 127, stdout: "", stderr: "" }).kind, "passed");
+  const expects0 = check({ verificationCommand: "which nmap", expectedExitCode: 0, assertions: [] });
+  assert.equal(evaluateLabCheck(check({ expectedExitCode: 126, assertions: [] }), { exitCode: 127, stdout: "", stderr: "" }).kind, "unavailable");
+  assert.equal(evaluateLabCheck(expects0, { exitCode: 1, stdout: "", stderr: "" }).kind, "failed");
+});
+
+test("the model is told to pick an available tool and is not given the hint for an unavailable check", () => {
+  const c = check();
+  const text = formatOutcomeForModel(c, { kind: "unavailable", tool: "ss" });
+  assert.match(text, /`ss` is not available on the target/);
+  assert.match(text, /tool present on the target/);
+  assert.ok(!text.includes(base.hint));
+  assert.match(formatOutcomeForModel(c, { kind: "unavailable", tool: null }), /a tool it needs/);
+});
+
+test("pipelineCommands names each stage's command", () => {
+  assert.deepEqual(pipelineCommands("ss -ltn | grep 8080"), ["ss", "grep"]);
+  assert.deepEqual(pipelineCommands("'unbalanced"), []);
 });

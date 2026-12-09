@@ -19,11 +19,19 @@ import {
   type AssistantContextSettings,
 } from "../core/assistant-settings.ts";
 import { redactSensitiveText } from "../core/redact.ts";
-import { createEnvironmentCache, ENV_PROBE_COMMAND, formatEnvironmentSnapshot, parseEnvironmentProbe, withTimeout, wrapEnvironmentSnapshot } from "../core/environment-snapshot.ts";
+import {
+  createEnvironmentCache,
+  ENV_PROBE_COMMAND,
+  formatEnvironmentSnapshot,
+  parseEnvironmentProbe,
+  withTimeout,
+  wrapEnvironmentSnapshot,
+  type EnvironmentSnapshot,
+} from "../core/environment-snapshot.ts";
 import { condenseOutput, needsSummary } from "../core/output-summary.ts";
 import { isSafeId } from "../core/safe-id.ts";
 import { createSingleFlight } from "../core/single-flight.ts";
-import { classifyReadOnlyCommand, formatOutcomeForModel, parseLabCheck, type LabCheck } from "../core/lab-checks.ts";
+import { classifyReadOnlyCommand, formatOutcomeForModel, parseLabCheck, pipelineCommands, type LabCheck } from "../core/lab-checks.ts";
 import type { AssistantWorkers } from "./assistant-workers.ts";
 import { getActiveConnection } from "./connection-manager.ts";
 import type { LearningService } from "./learning-manager.ts";
@@ -125,23 +133,33 @@ export function registerAssistantHandlers(ctx: PluginBackendContext, { workers, 
   const sessionChecks = new Map<string, Map<string, LabCheck>>();
   /** Last snapshot injected per definition, so a re-init does not drop it and re-register. */
   const definitionEnvironments = new Map<string, string | null>();
-  /** Formatted snapshot per (workspace, profile, container); a failed probe is cached briefly, then retried. */
-  const environmentSnapshots = createEnvironmentCache();
-  const probeOnce = createSingleFlight<string, string | null>();
+  /** Snapshot per (workspace, profile, container); a failed probe is cached briefly, then retried. */
+  const environmentSnapshots = createEnvironmentCache<EnvironmentSnapshot>();
+  const probeOnce = createSingleFlight<string, EnvironmentSnapshot | null>();
 
   async function condenseExecOutput(body: string, signal?: AbortSignal): Promise<string> {
     if (!needsSummary(body)) return body;
     return condenseOutput(body, await workers.summarizeLog(redactSensitiveText(body), signal));
   }
 
-  async function environmentSnapshotFor(runtime: SessionRuntimeContext | undefined, signal?: AbortSignal): Promise<string | null> {
+  function environmentKey(runtime: SessionRuntimeContext | undefined): string | null {
     const active = getActiveConnection(runtime?.workspaceId);
     if (!runtime?.workspaceId || !active) return null;
-    const key = JSON.stringify([runtime.workspaceId, active.profile.id, runtime.containerId ?? null]);
+    return JSON.stringify([runtime.workspaceId, active.profile.id, runtime.containerId ?? null]);
+  }
+
+  async function environmentSnapshotFor(runtime: SessionRuntimeContext | undefined, signal?: AbortSignal): Promise<string | null> {
+    const snapshot = await probeEnvironment(runtime, signal);
+    return snapshot ? formatEnvironmentSnapshot(snapshot) || null : null;
+  }
+
+  async function probeEnvironment(runtime: SessionRuntimeContext | undefined, signal?: AbortSignal): Promise<EnvironmentSnapshot | null> {
+    const key = environmentKey(runtime);
+    if (!runtime || !key) return null;
     const cached = environmentSnapshots.get(key);
     if (cached !== undefined) return cached;
     return probeOnce(key, async () => {
-      let formatted: string | null = null;
+      let snapshot: EnvironmentSnapshot | null = null;
       try {
         const result = await executeTargetCommand(ctx.dataDirectory, ENV_PROBE_COMMAND, {
           containerId: runtime.containerId,
@@ -150,14 +168,13 @@ export function registerAssistantHandlers(ctx: PluginBackendContext, { workers, 
         });
         if (result.stdout) {
           const redacted = redactSensitiveText(result.stdout);
-          const snapshot = (await workers.synthesizeEnvironment(redacted, signal)) ?? parseEnvironmentProbe(redacted);
-          formatted = formatEnvironmentSnapshot(snapshot) || null;
+          snapshot = (await workers.synthesizeEnvironment(redacted, signal)) ?? parseEnvironmentProbe(redacted);
         }
       } catch (error) {
         console.debug("[shelldesk] environment probe failed", error);
       }
-      environmentSnapshots.set(key, formatted);
-      return formatted;
+      environmentSnapshots.set(key, snapshot);
+      return snapshot;
     });
   }
 
@@ -392,6 +409,7 @@ export function registerAssistantHandlers(ctx: PluginBackendContext, { workers, 
       description:
         "Show the student a practical check as a card. You never run it: the student does, or you call `verify_lab_check` once they say they are done. " +
         "`verificationCommand` must be one read-only inspection command (test, ls, stat, grep, getent, ss, ...), without redirection, `;`, `&&` or `$()`. " +
+        "Use only tools present on the target: the environment snapshot lists the missing ones, and a check using one is refused. " +
         "`hint` guides without giving the fix.",
       parameters: Type.Object({
         id: Type.String({ description: "Short slug, e.g. 'script-executable'." }),
@@ -408,6 +426,16 @@ export function registerAssistantHandlers(ctx: PluginBackendContext, { workers, 
         const verdict = classifyReadOnlyCommand(check.verificationCommand);
         if (verdict.kind === "rejected") {
           return textResult(`Lab check rejected: verificationCommand is not read-only (${verdict.reason}). Propose a read-only inspection command instead.`, true);
+        }
+        const key = environmentKey(getRuntimeContext());
+        const snapshot = key ? environmentSnapshots.get(key) : undefined;
+        const unavailable = snapshot ? pipelineCommands(check.verificationCommand).filter((tool) => snapshot.missing.includes(tool)) : [];
+        if (snapshot && unavailable.length > 0) {
+          return textResult(
+            `Lab check rejected: tools missing on the target: ${unavailable.join(", ")} (all known missing: ${snapshot.missing.join(", ")}). ` +
+              "Propose the check again with a tool that is available there.",
+            true,
+          );
         }
         const sessionId = getSessionId();
         if (!sessionId) return textResult("No active assistant session.", true);

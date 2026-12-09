@@ -17,6 +17,10 @@ export function describeOutcome(outcome: LabCheckOutcome): OutcomeView {
       return { tone: "warning", text: `Non ancora. ${outcome.hint}`.trim() };
     case "error":
       return { tone: "error", text: `Verifica non eseguita: ${outcome.message}` };
+    case "unavailable": {
+      const tool = outcome.tool ? `Lo strumento \`${outcome.tool}\` non è disponibile` : "Uno strumento richiesto non è disponibile";
+      return { tone: "warning", text: `${tool} sul target: la verifica non dice nulla sul tuo lavoro.` };
+    }
     case "rejected":
       return { tone: "error", text: `Comando di verifica rifiutato: ${outcome.reason}` };
     default: {
@@ -38,6 +42,8 @@ export function parseLabCheckOutcome(raw: unknown): LabCheckOutcome | null {
         : null;
     case "error":
       return "message" in raw && typeof raw.message === "string" ? { kind: "error", message: raw.message } : null;
+    case "unavailable":
+      return "tool" in raw && (raw.tool === null || typeof raw.tool === "string") ? { kind: "unavailable", tool: raw.tool } : null;
     case "rejected":
       return "reason" in raw && typeof raw.reason === "string" ? { kind: "rejected", reason: raw.reason } : null;
     default:

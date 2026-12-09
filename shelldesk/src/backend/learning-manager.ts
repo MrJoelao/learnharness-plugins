@@ -150,10 +150,28 @@ export function registerLearningHandlers(
     timers.set(workspaceId, setTimeout(() => void drain(workspaceId), debounceMs));
   }
 
+  /** Only a real attempt says something about the student; an unavailable tool or a refused command does not. */
+  function labCheckVerdict(outcome: LabCheckOutcome): boolean | null {
+    switch (outcome.kind) {
+      case "passed":
+        return true;
+      case "failed":
+        return false;
+      case "error":
+      case "unavailable":
+      case "rejected":
+        return null;
+      default: {
+        const unreachable: never = outcome;
+        return unreachable;
+      }
+    }
+  }
+
   async function runCheck(check: LabCheck, target: LabCheckTargetRef): Promise<LabCheckOutcome> {
     const outcome = await runLabCheck(check, { dataDirectory, ...target }, exec);
-    if (outcome.kind === "passed" || outcome.kind === "failed") {
-      const passed = outcome.kind === "passed";
+    const passed = labCheckVerdict(outcome);
+    if (passed !== null) {
       const at = now();
       const recorded = await updateProfile(dataDirectory, target.workspaceId, at, (profile) =>
         applyLabCheckEvent(profile, { checkId: check.id, title: check.title, passed, at }));

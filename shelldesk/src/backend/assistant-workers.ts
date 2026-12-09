@@ -1,7 +1,7 @@
 import type { PluginBackendContext } from "learnharness-plugin-api";
 import { randomUUID } from "node:crypto";
 import { Type } from "typebox";
-import { parseWorkerEnvironmentSnapshot, PROBE_TOOLS, type EnvironmentSnapshot } from "../core/environment-snapshot.ts";
+import { parseWorkerEnvironmentSnapshot, PROBE_COMMANDS, type EnvironmentSnapshot } from "../core/environment-snapshot.ts";
 import { FLASHCARD_WORKER } from "../core/flashcards.ts";
 import { PROFILE_WORKER } from "../core/learner-profile.ts";
 import { fenceUntrustedOutput, parseLogSummary, type LogSummary } from "../core/output-summary.ts";
@@ -18,7 +18,7 @@ const logSummarySchema = Type.Object({
   relevantLines: Type.Array(Type.String()),
 });
 
-const toolList = Type.Array(Type.Union(PROBE_TOOLS.map((tool) => Type.Literal(tool))));
+const toolList = Type.Array(Type.Union(PROBE_COMMANDS.map((tool) => Type.Literal(tool))));
 const environmentSchema = Type.Object({
   os: Type.Union([Type.String(), Type.Null()]),
   kernel: Type.Union([Type.String(), Type.Null()]),

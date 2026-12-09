@@ -26,6 +26,8 @@ export type LabCheckOutcome =
   | { kind: "passed" }
   | { kind: "failed"; reason: "exit-code" | "assertion"; assertion?: LabAssertion["kind"]; hint: string; observedExitCode: number }
   | { kind: "error"; message: string }
+  /** The target lacks a tool the command needs (exit 126/127): says nothing about the student's work. */
+  | { kind: "unavailable"; tool: string | null }
   | { kind: "rejected"; reason: string };
 
 export interface LabCheckResult {
@@ -118,11 +120,13 @@ export function parseLabCheck(raw: unknown): LabCheck | null {
 
 // Read-only command gate. Fail closed: anything not understood is rejected.
 
-const ALLOWED_COMMANDS = new Set([
+/** Single source of truth for the commands a lab check may run; the environment probe checks these too. */
+export const LAB_CHECK_COMMANDS = [
   "test", "[", "ls", "cat", "head", "tail", "wc", "stat", "id", "whoami", "pwd", "echo", "printf", "grep", "egrep", "fgrep",
   "cut", "sort", "uniq", "tr", "readlink", "realpath", "getent", "hostname", "uname", "which", "type", "env", "printenv",
   "ss", "netstat", "ps", "df", "du", "date", "find", "ip",
-]);
+] as const;
+const ALLOWED_COMMANDS: ReadonlySet<string> = new Set(LAB_CHECK_COMMANDS);
 const MAX_STAGES = 3;
 const FORBIDDEN_CHARS = /[;&><`$\\\n\r()\0]/;
 const FORBIDDEN_UNQUOTED = /[*?{}~!#]/;
@@ -292,6 +296,11 @@ function checkArguments(name: string, args: readonly string[]): string | null {
   }
 }
 
+/** The command name of each pipeline stage, as the gate sees it; empty when the command does not tokenize. */
+export function pipelineCommands(command: string): string[] {
+  return (tokenize(command.trim()) ?? []).flatMap((stage) => (stage[0] ? [stage[0].value] : []));
+}
+
 export function classifyReadOnlyCommand(command: string): { kind: "read-only" } | Rejected {
   const trimmed = command.trim();
   if (!trimmed) return reject("empty command");
@@ -327,8 +336,25 @@ function assertionHolds(assertion: LabAssertion, result: LabCheckResult): boolea
   }
 }
 
+const NOT_FOUND_PATTERNS = [
+  /(?:^|\s)([\w./+[-]+): (?:command )?not found/m,
+  /exec: "([\w./+[-]+)": executable file not found/,
+];
+
+/** Best effort: the tool named in a shell or `docker exec` "not found" message, if it is one the gate knows. */
+function missingTool(stderr: string): string | null {
+  for (const pattern of NOT_FOUND_PATTERNS) {
+    const name = pattern.exec(stderr)?.[1]?.split("/").at(-1);
+    if (name && (ALLOWED_COMMANDS.has(name) || name === "sh")) return name;
+  }
+  return null;
+}
+
 export function evaluateLabCheck(check: LabCheck, result: LabCheckResult): LabCheckOutcome {
   if (result.exitCode < 0) return { kind: "error", message: "The verification command could not be run on the target." };
+  if ((result.exitCode === 126 || result.exitCode === 127) && result.exitCode !== check.expectedExitCode) {
+    return { kind: "unavailable", tool: missingTool(result.stderr) };
+  }
   if (result.exitCode !== check.expectedExitCode) {
     return { kind: "failed", reason: "exit-code", hint: check.hint, observedExitCode: result.exitCode };
   }
@@ -350,7 +376,14 @@ export function formatOutcomeForModel(check: LabCheck, outcome: LabCheckOutcome)
       return `Lab check "${check.title}" did not pass yet. Hint for the student: ${outcome.hint}`;
     case "error":
       return `Lab check "${check.title}" could not run: ${outcome.message}`;
+    case "unavailable":
+      return `Lab check "${check.title}" could not run: ${outcome.tool ? `the tool \`${outcome.tool}\`` : "a tool it needs"} is not available on the target. ` +
+        "This says nothing about the student's work. Propose a new check whose command uses a tool present on the target.";
     case "rejected":
       return `Lab check "${check.title}" was not run: its command is not read-only (${outcome.reason}).`;
+    default: {
+      const unreachable: never = outcome;
+      return unreachable;
+    }
   }
 }

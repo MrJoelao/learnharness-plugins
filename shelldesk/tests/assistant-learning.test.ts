@@ -5,6 +5,7 @@ import { join } from "node:path";
 import { test } from "node:test";
 import type { PluginAgentDefinition, PluginAgentSnapshot, PluginBackendContext } from "learnharness-plugin-api";
 import { registerAssistantHandlers } from "../src/backend/assistant-manager.ts";
+import { resetActiveConnectionsForTest, setActiveConnection } from "../src/backend/connection-manager.ts";
 import type { AssistantWorkers } from "../src/backend/assistant-workers.ts";
 import type { TargetExec } from "../src/backend/lab-check-runner.ts";
 import { readFlashcards } from "../src/backend/learning-store.ts";
@@ -66,7 +67,7 @@ async function learningSetup(options: { workers?: Pick<AssistantWorkers, "runSpe
   return { dataDirectory, service, call, events, handlers };
 }
 
-async function assistantSetup(learning: Pick<LearningService, "runCheck">) {
+async function assistantSetup(learning: Pick<LearningService, "runCheck">, synthesizeEnvironment: AssistantWorkers["synthesizeEnvironment"] = async () => null) {
   const dataDirectory = await mkdtemp(join(tmpdir(), "shelldesk-ai-learn-"));
   const handlers = new Map<string, Handler>();
   const definitions = new Map<string, PluginAgentDefinition>();
@@ -94,7 +95,7 @@ async function assistantSetup(learning: Pick<LearningService, "runCheck">) {
       abort() {},
     },
   } as unknown as PluginBackendContext;
-  registerAssistantHandlers(ctx, { workers: { summarizeLog: async () => null, synthesizeEnvironment: async () => null }, learning });
+  registerAssistantHandlers(ctx, { workers: { summarizeLog: async () => null, synthesizeEnvironment }, learning });
   const call = (name: string, input?: unknown) => handlers.get(name)!(input) as Promise<Record<string, unknown>>;
   const init = async () => ((await call("ai-agent-init", {})) as { snapshot: { sessionId: string } }).snapshot.sessionId;
   const send = (sessionId: string) =>
@@ -189,6 +190,59 @@ test("lab-check-run never executes a rejected command", async () => {
   assert.equal(result.ok, true);
   assert.equal((result.outcome as LabCheckOutcome).kind, "rejected");
   assert.deepEqual(target.commands, []);
+});
+
+test("an unavailable tool is neither recorded in the profile nor scheduled as a profile update", async () => {
+  const workers = noWorkers(undefined);
+  const exec: TargetExec = async () => ({ ok: false, exitCode: 127, stdout: "", stderr: "sh: ss: not found" });
+  const s = await learningSetup({ workers, exec });
+  const result = await s.call("lab-check-run", { workspaceId: "wsA", check: { ...check, verificationCommand: "ss -ltn" } });
+  assert.deepEqual(result.outcome, { kind: "unavailable", tool: "ss" });
+  await s.service.flushProfile("wsA");
+  assert.equal(workers.calls.length, 0, "no profile update was scheduled");
+  const { profile } = (await s.call("profile-get", { workspaceId: "wsA" })) as { profile: { labChecks: unknown[] } };
+  assert.deepEqual(profile.labChecks, []);
+  assert.ok(s.events.some((e) => e.topic === "lab-check-result"), "the card still gets the outcome");
+});
+
+test("propose_lab_check rejects a command whose tool the cached snapshot reports missing, and accepts without a snapshot", async () => {
+  resetActiveConnectionsForTest();
+  const local = { type: "local", profile: { type: "local", id: "p", displayName: "p", shellPath: "/bin/sh", createdAt: "", updatedAt: "" }, connectedAt: "", meta: {} } as const;
+  setActiveConnection(local, "wsA");
+  let probes = 0;
+  const s = await assistantSetup(spyLearning().learning, async () => {
+    probes++;
+    return { os: "Linux", kernel: null, distro: null, shell: null, present: ["grep"], missing: ["ss", "netstat"] };
+  });
+  try {
+    const id = await s.init();
+    await s.send(id);
+    assert.equal(probes, 1);
+    const ssCheck = { ...check, id: "port", verificationCommand: "ss -ltn | grep 8080" };
+    const rejected = await s.tool(id, "propose_lab_check")!.execute("c1", ssCheck, new AbortController().signal);
+    assert.equal(rejected.isError, true);
+    assert.match(rejected.content[0]!.text, /missing on the target: ss/);
+    assert.match(rejected.content[0]!.text, /netstat/);
+    assert.deepEqual((await s.call("lab-check-list", { sessionId: id })).checks, []);
+    const ok = await s.tool(id, "propose_lab_check")!.execute("c2", { ...ssCheck, verificationCommand: "grep -c 8080 /etc/services" }, new AbortController().signal);
+    assert.notEqual(ok.isError, true);
+    assert.equal(probes, 1, "the proposal reuses the cached snapshot");
+  } finally {
+    resetActiveConnectionsForTest();
+  }
+
+  const fresh = await assistantSetup(spyLearning().learning);
+  const id = await fresh.init();
+  await fresh.send(id);
+  const accepted = await fresh.tool(id, "propose_lab_check")!.execute("c1", { ...check, verificationCommand: "ss -ltn" }, new AbortController().signal);
+  assert.notEqual(accepted.isError, true, "no snapshot: the proposal is not blocked");
+});
+
+test("propose_lab_check tells the model to use tools present on the target", async () => {
+  const s = await assistantSetup(spyLearning().learning);
+  const id = await s.init();
+  await s.send(id);
+  assert.match((s.tool(id, "propose_lab_check") as unknown as { description: string }).description, /present on the target/);
 });
 
 test("without a cheap slot the profile still records the lab check and a deterministic concept update", async () => {

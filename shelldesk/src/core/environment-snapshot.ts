@@ -1,8 +1,12 @@
 /** Read-only environment probe and its deterministic parser. Pure, no host APIs. */
 
+import { LAB_CHECK_COMMANDS } from "./lab-checks.ts";
 import { redactSensitiveText } from "./redact.ts";
 
+/** General-purpose tools worth telling the model about, present or not. */
 export const PROBE_TOOLS = ["ss", "ip", "curl", "docker", "git", "python3", "node", "ssh"] as const;
+/** Everything the probe checks: the general tools plus each lab check command, so proposals can avoid missing ones. */
+export const PROBE_COMMANDS: readonly string[] = [...new Set<string>([...PROBE_TOOLS, ...LAB_CHECK_COMMANDS])];
 
 export interface EnvironmentSnapshot {
   os: string | null;
@@ -24,11 +28,12 @@ export const ENV_PROBE_COMMAND = [
   'echo "###shell"',
   'echo "${SHELL:-}"',
   'echo "###tools"',
-  `for t in ${PROBE_TOOLS.join(" ")}; do if p=$(command -v "$t"); then echo "present:$t"; else echo "missing:$t"; fi; done`,
+  `for t in ${PROBE_COMMANDS.join(" ")}; do if p=$(command -v "$t"); then echo "present:$t"; else echo "missing:$t"; fi; done`,
   'echo "###end"',
 ].join("; ");
 
-const isKnownTool = (name: string): boolean => (PROBE_TOOLS as readonly string[]).includes(name);
+const isKnownTool = (name: string): boolean => PROBE_COMMANDS.includes(name);
+const isGeneralTool = (name: string): boolean => (PROBE_TOOLS as readonly string[]).includes(name);
 
 const SAFE_FIELD = /^[\w .()+\/:@~,-]{1,80}$/;
 
@@ -41,10 +46,10 @@ export function sanitizeSnapshotField(value: string): string | null {
 const NEGATIVE_TTL_MS = 60_000;
 
 /** Successes live forever; failures (null) expire so a later send retries the probe. */
-export function createEnvironmentCache(now: () => number = Date.now) {
-  const entries = new Map<string, { value: string | null; expiresAt: number }>();
+export function createEnvironmentCache<T = string>(now: () => number = Date.now) {
+  const entries = new Map<string, { value: T | null; expiresAt: number }>();
   return {
-    get(key: string): string | null | undefined {
+    get(key: string): T | null | undefined {
       const entry = entries.get(key);
       if (!entry) return undefined;
       if (entry.expiresAt <= now()) {
@@ -53,7 +58,7 @@ export function createEnvironmentCache(now: () => number = Date.now) {
       }
       return entry.value;
     },
-    set(key: string, value: string | null): void {
+    set(key: string, value: T | null): void {
       entries.set(key, { value, expiresAt: value === null ? now() + NEGATIVE_TTL_MS : Infinity });
     },
     clear(): void {
@@ -132,13 +137,15 @@ export function parseWorkerEnvironmentSnapshot(value: unknown): EnvironmentSnaps
   return { os, kernel, distro, shell, present, missing };
 }
 
+/** Present lab check tools are the norm and would bloat the prompt: only general tools are listed as present. */
 export function formatEnvironmentSnapshot(snapshot: EnvironmentSnapshot): string {
+  const present = snapshot.present.filter(isGeneralTool);
   const system = [snapshot.os, snapshot.kernel].filter(Boolean).join(" ");
   const parts = [
     system && `system: ${system}${snapshot.distro ? ` (${snapshot.distro})` : ""}`,
     !system && snapshot.distro && `system: ${snapshot.distro}`,
     snapshot.shell && `shell: ${snapshot.shell}`,
-    snapshot.present.length > 0 && `present: ${snapshot.present.join(", ")}`,
+    present.length > 0 && `present: ${present.join(", ")}`,
     snapshot.missing.length > 0 && `missing: ${snapshot.missing.join(", ")}`,
   ].filter(Boolean);
   return parts.join("; ").slice(0, MAX_FORMATTED_CHARS);
