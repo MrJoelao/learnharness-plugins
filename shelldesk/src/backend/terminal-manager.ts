@@ -17,6 +17,7 @@
  *  - Plugin deactivation kills all remaining sessions.
  */
 
+import { isSafeId } from "../core/safe-id.ts";
 import { execFile } from "node:child_process";
 import { randomUUID } from "node:crypto";
 import type { PluginBackendContext } from "learnharness-plugin-api";
@@ -259,6 +260,9 @@ export function registerTerminalManagerHandlers(
   let disposed = false;
   // Bumped when a connection is closed, so creations still running for it spawn nothing.
   const closedConnections = new Map<string, number>();
+  const closeKey = (profileId: string, workspaceId?: string) => JSON.stringify([profileId, workspaceId ?? null]);
+  const closeGeneration = (profileId: string, workspaceId?: string) =>
+    (closedConnections.get(closeKey(profileId)) ?? 0) + (closedConnections.get(closeKey(profileId, workspaceId)) ?? 0);
   const createOnce = createSingleFlight<string, CreateSessionResult>();
 
   async function createSession(
@@ -362,10 +366,10 @@ export function registerTerminalManagerHandlers(
   unregFns.push(
     ctx.handle("term-create-session", async (input: unknown): Promise<CreateSessionResult> => {
       const { connectionType, profileId, workspaceId, containerId } = input as CreateSessionInput;
-      const generation = closedConnections.get(profileId) ?? 0;
-      const cancelled = () => disposed || (closedConnections.get(profileId) ?? 0) !== generation;
+      const generation = closeGeneration(profileId, workspaceId);
+      const cancelled = () => disposed || closeGeneration(profileId, workspaceId) !== generation;
 
-      const activeConnection = getActiveConnection();
+      const activeConnection = getActiveConnection(workspaceId);
       const profile = activeConnection?.profile.id === profileId
         ? activeConnection.profile
         : await readProfile(ctx.dataDirectory, profileId);
@@ -439,13 +443,16 @@ export function registerTerminalManagerHandlers(
   );
 
   /* -- term-close-connection --------------------------------------- */
-  // Disconnect or profile removal: no workspace can reach these sessions again.
+  // Disconnect: only that workspace's sessions. No workspaceId: the profile was deleted, so no workspace can reach them.
   unregFns.push(
     ctx.handle("term-close-connection", (input: unknown) => {
-      const { profileId } = input as CloseConnectionInput;
-      closedConnections.set(profileId, (closedConnections.get(profileId) ?? 0) + 1);
+      const { profileId, workspaceId } = input as CloseConnectionInput;
+      if (workspaceId !== undefined && !isSafeId(workspaceId)) throw new Error("Invalid workspaceId.");
+      const key = closeKey(profileId, workspaceId);
+      closedConnections.set(key, (closedConnections.get(key) ?? 0) + 1);
       for (const live of [...sessions.values()]) {
-        if (live.meta.profile.id === profileId) closeSession(live);
+        if (live.meta.profile.id !== profileId) continue;
+        if (workspaceId === undefined || live.meta.workspaceId === workspaceId) closeSession(live);
       }
       return { ok: true };
     })

@@ -134,7 +134,7 @@ test("first use picks ed25519, then ecdsa, then rsa regardless of scan order", {
     const result = await fake.call<TestSshResult>("cm-test-ssh", input);
     assert.equal(result.hostKeyFingerprint, expected, lines.join(", "));
     const { connection } = await fake.call<{ connection: { profile: SshProfile } }>(
-      "cm-connect-temporary", { profile: sshProfile() },
+      "cm-connect-temporary", { workspaceId: "w", profile: sshProfile() },
     );
     assert.equal(connection.profile.knownHostFingerprint, expected);
   }
@@ -147,7 +147,7 @@ test("a changed host key is blocked before any login", { skip }, async (t) => {
   assert.equal(result.ok, false);
   assert.equal(result.hostKeyChanged, true);
   assert.equal(result.hostKeyFingerprint, "SHA256:ED");
-  await assert.rejects(fake.call("cm-connect-temporary", { profile: sshProfile("SHA256:OLD") }), { message: HOST_KEY_CHANGED });
+  await assert.rejects(fake.call("cm-connect-temporary", { workspaceId: "w", profile: sshProfile("SHA256:OLD") }), { message: HOST_KEY_CHANGED });
   await assert.rejects(createVerifiedKnownHosts(sshProfile("SHA256:OLD")), /host key has changed/);
   assert.equal(await fake.sshRan(), false);
   assert.deepEqual(await readdir(fake.tmp), []);
@@ -264,9 +264,9 @@ test("a stored key type that never comes back is an incomplete scan, never a cha
   assert.match(result.error!, /Incomplete SSH host key scan.*delete the profile and create it again/);
   assert.doesNotMatch(result.error!, /in a moment|immediately/);
   assert.deepEqual(await fake.scanTypes(), ["ed25519", "ed25519,rsa,ecdsa"]);
-  await assert.rejects(fake.call("cm-connect-temporary", { profile: typedProfile() }), /Incomplete SSH host key scan/);
+  await assert.rejects(fake.call("cm-connect-temporary", { workspaceId: "w", profile: typedProfile() }), /Incomplete SSH host key scan/);
   await fake.call("cm-save-profile", { profile: typedProfile() });
-  await assert.rejects(fake.call("cm-set-active", { profileId: "s" }), /Incomplete SSH host key scan/);
+  await assert.rejects(fake.call("cm-set-active", { workspaceId: "w", profileId: "s" }), /Incomplete SSH host key scan/);
   await assert.rejects(createVerifiedKnownHosts(typedProfile()), /Incomplete SSH host key scan/);
   assert.equal(await fake.sshRan(), false);
 });
@@ -351,13 +351,13 @@ test("a verified key is reused for a short time, but the connection test always 
 test("an ssh host key verification failure drops the cached key", { skip }, async (t) => {
   const fake = await setup(t);
   await fake.scan([ED]);
-  await fake.call("cm-connect-temporary", { profile: typedProfile() });
+  await fake.call("cm-connect-temporary", { workspaceId: "w", profile: typedProfile() });
   await fake.sshFails("Host key verification failed.\n");
-  assert.equal((await executeTargetCommand(fake.dataDirectory, "true")).ok, false);
+  assert.equal((await executeTargetCommand(fake.dataDirectory, "true", { workspaceId: "w" })).ok, false);
   await fake.sshSucceeds();
   await fake.scan(["host ssh-ed25519 NEW"]);
-  assert.equal((await executeTargetCommand(fake.dataDirectory, "true")).error, HOST_KEY_CHANGED);
-  await fake.call("cm-disconnect", {});
+  assert.equal((await executeTargetCommand(fake.dataDirectory, "true", { workspaceId: "w" })).error, HOST_KEY_CHANGED);
+  await fake.call("cm-disconnect", { workspaceId: "w" });
 });
 
 test("the key type is stored on first use and added to verified profiles that lack it", { skip }, async (t) => {
@@ -365,7 +365,7 @@ test("the key type is stored on first use and added to verified profiles that la
   await fake.scan([RSA, EC]);
   for (const profile of [sshProfile(), sshProfile("SHA256:EC")]) {
     await fake.call("cm-save-profile", { profile });
-    await fake.call("cm-set-active", { profileId: "s" });
+    await fake.call("cm-set-active", { workspaceId: "w", profileId: "s" });
     const [saved] = await fake.call<SshProfile[]>("cm-list-profiles", {});
     assert.equal(saved!.knownHostFingerprint, "SHA256:EC");
     assert.equal(saved!.knownHostKeyType, "ecdsa-sha2-nistp256");
@@ -400,11 +400,11 @@ test("a failed key scan keeps the user out of the workspace, a failed login does
   const fake = await setup(t);
   const profile: SshProfile = { ...typedProfile(), authMethod: "password" };
   // The active connection is module state that earlier tests leave behind.
-  await fake.call("cm-disconnect", {});
+  await fake.call("cm-disconnect", { workspaceId: "w" });
   await fake.call("cm-save-profile", { profile });
   const connects = [
-    () => fake.call("cm-set-active", { profileId: "s" }),
-    () => fake.call("cm-connect-temporary", { profile }),
+    () => fake.call("cm-set-active", { workspaceId: "w", profileId: "s" }),
+    () => fake.call("cm-connect-temporary", { workspaceId: "w", profile }),
   ];
 
   await fake.scanFails("connect to host host port 22: Connection refused\n");
@@ -424,5 +424,5 @@ test("a failed key scan keeps the user out of the workspace, a failed login does
     await fake.sshFails(stderr);
     for (const connect of connects) await connect();
   }
-  await fake.call("cm-disconnect", {});
+  await fake.call("cm-disconnect", { workspaceId: "w" });
 });

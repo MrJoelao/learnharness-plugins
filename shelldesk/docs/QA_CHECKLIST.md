@@ -13,7 +13,7 @@ I test unitari coprono logica pura e input di sicurezza. Le verifiche che richie
 - [ ] Fingerprint SSH modificato blocca la connessione fino alla verifica e all'accettazione esplicita della nuova fingerprint.
 - [ ] Pannello flottante: pill, espansione, minimizzazione, fullscreen e ripristino non chiudono la shell.
 - [ ] Senza connessione non compare la barra di stato; con la barra laterale chiusa il pulsante per riaprirla è visibile e, su macOS, non è coperto dai semafori.
-- [ ] Disconnect termina le sessioni di quella connessione in tutte le workspace; uscita dalla workspace e chiusura finestra la conservano e la riaprono con l'output recente.
+- [ ] Disconnect termina le sessioni del profilo solo nella workspace corrente (l'eliminazione del profilo in tutte); uscita dalla workspace e chiusura finestra la conservano e la riaprono con l'output recente.
 
 ## Documenti, AI e lifecycle
 

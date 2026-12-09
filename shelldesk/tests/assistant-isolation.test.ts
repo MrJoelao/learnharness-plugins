@@ -1,0 +1,183 @@
+import assert from "node:assert/strict";
+import { mkdir, mkdtemp, writeFile } from "node:fs/promises";
+import { tmpdir } from "node:os";
+import { join } from "node:path";
+import { test } from "node:test";
+import type { PluginAgentDefinition, PluginAgentSnapshot, PluginBackendContext } from "learnharness-plugin-api";
+import { registerAssistantHandlers } from "../src/backend/assistant-manager.ts";
+import { resetActiveConnectionsForTest, setActiveConnection } from "../src/backend/connection-manager.ts";
+import type { ActiveConnection } from "../src/types/connection.ts";
+
+type Handler = (input: unknown) => Promise<unknown> | unknown;
+interface InitResult { snapshot: { sessionId: string } }
+interface AnswerResult { ok: boolean; error?: string }
+interface ToolResult { content: Array<{ text: string }> }
+interface ExecutableTool { name: string; execute(id: string, args: unknown, signal: AbortSignal): Promise<ToolResult> }
+
+const localConn = (name: string): ActiveConnection => ({
+  type: "local",
+  profile: { type: "local", id: name, displayName: name, shellPath: "/bin/sh", createdAt: "", updatedAt: "" },
+  connectedAt: "",
+  meta: {},
+});
+
+async function setup() {
+  const dataDirectory = await mkdtemp(join(tmpdir(), "shelldesk-iso-"));
+  const handlers = new Map<string, Handler>();
+  const definitions = new Map<string, PluginAgentDefinition>();
+  const unregistered: string[] = [];
+  const sessions = new Map<string, PluginAgentSnapshot>();
+  const answers: string[] = [];
+  let counter = 0;
+  const ctx = {
+    dataDirectory,
+    signal: new AbortController().signal,
+    handle: (name: string, fn: (input: unknown) => unknown) => { handlers.set(name, fn); return () => handlers.delete(name); },
+    events: { emit() {} },
+    web: { status: () => ({ available: false }) },
+    inference: { catalog: async () => ({ models: [{ provider: "p", id: "m" }], defaults: undefined }) },
+    documents: { extractPdfText: async (path: string) => `TEXT:${path}` },
+    agents: {
+      register(def: PluginAgentDefinition) {
+        if (definitions.has(def.id)) throw new Error(`duplicate ${def.id}`);
+        definitions.set(def.id, def);
+        return () => { unregistered.push(def.id); definitions.delete(def.id); };
+      },
+      create(definitionId: string) {
+        if (!definitions.has(definitionId)) throw new Error("unavailable");
+        const snap = { id: `s${++counter}`, definitionId, status: "idle", pending: [], messages: [] } as unknown as PluginAgentSnapshot;
+        sessions.set(snap.id, snap);
+        return snap;
+      },
+      get(id: string) {
+        const snap = sessions.get(id);
+        if (!snap) throw new Error("unknown");
+        return snap;
+      },
+      async send(id: string) { return sessions.get(id)!; },
+      async answer(id: string, _toolCallId: string, text: string) { answers.push(text); return sessions.get(id)!; },
+      subscribe: () => () => {},
+      abort() {},
+    },
+  } as unknown as PluginBackendContext;
+  registerAssistantHandlers(ctx);
+  const call = (name: string, input?: unknown) => handlers.get(name)!(input);
+  const send = (sessionId: string, extra: Record<string, unknown>) =>
+    call("ai-agent-send", { sessionId, requestId: `r-${Math.random().toString(36).slice(2)}`, userMessage: "hi", model: { provider: "p", id: "m" }, ...extra });
+  return { dataDirectory, definitions, unregistered, sessions, answers, call, send };
+}
+
+async function runTool(def: PluginAgentDefinition, name: string, args: unknown): Promise<string> {
+  const tool = def.tools?.find((t) => t.name === name) as ExecutableTool | undefined;
+  assert.ok(tool, `${name} is registered`);
+  return (await tool.execute("c", args, new AbortController().signal)).content[0]!.text;
+}
+
+const readPdf = (def: PluginAgentDefinition) => runTool(def, "read_pdf", { pages: "1" });
+const initSession = async (s: Awaited<ReturnType<typeof setup>>) => ((await s.call("ai-agent-init", {})) as InitResult).snapshot.sessionId;
+
+test("two sessions' tools resolve their own workspace and PDF", async () => {
+  const s = await setup();
+  for (const [ws, tab] of [["wsA", "tabA"], ["wsB", "tabB"]] as const) {
+    await mkdir(join(s.dataDirectory, "pdf-cache", ws), { recursive: true });
+    await writeFile(join(s.dataDirectory, "pdf-cache", ws, `${tab}.pdf`), "x");
+  }
+  const a = await initSession(s);
+  const b = await initSession(s);
+  await s.send(a, { workspaceId: "wsA", activePdfTabId: "tabA" });
+  await s.send(b, { workspaceId: "wsB", activePdfTabId: "tabB" });
+  const defA = s.definitions.get(s.sessions.get(a)!.definitionId)!;
+  const defB = s.definitions.get(s.sessions.get(b)!.definitionId)!;
+  assert.notEqual(defA, defB);
+  assert.match(await readPdf(defA), /wsA[\\/]tabA\.pdf/);
+  assert.match(await readPdf(defB), /wsB[\\/]tabB\.pdf/);
+});
+
+test("changing the model for one session never unregisters another session's definition", async () => {
+  const s = await setup();
+  const a = await initSession(s);
+  const b = await initSession(s);
+  await s.send(a, { workspaceId: "wsA" });
+  await s.send(b, { workspaceId: "wsB" });
+  const defIdA = s.sessions.get(a)!.definitionId;
+  const defIdB = s.sessions.get(b)!.definitionId;
+  (s.sessions.get(a) as { status: string }).status = "running";
+  await s.send(b, { workspaceId: "wsB", model: { provider: "p", id: "other" } });
+  assert.ok(s.definitions.has(defIdA), "A's definition survives");
+  assert.deepEqual(s.unregistered, [defIdB], "only B's definition was replaced");
+  assert.equal(s.definitions.get(defIdB)!.model.id, "other");
+});
+
+test("ai-agent-reset unregisters the old session's definition and starts a fresh one", async () => {
+  const s = await setup();
+  const a = await initSession(s);
+  await s.send(a, { workspaceId: "wsA" });
+  const oldDefinition = s.sessions.get(a)!.definitionId;
+  const result = (await s.call("ai-agent-reset", { sessionId: a })) as InitResult;
+  assert.ok(s.unregistered.includes(oldDefinition), "old definition was unregistered");
+  assert.ok(!s.definitions.has(oldDefinition));
+  assert.notEqual(result.snapshot.sessionId, a);
+  assert.ok(s.definitions.has(s.sessions.get(result.snapshot.sessionId)!.definitionId), "the new session has its own definition");
+});
+
+test("exec_command of a session runs against that session's workspace connection", async (t) => {
+  t.after(() => resetActiveConnectionsForTest());
+  resetActiveConnectionsForTest();
+  setActiveConnection(localConn("target-A"), "wsA");
+  setActiveConnection(localConn("target-B"), "wsB");
+  const s = await setup();
+  await s.call("assistant-save-context-settings", { includePdf: true, includeTerminal: false, permissionMode: "autonomous", systemPrompt: "x" });
+  const a = await initSession(s);
+  const b = await initSession(s);
+  await s.send(a, { workspaceId: "wsA" });
+  await s.send(b, { workspaceId: "wsB" });
+  const defA = s.definitions.get(s.sessions.get(a)!.definitionId)!;
+  const defB = s.definitions.get(s.sessions.get(b)!.definitionId)!;
+  assert.match(await runTool(defA, "exec_command", { command: "true" }), /Target: Locale · target-A/);
+  assert.match(await runTool(defB, "exec_command", { command: "true" }), /Target: Locale · target-B/);
+});
+
+async function pendingSession(s: Awaited<ReturnType<typeof setup>>) {
+  const id = await initSession(s);
+  (s.sessions.get(id) as { pending: unknown[] }).pending = [{ toolCallId: "t1", input: { command: "true" } }];
+  return id;
+}
+const approve = (s: Awaited<ReturnType<typeof setup>>, sessionId: string, extra: Record<string, unknown> = {}) =>
+  s.call("ai-agent-answer", { sessionId, toolCallId: "t1", requestId: "r", approved: true, ...extra }) as Promise<AnswerResult>;
+
+test("approve without a session context runs on the request's workspace, never another workspace's connection", async (t) => {
+  t.after(() => resetActiveConnectionsForTest());
+  resetActiveConnectionsForTest();
+  setActiveConnection(localConn("target-A"), "wsA");
+  setActiveConnection(localConn("target-B"), "wsB");
+  const s = await setup();
+  const id = await pendingSession(s);
+  assert.equal((await approve(s, id, { workspaceId: "wsB" })).ok, true);
+  assert.match(s.answers[0]!, /Target: Locale · target-B/);
+});
+
+test("approve with neither a session context nor a workspace is refused and executes nothing", async (t) => {
+  t.after(() => resetActiveConnectionsForTest());
+  resetActiveConnectionsForTest();
+  const s = await setup();
+  const id = await pendingSession(s);
+  for (const extra of [{}, { workspaceId: "../x" }]) {
+    const result = await approve(s, id, extra);
+    assert.equal(result.ok, false);
+    assert.match(result.error ?? "", /workspace/i);
+  }
+  assert.deepEqual(s.answers, []);
+});
+
+test("autonomous exec_command without a workspace is refused and runs nothing", async (t) => {
+  t.after(() => resetActiveConnectionsForTest());
+  resetActiveConnectionsForTest();
+  const s = await setup();
+  await s.call("assistant-save-context-settings", { includePdf: true, includeTerminal: false, permissionMode: "autonomous", systemPrompt: "x" });
+  const id = await initSession(s);
+  await s.send(id, {});
+  const def = s.definitions.get(s.sessions.get(id)!.definitionId)!;
+  const text = await runTool(def, "exec_command", { command: "true" });
+  assert.match(text, /workspace/i);
+  assert.doesNotMatch(text, /Exit code|Target:/);
+});

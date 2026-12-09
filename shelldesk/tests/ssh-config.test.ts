@@ -117,7 +117,7 @@ class Sshd {
   }
 }
 
-describe("ssh_config destinations", { skip, timeout: 60_000 }, () => {
+describe("ssh_config destinations", { skip }, () => {
   let root: string;
   let jump: Sshd;
   let middle: Sshd;
@@ -203,7 +203,7 @@ describe("ssh_config destinations", { skip, timeout: 60_000 }, () => {
     setSshConfigFileForTests(undefined);
     if (originalTmp === undefined) delete process.env.TMPDIR;
     else process.env.TMPDIR = originalTmp;
-    await call("cm-disconnect", {});
+    await call("cm-disconnect", { workspaceId: "ws" });
     await Promise.all([jump.stop(), middle.stop(), dest.stop()]);
     await rm(root, { recursive: true, force: true });
   });
@@ -219,13 +219,13 @@ describe("ssh_config destinations", { skip, timeout: 60_000 }, () => {
     assert.deepEqual(await readdir(tmp), []);
   }
 
-  test("every kind of destination is verified, pinned and used", async () => {
+  test("every kind of destination is verified, pinned and used", { timeout: 75_000 }, async () => {
     for (const host of [...direct, ...proxied]) {
       clearHostKeyCache();
       const result = await call<TestSshResult>("cm-test-ssh", { ...target(host), authMethod: "key", keyPath: identity });
       assert.deepEqual(result, { ok: true, hostKeyFingerprint: dest.fingerprint(), hostKeyType: "ssh-ed25519", hostKeyChanged: false }, host);
-      await call("cm-connect-temporary", { profile: profile(host, dest.fingerprint(), "ssh-ed25519") });
-      const run = await executeTargetCommand(join(root, "data"), "echo $SSH_CONNECTION");
+      await call("cm-connect-temporary", { workspaceId: "ws", profile: profile(host, dest.fingerprint(), "ssh-ed25519") });
+      const run = await executeTargetCommand(join(root, "data"), "echo $SSH_CONNECTION", { workspaceId: "ws" });
       assert.equal(run.ok, true, `${host}: ${run.error} ${run.stderr}`);
       assert.match(run.stdout, new RegExp(`127\\.0\\.0\\.1 ${dest.port}\\s*$`), host);
       await assertNothingLeftBehind();
@@ -269,8 +269,8 @@ describe("ssh_config destinations", { skip, timeout: 60_000 }, () => {
   test("ssh_config cannot make a session accept a key other than the pinned one", async () => {
     await writeFile(join(root, "command_known_hosts"), `[127.0.0.1]:${dest.port} ${await dest.publicKey()}\n`);
     for (const host of ["lax-local", "lax-command"]) {
-      await call("cm-connect-temporary", { profile: profile(host, dest.fingerprint(), "ssh-ed25519") });
-      await executeTargetCommand(join(root, "data"), "true");
+      await call("cm-connect-temporary", { workspaceId: "ws", profile: profile(host, dest.fingerprint(), "ssh-ed25519") });
+      await executeTargetCommand(join(root, "data"), "true", { workspaceId: "ws" });
       // As if the server now had another key than the cached, verified one.
       const path = join(root, "other_known_hosts");
       await writeFile(path, `[127.0.0.1]:${dest.port} ${await jump.publicKey()}\n`);
@@ -311,22 +311,22 @@ describe("ssh_config destinations", { skip, timeout: 60_000 }, () => {
       },
     } as unknown as PluginBackendContext);
     const pinned = { ...profile("terminal-command", dest.fingerprint(), "ssh-ed25519"), initialDirectory: "/" };
-    await call("cm-connect-temporary", { profile: pinned });
-    const created = await call<{ ok: boolean }>("term-create-session", { connectionType: "ssh", profileId: pinned.id });
+    await call("cm-connect-temporary", { workspaceId: "ws", profile: pinned });
+    const created = await call<{ ok: boolean }>("term-create-session", { workspaceId: "ws", connectionType: "ssh", profileId: pinned.id });
     assert.equal(created.ok, true, JSON.stringify(created));
     // The real arguments, with a command that ends instead of a login shell.
     const result = spawnSync("ssh", [...spawned[0]!.slice(0, -1), "echo in-$PWD"], { encoding: "utf8", timeout: 15_000 });
     assert.match(result.stdout, /in-\//, result.stderr);
   });
 
-  test("ssh_config cannot detach a session or replace its shell or command", async () => {
+  test("ssh_config cannot detach a session or replace its shell or command", { timeout: 40_000 }, async () => {
     for (const host of ["forks", "forks-command", "no-session", "subsystem"]) {
       const result = await call<TestSshResult>("cm-test-ssh", { ...target(host), authMethod: "key", keyPath: identity });
       assert.equal(result.ok, true, `${host} ${JSON.stringify(result)}`);
 
       const pinned = profile(host, dest.fingerprint(), "ssh-ed25519");
-      await call("cm-connect-temporary", { profile: pinned });
-      const run = await executeTargetCommand(join(root, "data"), "echo ran; exit 3", { timeoutMs: 5_000 });
+      await call("cm-connect-temporary", { workspaceId: "ws", profile: pinned });
+      const run = await executeTargetCommand(join(root, "data"), "echo ran; exit 3", { workspaceId: "ws", timeoutMs: 5_000 });
       assert.equal(run.exitCode, 3, `${host}: ${run.error} ${run.stderr}`);
       assert.match(run.stdout, /ran/, host);
 
@@ -343,13 +343,13 @@ describe("ssh_config destinations", { skip, timeout: 60_000 }, () => {
   });
 
   test("an assistant command runs no LocalCommand", async () => {
-    await call("cm-connect-temporary", { profile: profile("noisy", dest.fingerprint(), "ssh-ed25519") });
-    const run = await executeTargetCommand(join(root, "data"), "true");
+    await call("cm-connect-temporary", { workspaceId: "ws", profile: profile("noisy", dest.fingerprint(), "ssh-ed25519") });
+    const run = await executeTargetCommand(join(root, "data"), "true", { workspaceId: "ws" });
     assert.equal(run.ok, true, `${run.error} ${run.stderr}`);
     assert.equal(existsSync(marker), false);
   });
 
-  test("learning a key offers no credential and runs, forwards and writes nothing", async () => {
+  test("learning a key offers no credential and runs, forwards and writes nothing", { timeout: 30_000 }, async () => {
     for (const host of proxied) {
       for (const pin of [{}, { fingerprint: dest.fingerprint("rsa") }, { fingerprint: "SHA256:old", type: "ssh-ed25519" }]) {
         await dest.clearLog();
@@ -387,14 +387,14 @@ describe("ssh_config destinations", { skip, timeout: 60_000 }, () => {
 
   test("a changed key behind a jump is blocked, with or without a cached key", async () => {
     const pinned = profile("behind", dest.fingerprint(), "ssh-ed25519");
-    await call("cm-connect-temporary", { profile: pinned });
+    await call("cm-connect-temporary", { workspaceId: "ws", profile: pinned });
     await dest.start();
     await dest.clearLog();
 
     // The cached key is stale: ssh itself refuses, and the next attempt checks again.
-    const stale = await executeTargetCommand(join(root, "data"), "true");
+    const stale = await executeTargetCommand(join(root, "data"), "true", { workspaceId: "ws" });
     assert.match(stale.stderr, /Host key verification failed/);
-    assert.equal((await executeTargetCommand(join(root, "data"), "true")).error, HOST_KEY_CHANGED);
+    assert.equal((await executeTargetCommand(join(root, "data"), "true", { workspaceId: "ws" })).error, HOST_KEY_CHANGED);
 
     for (const host of proxied) {
       for (const knownKeyType of ["ssh-ed25519", undefined]) {

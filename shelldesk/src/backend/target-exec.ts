@@ -124,14 +124,14 @@ function truncateAndRedact(value: string): string {
 export async function executeTargetCommand(
   dataDirectory: string,
   command: string,
-  options?: { containerId?: string; timeoutMs?: number; signal?: AbortSignal },
+  options?: { containerId?: string; workspaceId?: string; timeoutMs?: number; signal?: AbortSignal },
 ): Promise<TargetCommandResult> {
   const trimmed = command.trim();
   if (!trimmed) {
     return { ok: false, exitCode: -1, stdout: "", stderr: "", error: "Command cannot be empty." };
   }
 
-  const active = getActiveConnection();
+  const active = getActiveConnection(options?.workspaceId);
   if (!active) {
     return { ok: false, exitCode: -1, stdout: "", stderr: "", error: "No active Docker or SSH connection." };
   }

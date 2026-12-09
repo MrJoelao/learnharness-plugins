@@ -1,6 +1,6 @@
 # ShellDesk
 
-ShellDesk è un plugin per LearnHarness che combina connessioni Docker/SSH, un terminale Linux reale, un viewer PDF a schede e un assistente AI read-only.
+ShellDesk è un plugin per LearnHarness che combina connessioni Docker/SSH, un terminale Linux reale, un viewer PDF a schede e un assistente AI con tre modalità di permesso (solo lettura, comandi con conferma, comandi autonomi).
 
 ## Prerequisiti
 
@@ -19,7 +19,7 @@ Consulta [Configurazione](docs/CONFIGURAZIONE.md), [Risoluzione problemi](docs/T
 3. Apri PDF e file di testo locali con il selettore standard nell'area a schede. I file testuali si modificano con l'editor integrato; usa Salva o `Ctrl/Cmd+S` per scegliere la destinazione di salvataggio.
 4. Il pannello AI resta a fianco e il terminale è flottante sopra la workspace. Invia una domanda dopo aver controllato l'anteprima dei dati che verranno inviati.
 
-Nascondere o ridurre il pannello terminale non chiude la shell, e nemmeno uscire dalla workspace o chiudere la finestra: riaprendola ritrovi la stessa sessione con l'output recente. La terminano **Disconnect** e l'eliminazione del profilo (in tutte le workspace che usano quella connessione), la riapertura dopo aver modificato host, porta, utente, endpoint o contesto del profilo, la chiusura di LearnHarness (su Windows e Linux chiudere l'ultima finestra chiude l'app) e la disattivazione del plugin. Una sessione SSH che non risponde per circa 90 secondi, per esempio dopo lo standby, viene segnalata come terminata.
+Nascondere o ridurre il pannello terminale non chiude la shell, e nemmeno uscire dalla workspace o chiudere la finestra: riaprendola ritrovi la stessa sessione con l'output recente. La terminano **Disconnect** e l'eliminazione del profilo (Disconnect solo nella workspace corrente; l'eliminazione del profilo in tutte le workspace), la riapertura dopo aver modificato host, porta, utente, endpoint o contesto del profilo, la chiusura di LearnHarness (su Windows e Linux chiudere l'ultima finestra chiude l'app) e la disattivazione del plugin. Una sessione SSH che non risponde per circa 90 secondi, per esempio dopo lo standby, viene segnalata come terminata.
 
 ## Dati e sicurezza
 
@@ -31,7 +31,7 @@ Nascondere o ridurre il pannello terminale non chiude la shell, e nemmeno uscire
 - L'apertura dei file usa il selettore standard del sistema. Al salvataggio dei file testuali, ShellDesk propone il nome originale come destinazione: seleziona il file originale se vuoi sostituirlo. Se il runtime non consente la scrittura, viene scaricata una copia e segnalato che l'originale non è stato modificato.
 - L'AI riceve la domanda e il contesto selezionato: PDF attivo (pagine visibili e margine di una pagina) e, solo se abilitato, fino a 4.000 caratteri recenti del terminale. L'anteprima è mostrata prima dell'invio.
 - Il terminale è escluso dal contesto AI per impostazione iniziale. Password, chiavi e token comuni vengono oscurati; controlla comunque l'anteprima e non includere segreti.
-- L'assistente non ha strumenti per eseguire comandi. Blocchi shell espliciti offrono Copia e Inserisci; Inserisci accetta una sola riga e non invia Enter. L'esecuzione resta manuale.
+- Le modalità dell'assistente: «Solo lettura» offre solo `read_pdf`, `web_search` e `web_fetch` e nessun comando; «Assistito» esegue comandi solo dopo la tua conferma; «Libero arbitrio» li esegue senza conferma. Blocchi shell espliciti offrono Copia e Inserisci; Inserisci accetta una sola riga e non invia Enter.
 
 ## Limiti MVP
 

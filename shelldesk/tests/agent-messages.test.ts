@@ -1,6 +1,6 @@
 import assert from "node:assert/strict";
 import { test } from "node:test";
-import { extractUserQuestionText, projectAgentSnapshot } from "../src/core/agent-messages.ts";
+import { MAX_TOOL_ARGS_CHARS, MAX_TOOL_OUTPUT_CHARS, extractUserQuestionText, projectAgentSnapshot } from "../src/core/agent-messages.ts";
 
 test("extractUserQuestionText strips injected PDF and terminal context", () => {
   const raw = [
@@ -27,6 +27,7 @@ test("projectAgentSnapshot merges multi-turn tool calls and exposes pending comm
       {
         role: "toolResult",
         toolName: "read_pdf",
+        toolCallId: "tc-1",
         content: [{ type: "text", text: "Check ss -tulpn" }],
       },
       {
@@ -53,7 +54,10 @@ test("projectAgentSnapshot merges multi-turn tool calls and exposes pending comm
   assert.equal(projected.messages[0]?.text, "Controlla le porte aperte");
   assert.equal(projected.messages[1]?.role, "assistant");
   assert.equal(projected.messages[1]?.text, "Devo verificare le porte sul container.");
-  assert.deepEqual(projected.messages[1]?.toolsUsed, ["read_pdf", "exec_command"]);
+  assert.deepEqual(projected.messages[1]?.toolCalls, [
+    { id: "tc-1", name: "read_pdf", args: "question: ports", outcome: { status: "ok", output: "Check ss -tulpn" } },
+    { id: "tc-2", name: "exec_command", args: "ss -tulpn", outcome: { status: "running" } },
+  ]);
   assert.deepEqual(projected.pendingCommands, [
     {
       toolCallId: "tc-2",
@@ -62,4 +66,61 @@ test("projectAgentSnapshot merges multi-turn tool calls and exposes pending comm
       reason: "List listening sockets",
     },
   ]);
+});
+
+function project(messages: unknown[]) {
+  return projectAgentSnapshot({ id: "s", status: "idle", messages, pending: [] }).messages;
+}
+
+function call(id: string, name: string, args: Record<string, unknown>) {
+  return { role: "assistant", content: [{ type: "toolCall", id, name, arguments: args }] };
+}
+
+function result(id: string, text: string, isError = false) {
+  return { role: "toolResult", toolCallId: id, toolName: "x", isError, content: [{ type: "text", text }] };
+}
+
+test("tool calls extract the main argument per tool", () => {
+  const [m] = project([
+    call("a", "web_search", { query: "nginx 502" }),
+    call("b", "web_fetch", { url: "https://example.com/doc" }),
+    call("c", "read_pdf", { pages: "1-3", question: "ports" }),
+    call("d", "mystery", { foo: 1, bar: "x" }),
+  ]);
+  assert.deepEqual(m?.toolCalls?.map((t) => [t.name, t.args]), [
+    ["web_search", "nginx 502"],
+    ["web_fetch", "https://example.com/doc"],
+    ["read_pdf", "pages: 1-3 · question: ports"],
+    ["mystery", '{"foo":1,"bar":"x"}'],
+  ]);
+});
+
+test("tool results pair by id and map error status", () => {
+  const [m] = project([
+    call("a", "exec_command", { command: "ls" }),
+    call("b", "exec_command", { command: "rm x" }),
+    result("b", "denied", true),
+    result("a", "file1"),
+  ]);
+  assert.deepEqual(m?.toolCalls?.map((t) => t.outcome), [
+    { status: "ok", output: "file1" },
+    { status: "error", output: "denied" },
+  ]);
+});
+
+test("tool args and output are redacted and truncated", () => {
+  const [m] = project([
+    call("a", "exec_command", { command: `export API_KEY=hunter2 && ${"x".repeat(1000)}` }),
+    result("a", `TOKEN=abc123\n${"y".repeat(5000)}`),
+  ]);
+  const t = m?.toolCalls?.[0];
+  assert.ok(t);
+  assert.ok(!t.args.includes("hunter2"));
+  assert.ok(t.args.includes("[REDACTED]"));
+  assert.ok(t.args.length <= MAX_TOOL_ARGS_CHARS);
+  assert.equal(t.outcome.status, "ok");
+  if (t.outcome.status === "ok") {
+    assert.ok(!t.outcome.output.includes("abc123"));
+    assert.ok(t.outcome.output.length <= MAX_TOOL_OUTPUT_CHARS);
+  }
 });

@@ -25,6 +25,7 @@ export function mountConnectionManagerScreen(
   ctx: PluginFrontendContext,
   signal: AbortSignal,
   onConnected: (conn: ActiveConnection) => void,
+  workspaceId: string,
 ): ConnectionManagerScreenHandle {
   const root = document.createElement("div");
   root.className = "slp-connection-manager";
@@ -76,23 +77,23 @@ export function mountConnectionManagerScreen(
   }
 
   async function connectTemporary(profile: ConnectionProfile): Promise<void> {
-    const result = await ctx.call<{ connection?: ActiveConnection }>("cm-connect-temporary", { profile });
+    const result = await ctx.call<{ connection?: ActiveConnection }>("cm-connect-temporary", { profile, workspaceId });
     if (!result.connection) throw new Error("Il server non ha restituito una connessione attiva.");
     onConnected(result.connection);
   }
 
   async function saveAndConnect(profile: DockerProfile): Promise<void> {
     await ctx.call("cm-save-profile", { profile });
-    await ctx.call("cm-set-active", { profileId: profile.id });
-    const connection = await ctx.call<ActiveConnection | null>("cm-get-active");
+    await ctx.call("cm-set-active", { profileId: profile.id, workspaceId });
+    const connection = await ctx.call<ActiveConnection | null>("cm-get-active", { workspaceId });
     if (!connection) throw new Error("Connessione non disponibile dopo il salvataggio.");
     onConnected(connection);
   }
 
   async function saveAndConnectSsh(profile: SshProfile, sessionPassword?: string): Promise<void> {
     await ctx.call("cm-save-profile", { profile });
-    await ctx.call("cm-set-active", { profileId: profile.id, password: sessionPassword });
-    const connection = await ctx.call<ActiveConnection | null>("cm-get-active");
+    await ctx.call("cm-set-active", { profileId: profile.id, password: sessionPassword, workspaceId });
+    const connection = await ctx.call<ActiveConnection | null>("cm-get-active", { workspaceId });
     if (!connection) throw new Error("Connessione non disponibile dopo il salvataggio.");
     onConnected(connection);
   }
@@ -175,8 +176,8 @@ export function mountConnectionManagerScreen(
         openSshDialog(ctx, signal, profile, saveAndConnectSsh, connectTemporary);
         return;
       }
-      await ctx.call("cm-set-active", { profileId: profile.id });
-      const connection = await ctx.call<ActiveConnection | null>("cm-get-active");
+      await ctx.call("cm-set-active", { profileId: profile.id, workspaceId });
+      const connection = await ctx.call<ActiveConnection | null>("cm-get-active", { workspaceId });
       if (!connection) throw new Error("Connessione non disponibile.");
       onConnected(connection);
     } catch (error: unknown) {

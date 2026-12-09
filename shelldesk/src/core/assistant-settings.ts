@@ -45,6 +45,15 @@ export function parseAssistantContextSettings(value: unknown): AssistantContextS
   };
 }
 
+export function allowedAssistantToolNames(permissionMode: AssistantPermissionMode): string[] {
+  const readOnlyTools = ["read_pdf", "web_search", "web_fetch"];
+  return permissionMode === "read_only" ? readOnlyTools : [...readOnlyTools, "exec_command"];
+}
+
+export function assistantMaxTurns(permissionMode: AssistantPermissionMode): number {
+  return permissionMode === "read_only" ? 6 : 12;
+}
+
 export function buildAssistantSystemInstructions(
   basePrompt: string,
   permissionMode: AssistantPermissionMode,
@@ -52,7 +61,9 @@ export function buildAssistantSystemInstructions(
 ): string {
   const rules: string[] = [basePrompt.trim() || DEFAULT_ASSISTANT_SYSTEM_PROMPT];
   if (permissionMode === "read_only") {
-    rules.push("Permission mode: READ-ONLY. Explain and suggest; never claim to execute commands and never attempt to call tools.");
+    rules.push(
+      "Permission mode: READ-ONLY. You may use the read-only tools `read_pdf`, `web_search` and `web_fetch` when local context is insufficient. Never claim to execute commands and never attempt to call `exec_command`; you may only suggest commands for the user to run.",
+    );
   } else if (permissionMode === "confirm_commands") {
     rules.push(
       "Permission mode: ASSISTED WITH CONFIRMATION.",
