@@ -6,6 +6,7 @@ import { redactSensitiveText } from "../core/redact.ts";
 import { buildDockerEndpointArgs, DOCKER_CLI_NOT_FOUND, HOST_KEY_CHANGED, optionLikeError, sshOptionLikeError } from "../core/connection-logic.ts";
 import { forgetHostKey, hostVerificationArgs, verifiedHostKey, writeKnownHosts } from "./host-keys.ts";
 import { buildLocalExecInvocation, buildLocalShellEnv, resolveLocalWorkingDirectory, sanitizeChildEnv } from "./local-shell.ts";
+import { connectionKey, controlArgs, masterControlPath } from "./ssh-multiplex.ts";
 import { batchSshEnv, sshConfigArgs, sshConfigOrEmpty, sshOverrideArgs, sshPortArgs, type SshTarget } from "./ssh-config.ts";
 import type { ConnectionProfile } from "../types/connection.ts";
 import { getActiveConnection } from "./connection-manager.ts";
@@ -41,13 +42,17 @@ export function buildSshTransportArgs(
     config?: Map<string, string>;
     /** The caller appends a command to an interactive session; the others always have one. */
     remoteCommand?: boolean;
+    /** Control socket shared with the terminal, which is its master. */
+    controlPath?: string;
   },
 ): string[] {
   const args = [
     ...sshConfigArgs(),
     ...(options.interactive ? ["-tt"] : ["-T"]),
     ...sshPortArgs(profile.port),
+    // Also pins the direct connection a batch command makes when no master is listening.
     ...hostVerificationArgs(knownHostsPath),
+    ...controlArgs(options.controlPath, options.interactive),
     ...sshOverrideArgs(options.config ?? new Map(), { remoteCommand: !options.interactive || !!options.remoteCommand }),
   ];
   // A terminal can answer password and key passphrase prompts; batch mode would refuse them.
@@ -219,7 +224,9 @@ export async function executeTargetCommand(
       ? `${cdCommand(active.profile.initialDirectory)} && ${trimmed}`
       : trimmed;
     const config = await sshConfigOrEmpty(active.profile);
-    const args = [...buildSshTransportArgs(active.profile, knownHosts.path, { interactive: false, config }), remoteCommand];
+    // A logged-in terminal of this connection lets password profiles run commands too.
+    const controlPath = masterControlPath(connectionKey(options?.workspaceId, active.profile));
+    const args = [...buildSshTransportArgs(active.profile, knownHosts.path, { interactive: false, config, controlPath }), remoteCommand];
     const result = await runChild(
       "ssh",
       args,
@@ -232,7 +239,7 @@ export async function executeTargetCommand(
     if (!result.ok && active.profile.authMethod === "password" && /permission denied|publickey|password/i.test(result.stderr)) {
       return {
         ...result,
-        error: "Non-interactive command execution requires SSH key or ssh-agent authentication.",
+        error: "With password authentication, commands run only while the SSH terminal of this connection is open and logged in. Open the terminal and log in, or use an SSH key or ssh-agent.",
       };
     }
     return result;

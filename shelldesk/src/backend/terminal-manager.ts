@@ -54,6 +54,7 @@ import {
   sanitizeChildEnv,
 } from "./local-shell.ts";
 import { sshConfigOrEmpty } from "./ssh-config.ts";
+import { connectionKey, openControlSocket } from "./ssh-multiplex.ts";
 import { chmodSync, rmSync } from "node:fs";
 import { readFile } from "node:fs/promises";
 import { join } from "node:path";
@@ -127,11 +128,12 @@ function sshArgs(profile: {
   authMethod: "key" | "password";
   keyPath?: string;
   initialDirectory?: string;
-}, knownHostsPath: string, config: Map<string, string>, keepAlive: string[]): string[] {
+}, knownHostsPath: string, config: Map<string, string>, keepAlive: string[], controlPath: string | undefined): string[] {
   const args = buildSshTransportArgs(profile, knownHostsPath, {
     interactive: true,
     keepAlive,
     config,
+    controlPath,
     remoteCommand: !!profile.initialDirectory,
   });
   if (profile.initialDirectory) {
@@ -185,6 +187,7 @@ interface PtyCommand {
 async function prepareCommand(
   profile: ConnectionProfile,
   containerId: string | undefined,
+  workspaceId: string | undefined,
 ): Promise<PtyCommand | { error: string }> {
   if (profile.type === "docker") {
     if (!containerId) return { error: "containerId is required for Docker sessions." };
@@ -210,12 +213,18 @@ async function prepareCommand(
   }
   const knownHosts = await createVerifiedKnownHosts(profile);
   const config = await sshConfigOrEmpty(profile);
+  const keepAlive = await sshKeepAliveArgs(profile, config);
+  // Sharing is an extra: without it batch commands connect on their own, as before.
+  const socket = await openControlSocket(connectionKey(workspaceId, profile)).catch(() => undefined);
   return {
     file: "ssh",
-    args: sshArgs(profile, knownHosts.path, config, await sshKeepAliveArgs(profile, config)),
+    args: sshArgs(profile, knownHosts.path, config, keepAlive, socket?.path),
     name: "xterm-color",
     cwd: backendWorkingDirectory(),
-    cleanup: () => rmSync(knownHosts.directory, { recursive: true, force: true }),
+    cleanup: () => {
+      socket?.close();
+      rmSync(knownHosts.directory, { recursive: true, force: true });
+    },
   };
 }
 
@@ -281,7 +290,7 @@ export function registerTerminalManagerHandlers(
     };
 
     try {
-      const command = await prepareCommand(profile, containerId);
+      const command = await prepareCommand(profile, containerId, workspaceId);
       if ("error" in command) return { ok: false, error: command.error };
       cleanup = command.cleanup ?? cleanup;
       // Preparing can be slow: a session spawned now would have nobody to end it.
