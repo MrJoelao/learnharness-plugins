@@ -2391,6 +2391,7 @@ html.lh-electron[data-lh-platform="darwin"] .lh-root .cm-status-bar {
   width: 24px;
   height: 24px;
   padding: 0;
+  border-radius: 9999px;
   line-height: 1;
 }
 

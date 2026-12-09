@@ -86,18 +86,14 @@ export function registerLearningHandlers(
   const queued = new Map<string, ProfileEvent[]>();
   const timers = new Map<string, ReturnType<typeof setTimeout>>();
   const flights = new Map<string, Promise<void>>();
-  /** Bumped by a reset: a worker run started before it must not write its result afterwards. */
-  let profileEpoch = 0;
 
   async function applyQueued(workspaceId: string): Promise<void> {
-    const epoch = profileEpoch;
     const events = queued.get(workspaceId) ?? [];
     queued.delete(workspaceId);
     if (events.length === 0 || disposed) return;
     const current = await readProfile(dataDirectory, workspaceId, now());
     const base = current.ok ? current.value : emptyProfile(workspaceId, now());
     const raw = await deps.workers.runSpec(PROFILE_WORKER, buildProfilePrompt(events, base));
-    if (epoch !== profileEpoch) return;
     const delta = parseProfileDelta(raw) ?? localProfileDelta(events);
     const at = now();
     const written = await updateProfile(dataDirectory, workspaceId, at, (profile) => applyProfileDelta(profile, delta, at));
@@ -192,7 +188,6 @@ export function registerLearningHandlers(
     })),
 
     ctx.handle("profile-reset-all", async () => {
-      profileEpoch++;
       queued.clear();
       for (const timer of timers.values()) clearTimeout(timer);
       timers.clear();
