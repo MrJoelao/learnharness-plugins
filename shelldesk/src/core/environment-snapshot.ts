@@ -61,6 +61,9 @@ export function createEnvironmentCache<T = string>(now: () => number = Date.now)
     set(key: string, value: T | null): void {
       entries.set(key, { value, expiresAt: value === null ? now() + NEGATIVE_TTL_MS : Infinity });
     },
+    delete(key: string): void {
+      entries.delete(key);
+    },
     clear(): void {
       entries.clear();
     },

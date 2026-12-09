@@ -3,6 +3,7 @@ import { classifyReadOnlyCommand, evaluateLabCheck, type LabCheck, type LabCheck
 import { executeTargetCommand, type TargetCommandResult } from "./target-exec.ts";
 
 export const LAB_CHECK_TIMEOUT_MS = 10_000;
+const MAX_ERROR_CHARS = 500;
 
 export interface LabCheckTarget {
   dataDirectory: string;
@@ -30,6 +31,9 @@ export async function runLabCheck(
     timeoutMs: LAB_CHECK_TIMEOUT_MS,
     login: false,
   });
+  if (result.exitCode < 0 && result.error) {
+    return { kind: "error", message: redactSensitiveText(result.error).slice(0, MAX_ERROR_CHARS) };
+  }
   return evaluateLabCheck(check, {
     exitCode: result.exitCode,
     stdout: redactSensitiveText(result.stdout),

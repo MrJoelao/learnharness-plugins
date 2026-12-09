@@ -1,5 +1,5 @@
 import assert from "node:assert/strict";
-import { mkdtemp } from "node:fs/promises";
+import { mkdtemp, writeFile } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { test } from "node:test";
@@ -205,28 +205,57 @@ test("an unavailable tool is neither recorded in the profile nor scheduled as a 
   assert.ok(s.events.some((e) => e.topic === "lab-check-result"), "the card still gets the outcome");
 });
 
-test("propose_lab_check rejects a command whose tool the cached snapshot reports missing, and accepts without a snapshot", async () => {
+test("a target execution error carries its message and is not recorded in the profile", async () => {
+  const workers = noWorkers(undefined);
+  const error = "With password authentication, commands run only while the SSH terminal of this connection is open and logged in. Open the terminal and log in, or use an SSH key or ssh-agent.";
+  const exec: TargetExec = async () => ({ ok: false, exitCode: -1, stdout: "", stderr: "me@host: Permission denied (publickey,password).", error });
+  const s = await learningSetup({ workers, exec });
+  const result = await s.call("lab-check-run", { workspaceId: "wsA", check });
+  assert.deepEqual(result.outcome, { kind: "error", message: error });
+  await s.service.flushProfile("wsA");
+  assert.equal(workers.calls.length, 0, "no profile update was scheduled");
+  const { profile } = (await s.call("profile-get", { workspaceId: "wsA" })) as { profile: { labChecks: unknown[] } };
+  assert.deepEqual(profile.labChecks, []);
+});
+
+/** A local profile whose "shell" prints a fixed probe answer, so the snapshot does not depend on the host's tools. */
+async function fakeProbeConnection(tools: string) {
+  const dir = await mkdtemp(join(tmpdir(), "shelldesk-probe-"));
+  const shellPath = join(dir, "sh");
+  const answer = `###uname\nLinux h 6.8.0\n###tools\n${tools}\n###end`;
+  await writeFile(shellPath, `#!/bin/sh\nprintf '%s\\n' '${answer.replace(/\n/g, "' '")}'\n`, { mode: 0o755 });
   resetActiveConnectionsForTest();
-  const local = { type: "local", profile: { type: "local", id: "p", displayName: "p", shellPath: "/bin/sh", createdAt: "", updatedAt: "" }, connectedAt: "", meta: {} } as const;
-  setActiveConnection(local, "wsA");
+  setActiveConnection({ type: "local", profile: { type: "local", id: "p", displayName: "p", shellPath, createdAt: "", updatedAt: "" }, connectedAt: "", meta: {} }, "wsA");
+}
+
+test("propose_lab_check gates on the probe's missing tools, not the model's, and re-probes after a rejection", { skip: process.platform === "win32" }, async () => {
+  await fakeProbeConnection("present:grep\nmissing:ss\nmissing:netstat");
   let probes = 0;
   const s = await assistantSetup(spyLearning().learning, async () => {
     probes++;
-    return { os: "Linux", kernel: null, distro: null, shell: null, present: ["grep"], missing: ["ss", "netstat"] };
+    return { os: "Linux", kernel: null, distro: null, shell: null, present: [], missing: ["grep"] };
   });
   try {
     const id = await s.init();
     await s.send(id);
     assert.equal(probes, 1);
+    const grepCheck = { ...check, id: "grep", verificationCommand: "grep x f" };
+    const ok = await s.tool(id, "propose_lab_check")!.execute("c1", grepCheck, new AbortController().signal);
+    assert.notEqual(ok.isError, true, "the model's claim that grep is missing does not block it");
+    await s.send(id);
+    assert.equal(probes, 1, "an accepted proposal keeps the cached snapshot");
+
     const ssCheck = { ...check, id: "port", verificationCommand: "ss -ltn | grep 8080" };
-    const rejected = await s.tool(id, "propose_lab_check")!.execute("c1", ssCheck, new AbortController().signal);
+    const rejected = await s.tool(id, "propose_lab_check")!.execute("c2", ssCheck, new AbortController().signal);
     assert.equal(rejected.isError, true);
     assert.match(rejected.content[0]!.text, /missing on the target: ss/);
     assert.match(rejected.content[0]!.text, /netstat/);
-    assert.deepEqual((await s.call("lab-check-list", { sessionId: id })).checks, []);
-    const ok = await s.tool(id, "propose_lab_check")!.execute("c2", { ...ssCheck, verificationCommand: "grep -c 8080 /etc/services" }, new AbortController().signal);
-    assert.notEqual(ok.isError, true);
-    assert.equal(probes, 1, "the proposal reuses the cached snapshot");
+    assert.deepEqual(((await s.call("lab-check-list", { sessionId: id })).checks as LabCheck[]).map((c) => c.id), ["grep"]);
+    assert.equal(probes, 1, "the proposal itself does not probe");
+    const again = await s.tool(id, "propose_lab_check")!.execute("c3", ssCheck, new AbortController().signal);
+    assert.notEqual(again.isError, true, "after a rejection the cache entry is cleared");
+    await s.send(id);
+    assert.equal(probes, 2, "the next send probes again");
   } finally {
     resetActiveConnectionsForTest();
   }

@@ -236,13 +236,16 @@ export async function executeTargetCommand(
       batchSshEnv(),
     );
     forgetRejectedHostKey(active.profile, result.stderr);
-    if (!result.ok && active.profile.authMethod === "password" && /permission denied|publickey|password/i.test(result.stderr)) {
-      return {
-        ...result,
-        error: "With password authentication, commands run only while the SSH terminal of this connection is open and logged in. Open the terminal and log in, or use an SSH key or ssh-agent.",
-      };
-    }
-    return result;
+    // ssh reserves 255 for its own failures: the command did not run on the target.
+    if (result.exitCode !== 255) return result;
+    const passwordRefused = active.profile.authMethod === "password" && /permission denied|publickey|password/i.test(result.stderr);
+    return {
+      ...result,
+      exitCode: -1,
+      error: passwordRefused
+        ? "With password authentication, commands run only while the SSH terminal of this connection is open and logged in. Open the terminal and log in, or use an SSH key or ssh-agent."
+        : `SSH could not reach the target: ${result.stderr.trim().split("\n").at(-1) || result.error}`,
+    };
   } finally {
     await rm(knownHosts.directory, { recursive: true, force: true }).catch(() => undefined);
   }

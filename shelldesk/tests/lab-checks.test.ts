@@ -141,6 +141,12 @@ test("runner executes with login:false and a timeout, redacts and evaluates", as
 
   const failedExec = await runLabCheck(check(), { dataDirectory: "/d" }, async () => ({ ok: false, exitCode: -1, stdout: "", stderr: "", error: "No active Docker or SSH connection." }));
   assert.equal(failedExec.kind, "error");
+
+  const message = "With password authentication, commands run only while the SSH terminal is open. Open the terminal and log in. password=hunter2";
+  const transport = await runLabCheck(check(), { dataDirectory: "/d" }, async () => ({ ok: false, exitCode: -1, stdout: "", stderr: "", error: message }));
+  assert.equal(transport.kind, "error");
+  assert.match((transport as { message: string }).message, /Open the terminal and log in/);
+  assert.ok(!(transport as { message: string }).message.includes("hunter2"), "the message is redacted");
 });
 
 test("exit 126/127 means the target lacks a tool, not that the student failed", () => {

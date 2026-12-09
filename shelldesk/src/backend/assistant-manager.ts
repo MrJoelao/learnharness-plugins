@@ -168,7 +168,10 @@ export function registerAssistantHandlers(ctx: PluginBackendContext, { workers, 
         });
         if (result.stdout) {
           const redacted = redactSensitiveText(result.stdout);
-          snapshot = (await workers.synthesizeEnvironment(redacted, signal)) ?? parseEnvironmentProbe(redacted);
+          // Tool presence gates propose_lab_check, so it comes from the deterministic probe, never the model.
+          const parsed = parseEnvironmentProbe(redacted);
+          const synthesized = await workers.synthesizeEnvironment(redacted, signal);
+          snapshot = { ...(synthesized ?? parsed), present: parsed.present, missing: parsed.missing };
         }
       } catch (error) {
         console.debug("[shelldesk] environment probe failed", error);
@@ -430,7 +433,9 @@ export function registerAssistantHandlers(ctx: PluginBackendContext, { workers, 
         const key = environmentKey(getRuntimeContext());
         const snapshot = key ? environmentSnapshots.get(key) : undefined;
         const unavailable = snapshot ? pipelineCommands(check.verificationCommand).filter((tool) => snapshot.missing.includes(tool)) : [];
-        if (snapshot && unavailable.length > 0) {
+        if (key && snapshot && unavailable.length > 0) {
+          // The tool may be installed later: the next send probes again.
+          environmentSnapshots.delete(key);
           return textResult(
             `Lab check rejected: tools missing on the target: ${unavailable.join(", ")} (all known missing: ${snapshot.missing.join(", ")}). ` +
               "Propose the check again with a tool that is available there.",

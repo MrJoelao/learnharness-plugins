@@ -426,3 +426,21 @@ test("a failed key scan keeps the user out of the workspace, a failed login does
   }
   await fake.call("cm-disconnect", { workspaceId: "w" });
 });
+
+test("an ssh transport failure (exit 255) is an execution error, not a command result", { skip }, async (t) => {
+  const fake = await setup(t);
+  await fake.scan([ED]);
+  await fake.call("cm-connect-temporary", { workspaceId: "w", profile: { ...typedProfile(), authMethod: "password" } });
+  await fake.sshFails("me@host: Permission denied (publickey,password).\n");
+  const password = await executeTargetCommand(fake.dataDirectory, "true", { workspaceId: "w" });
+  assert.equal(password.exitCode, -1);
+  assert.match(password.error!, /open the terminal/i);
+  assert.match(password.stderr, /Permission denied/);
+
+  await fake.call("cm-connect-temporary", { workspaceId: "w", profile: typedProfile() });
+  await fake.sshFails("ssh: connect to host host port 22: Connection refused\n");
+  const key = await executeTargetCommand(fake.dataDirectory, "true", { workspaceId: "w" });
+  assert.equal(key.exitCode, -1);
+  assert.match(key.error!, /Connection refused/);
+  await fake.call("cm-disconnect", { workspaceId: "w" });
+});
