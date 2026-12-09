@@ -6,7 +6,7 @@ import type {
 } from "learnharness-plugin-api";
 import type { ProjectedAgentSnapshot, ProjectedToolCall } from "../../core/agent-messages.ts";
 import { extractShellCommandSuggestions, validateInsertableCommand } from "../../core/assistant-actions.ts";
-import { buildAssistantPrompt, describeAssistantContext, type TerminalContext } from "../../core/assistant-context.ts";
+import { assistantContextChipLabel, buildAssistantPrompt, describeAssistantContext, type TerminalContext } from "../../core/assistant-context.ts";
 import {
   ASSISTANT_PEDAGOGICAL_MODES,
   DEFAULT_ASSISTANT_CONTEXT_SETTINGS,
@@ -160,6 +160,13 @@ export function mountAssistant(
   const modeChevron = createChipChevron();
   modeHost.append(modeLabel, modeChevron);
 
+  const contextHost = document.createElement("button");
+  contextHost.type = "button";
+  contextHost.className = "copilot-composer-chip copilot-btn-context lh-no-drag";
+  const contextLabel = document.createElement("span");
+  contextLabel.className = "copilot-chip-label";
+  contextHost.append(contextLabel, createChipChevron());
+
   let contextSettings: AssistantContextSettings = {
     includePdf: initialPreferences?.includePdf ?? DEFAULT_ASSISTANT_CONTEXT_SETTINGS.includePdf,
     includeTerminal: initialPreferences?.includeTerminal ?? DEFAULT_ASSISTANT_CONTEXT_SETTINGS.includeTerminal,
@@ -207,13 +214,9 @@ export function mountAssistant(
   composerSurface.append(composerInput, composerActions);
   const composerFooter = document.createElement("div");
   composerFooter.className = "copilot-composer-footer lh-no-drag";
-  composerFooter.append(modelHost, thinkingHost, modeHost);
-  const contextPreview = document.createElement("details");
-  contextPreview.className = "slp-assistant-context lh-no-drag";
-  const contextSummary = document.createElement("summary");
+  composerFooter.append(modelHost, thinkingHost, modeHost, contextHost);
   const contextBody = document.createElement("div");
   contextBody.className = "slp-assistant-context-body";
-  contextPreview.append(contextSummary, contextBody);
   const hintPill = document.createElement("div");
   hintPill.className = "lh-pill slp-assistant-hint lh-no-drag";
   hintPill.hidden = true;
@@ -227,7 +230,7 @@ export function mountAssistant(
   hintClose.setAttribute("aria-label", "Nascondi suggerimento");
   hintClose.textContent = "×";
   hintPill.append(hintSend, hintClose);
-  composerHost.append(hintPill, contextPreview, composerSurface, composerFooter);
+  composerHost.append(hintPill, composerSurface, composerFooter);
   root.append(status, messages, composerHost);
 
   fullscreenPortal = mountFullscreenPortal(root, "slp-assistant-fullscreen", signal, (isFullscreen) => {
@@ -325,6 +328,29 @@ export function mountAssistant(
           onContextSettingsChange?.(contextSettings);
         },
       })),
+    }, { signal: widgetSignal });
+  }, { signal: widgetSignal });
+
+  let contextDialogOpen = false;
+  contextHost.addEventListener("click", () => {
+    if (contextDialogOpen) return;
+    contextDialogOpen = true;
+    refreshContextPreview();
+    ctx.ui.openDialog({
+      title: "Contesto inviato all'assistente",
+      content(container) {
+        const dialogRoot = document.createElement("div");
+        dialogRoot.className = "lh-root slp-assistant-context-dialog";
+        const heading = document.createElement("h2");
+        heading.className = "slp-assistant-context-title";
+        heading.textContent = "Contesto inviato all'assistente";
+        dialogRoot.append(heading, contextBody);
+        container.append(dialogRoot);
+        return () => {
+          contextDialogOpen = false;
+          dialogRoot.remove();
+        };
+      },
     }, { signal: widgetSignal });
   }, { signal: widgetSignal });
 
@@ -722,9 +748,16 @@ export function mountAssistant(
     const key = JSON.stringify([sources, notices]);
     if (key === contextPreviewKey) return;
     contextPreviewKey = key;
-    const kinds = sources.map((source) => (source.startsWith("PDF") ? "PDF" : source.startsWith("Document") ? "File" : source.startsWith("Studio") ? "Studio" : "Terminale"));
-    contextSummary.textContent = kinds.length ? `Contesto attivo · ${kinds.join(", ")}` : "Nessun contesto";
+    contextLabel.textContent = assistantContextChipLabel(sources);
+    contextHost.title = [...sources, ...notices].join("\n") || "Nessuna fonte verrà inviata con la prossima domanda.";
+    contextHost.setAttribute("aria-label", `${contextLabel.textContent}. Mostra il contesto inviato all'assistente`);
     const sections: HTMLElement[] = [];
+    if (!sources.length) {
+      const empty = document.createElement("p");
+      empty.className = "slp-assistant-context-empty";
+      empty.textContent = "Nessuna fonte verrà inviata con la prossima domanda.";
+      sections.push(empty);
+    }
     for (const [items, className] of [[sources, "slp-assistant-context-sources"], [notices, "slp-assistant-context-notices"]] as const) {
       if (!items.length) continue;
       const list = document.createElement("ul");
@@ -737,7 +770,6 @@ export function mountAssistant(
       sections.push(list);
     }
     contextBody.replaceChildren(...sections);
-    contextPreview.dataset.empty = String(sections.length === 0);
   }
 
   function currentContextSelection() {
@@ -1008,7 +1040,6 @@ export function mountAssistant(
   };
   refreshPanel();
   const contextPreviewTimer = window.setInterval(refreshPanel, 1000);
-  contextPreview.addEventListener("toggle", refreshContextPreview);
 
   signal.addEventListener("abort", dispose, { once: true });
   syncModelControls();

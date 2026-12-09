@@ -72,6 +72,12 @@ function pdfIsReadable(pdf: NonNullable<AssistantContextInput["pdf"]>): boolean 
   return pdf.hasText !== false && pdf.text.trim() !== "";
 }
 
+/** Compact composer-chip label naming the kinds of sources the next send includes. */
+export function assistantContextChipLabel(sources: readonly string[]): string {
+  const kinds = sources.map((source) => (source.startsWith("PDF") ? "PDF" : source.startsWith("Document") ? "file" : source.startsWith("Terminal") ? "terminale" : "studio"));
+  return kinds.length ? `Contesto · ${kinds.join(", ")}` : "Nessun contesto";
+}
+
 /** Single source of truth for what a request will include; used by the pre-send preview and the real send. */
 export function describeAssistantContext(input: AssistantContextSelection): { sources: string[]; notices: string[] } {
   const sources: string[] = [];

@@ -1,6 +1,6 @@
 import { test } from "node:test";
 import assert from "node:assert/strict";
-import { buildAssistantPrompt, describeAssistantContext } from "../src/core/assistant-context.ts";
+import { assistantContextChipLabel, buildAssistantPrompt, describeAssistantContext } from "../src/core/assistant-context.ts";
 import { redactSensitiveText } from "../src/core/redact.ts";
 
 test("assistant context contains only explicitly selected sources", () => {
@@ -295,4 +295,12 @@ test("includeLearning false or an empty summary leaves the learner context out",
 test("learner context is capped at 1500 characters", () => {
   const result = buildAssistantPrompt({ question: "q", includePdf: false, includeTerminal: false, learning: { text: "z".repeat(5_000), sourceLabel: "s" } });
   assert.equal(result.userMessage.match(/z/g)?.length, 1_500);
+});
+
+test("context chip label names the kinds of sources the next send includes", () => {
+  assert.equal(assistantContextChipLabel([]), "Nessun contesto");
+  assert.equal(
+    assistantContextChipLabel(["PDF: a.pdf, pages 1", "Document: b.md", "Terminal: 2 recent commands (local)", "3 argomenti · 1 lacuna"]),
+    "Contesto · PDF, file, terminale, studio",
+  );
 });
