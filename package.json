@@ -24,6 +24,9 @@
     "typescript": "5.9.3"
   },
   "allowScripts": {
-    "node-pty@1.1.0": true
+    "node-pty@1.1.0": true,
+    "@google/genai": true,
+    "esbuild": true,
+    "protobufjs": true
   }
 }

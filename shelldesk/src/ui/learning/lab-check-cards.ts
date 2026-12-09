@@ -20,6 +20,8 @@ export interface LabCheckCardsDeps {
 export interface LabCheckCards {
   /** Follows the session and moves each card after the message that proposed it; call after every render. */
   sync(): void;
+  /** Scrolls to the card proposed by a tool call; false when it is not rendered. */
+  reveal(toolCallId: string): boolean;
 }
 
 interface Placed {
@@ -122,5 +124,14 @@ export function mountLabCheckCards(deps: LabCheckCardsDeps): LabCheckCards {
     clear();
   }, { once: true });
 
-  return { sync };
+  function reveal(toolCallId: string): boolean {
+    for (const entry of placed.values()) {
+      if (entry.toolCallId !== toolCallId || !entry.card.element.isConnected) continue;
+      entry.card.element.scrollIntoView({ block: "nearest", behavior: "smooth" });
+      return true;
+    }
+    return false;
+  }
+
+  return { sync, reveal };
 }

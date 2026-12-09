@@ -9,7 +9,7 @@ import { randomUUID } from "node:crypto";
 import { mkdir, readFile, stat, writeFile } from "node:fs/promises";
 import { join } from "node:path";
 import { Type } from "typebox";
-import { projectAgentSnapshot } from "../core/agent-messages.ts";
+import { COMMAND_REJECTED_ANSWER, projectAgentSnapshot } from "../core/agent-messages.ts";
 import {
   allowedAssistantToolNames,
   assistantMaxTurns,
@@ -674,7 +674,7 @@ export function registerAssistantHandlers(ctx: PluginBackendContext, { workers }
       switch (pendingItem.toolName) {
         case "exec_command": {
           if (!input.approved) {
-            answerText = "Command rejected by user. Do not run it; continue or explain an alternative.";
+            answerText = COMMAND_REJECTED_ANSWER;
             break;
           }
           if (!workspaceId) {

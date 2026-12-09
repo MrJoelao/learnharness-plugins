@@ -1,12 +1,16 @@
 import { redactSensitiveText } from "./redact.ts";
+import { extractExitCode, extractToolArtifacts, type ToolArtifact } from "./tool-artifacts.ts";
 
 export const MAX_TOOL_ARGS_CHARS = 200;
 export const MAX_TOOL_OUTPUT_CHARS = 600;
 
+/** Answer sent to the model when the student declines a proposed command. */
+export const COMMAND_REJECTED_ANSWER = "Command rejected by user. Do not run it; continue or explain an alternative.";
+
 export type ProjectedToolOutcome =
   | { status: "running" }
-  | { status: "ok"; output: string }
-  | { status: "error"; output: string };
+  | { status: "ok"; output: string; truncated?: true }
+  | { status: "error"; output: string; truncated?: true };
 
 export interface ProjectedToolCall {
   id: string;
@@ -14,6 +18,10 @@ export interface ProjectedToolCall {
   /** Redacted, truncated summary of the main arguments. */
   args: string;
   outcome: ProjectedToolOutcome;
+  /** Links and pages the call produced; present only when it succeeded and produced some. */
+  artifacts?: ToolArtifact[];
+  /** Exit code of a finished exec_command. */
+  exitCode?: number;
 }
 
 export interface ProjectedAssistantMessage {
@@ -71,19 +79,25 @@ function summarizeArgs(name: string, rawArgs: unknown): string {
   if (name === "exec_command") summary = str("command") ?? "";
   else if (name === "web_search") summary = str("query") ?? "";
   else if (name === "web_fetch") summary = str("url") ?? "";
+  else if (name === "propose_lab_check") summary = str("title") ?? "";
   else if (name === "read_pdf") {
     const pages = str("pages");
     const question = str("question");
     summary = [pages && `pages: ${pages}`, question && `question: ${question}`].filter(Boolean).join(" · ");
   } else {
-    summary = Object.keys(args).length > 0 ? JSON.stringify(args) : "";
+    summary = Object.entries(args)
+      .filter(([, v]) => typeof v === "string" || typeof v === "number" || typeof v === "boolean")
+      .map(([k, v]) => `${k}: ${String(v)}`)
+      .join(" · ");
   }
   return safe(summary, MAX_TOOL_ARGS_CHARS);
 }
 
-function resultOutcome(raw: RawMessage): ProjectedToolOutcome {
-  const output = safe(extractTextFromContent(raw.content).text, MAX_TOOL_OUTPUT_CHARS);
-  return raw.isError === true ? { status: "error", output } : { status: "ok", output };
+function resultOutcome(fullText: string, isError: boolean): ProjectedToolOutcome {
+  const redacted = redactSensitiveText(fullText);
+  const output = truncate(redacted, MAX_TOOL_OUTPUT_CHARS);
+  const truncated = output.length < redacted.length ? { truncated: true as const } : {};
+  return isError ? { status: "error", output, ...truncated } : { status: "ok", output, ...truncated };
 }
 
 export function extractUserQuestionText(rawText: string): string {
@@ -147,11 +161,17 @@ export function projectAgentSnapshot(snapshot: {
       const { name } = part;
       const id = typeof part.id === "string" ? part.id : `${name}-${currentAssistant.toolCalls!.length}`;
       const result = results.get(id);
+      const fullText = result ? extractTextFromContent(result.content).text : "";
+      const outcome = result ? resultOutcome(fullText, result.isError === true) : { status: "running" as const };
+      const artifacts = outcome.status === "ok" ? extractToolArtifacts(name, part.arguments, fullText) : [];
+      const exitCode = outcome.status === "ok" ? extractExitCode(name, fullText) : undefined;
       currentAssistant.toolCalls!.push({
         id,
         name,
         args: summarizeArgs(name, part.arguments),
-        outcome: result ? resultOutcome(result) : { status: "running" },
+        outcome,
+        ...(artifacts.length > 0 ? { artifacts } : {}),
+        ...(exitCode === undefined ? {} : { exitCode }),
       });
       activeTool = name;
     }
