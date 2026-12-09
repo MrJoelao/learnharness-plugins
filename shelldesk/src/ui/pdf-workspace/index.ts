@@ -603,6 +603,7 @@ export function mountPdfWorkspace(
             state.visiblePages.delete(pageNum);
           }
         }
+        emit({ type: "visible-pages-changed", tabId: state.id });
       },
       { root: canvasArea, threshold: 0.1 }
     );
@@ -1470,14 +1471,14 @@ export function mountPdfWorkspace(
       if (textTabs.has(id)) void closeTextTab(id);
       else closeTab(id);
     },
-    getActiveContext() {
+    getActiveContext(options) {
       const textTab = activeTextTabId ? textTabs.get(activeTextTabId) : null;
       if (textTab) {
         const ctx: ActiveTextContext = {
           kind: "text",
           tabId: textTab.id,
           name: textTab.name,
-          content: textTab.editor?.getValue() ?? textTab.value,
+          content: options?.light ? "" : textTab.editor?.getValue() ?? textTab.value,
           dirty: textTab.dirty,
         };
         return ctx;

@@ -11,16 +11,12 @@ export interface LabCheckCardOptions {
   signal: AbortSignal;
   /** Runs the verification; resolves to the outcome or an error message. */
   run(): Promise<{ ok: true; outcome: LabCheckOutcome } | { ok: false; error: string }>;
-}
-
-export interface PendingApproval {
-  approve(): Promise<void>;
-  deny(): Promise<void>;
+  /** Called with the outcome of a run the student started from this card. */
+  onOutcome(outcome: LabCheckOutcome): void;
 }
 
 export interface LabCheckCard {
   element: HTMLElement;
-  setPending(pending: PendingApproval | null): void;
   showOutcome(outcome: LabCheckOutcome): void;
   dispose(): void;
 }
@@ -71,35 +67,16 @@ export function createLabCheckCard(options: LabCheckCardOptions): LabCheckCard {
     setBusy(true);
     show({ tone: "warning", text: "Verifica in corso…" });
     options.run().then((result) => {
-      if (result.ok) showOutcome(result.outcome);
-      else show({ tone: "error", text: result.error });
+      if (result.ok) {
+        showOutcome(result.outcome);
+        options.onOutcome(result.outcome);
+      } else show({ tone: "error", text: result.error });
     }, (error: unknown) => {
       show({ tone: "error", text: error instanceof Error ? error.message : String(error) });
     }).finally(() => setBusy(false));
   }, signal, "slp-learn-pill--primary");
 
-  let pending: PendingApproval | null = null;
-  const decide = (approved: boolean) => {
-    const current = pending;
-    if (!current || busy) return;
-    setBusy(true);
-    show({ tone: "warning", text: approved ? "Verifica in corso…" : "Verifica rifiutata." });
-    (approved ? current.approve() : current.deny()).catch((error: unknown) => {
-      show({ tone: "error", text: error instanceof Error ? error.message : String(error) });
-    }).finally(() => setBusy(false));
-  };
-  const approve = pillButton("Approva verifica", () => decide(true), signal, "slp-learn-pill--primary");
-  const deny = pillButton("Rifiuta", () => decide(false), signal);
-
-  function setPending(next: PendingApproval | null): void {
-    pending = next;
-    verify.hidden = next !== null;
-    approve.hidden = next === null;
-    deny.hidden = next === null;
-    if (next) show({ tone: "warning", text: "L’assistente chiede di verificare. Approvi?" });
-  }
-  actions.append(verify, approve, deny, hintButton);
-  setPending(null);
+  actions.append(verify, hintButton);
 
   element.append(
     textElement("h4", "slp-learn-card-title", options.title),
@@ -109,6 +86,6 @@ export function createLabCheckCard(options: LabCheckCardOptions): LabCheckCard {
     actions,
     outcomeEl,
   );
-  return { element, setPending, showOutcome, dispose: () => element.remove() };
+  return { element, showOutcome, dispose: () => element.remove() };
 }
 

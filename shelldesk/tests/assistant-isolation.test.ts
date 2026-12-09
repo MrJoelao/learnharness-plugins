@@ -28,6 +28,7 @@ async function setup() {
   const unregistered: string[] = [];
   const sessions = new Map<string, PluginAgentSnapshot>();
   const answers: string[] = [];
+  const fail = { nextAnswer: false };
   let counter = 0;
   const ctx = {
     dataDirectory,
@@ -57,19 +58,22 @@ async function setup() {
         return snap;
       },
       async send(id: string) { return sessions.get(id)!; },
-      async answer(id: string, _toolCallId: string, text: string) { answers.push(text); return sessions.get(id)!; },
+      async answer(id: string, _toolCallId: string, text: string) {
+        if (fail.nextAnswer) { fail.nextAnswer = false; throw new Error("answer failed"); }
+        answers.push(text);
+        return sessions.get(id)!;
+      },
       subscribe: () => () => {},
       abort() {},
     },
   } as unknown as PluginBackendContext;
   registerAssistantHandlers(ctx, {
-    workers: { summarizeLog: async () => null, synthesizeEnvironment: async () => null },
-    learning: { runCheck: async () => ({ kind: "passed" }) },
+    workers: { summarizeLog: async () => null },
   });
   const call = (name: string, input?: unknown) => handlers.get(name)!(input);
   const send = (sessionId: string, extra: Record<string, unknown>) =>
     call("ai-agent-send", { sessionId, requestId: `r-${Math.random().toString(36).slice(2)}`, userMessage: "hi", model: { provider: "p", id: "m" }, ...extra });
-  return { dataDirectory, definitions, unregistered, sessions, answers, call, send };
+  return { dataDirectory, definitions, unregistered, sessions, answers, fail, call, send };
 }
 
 async function runTool(def: PluginAgentDefinition, name: string, args: unknown): Promise<string> {
@@ -198,4 +202,44 @@ test("changing pedagogicalMode rebuilds the agent definition", async () => {
   await s.call("assistant-save-context-settings", { ...base, pedagogicalMode: "copilot" });
   await s.send(a, {});
   assert.notEqual(s.definitions.get(defId), before);
+});
+
+test("a persisted pending item of a retired tool is answered on init and never projected as a command", async () => {
+  const s = await setup();
+  const first = await initSession(s);
+  (s.sessions.get(first) as { pending: unknown[] }).pending = [
+    { toolCallId: "old", toolName: "verify_lab_check", input: {} },
+    { toolCallId: "t1", toolName: "exec_command", input: { command: "ls" } },
+  ];
+  const again = (await s.call("ai-agent-init", { sessionId: first })) as { snapshot: { pendingCommands: Array<{ toolCallId: string }> } };
+  assert.equal(s.answers.length, 1);
+  assert.match(s.answers[0]!, /retired/);
+  assert.deepEqual(again.snapshot.pendingCommands.map((p) => p.toolCallId), ["t1"]);
+});
+
+test("a retired pending answer that fails is retried on the next init", async () => {
+  const s = await setup();
+  const first = await initSession(s);
+  (s.sessions.get(first) as { pending: unknown[] }).pending = [{ toolCallId: "old", toolName: "verify_lab_check", input: {} }];
+  s.fail.nextAnswer = true;
+  await s.call("ai-agent-init", { sessionId: first });
+  assert.equal(s.answers.length, 0);
+  await s.call("ai-agent-init", { sessionId: first });
+  assert.equal(s.answers.length, 1);
+  await s.call("ai-agent-init", { sessionId: first });
+  assert.equal(s.answers.length, 1);
+});
+
+test("a lab check proposed while the session is reset is not persisted", async () => {
+  const s = await setup();
+  await s.call("assistant-save-context-settings", { includePdf: true, includeTerminal: false, permissionMode: "read_only", systemPrompt: "x" });
+  const id = await initSession(s);
+  await s.send(id, {});
+  const def = s.definitions.get(s.sessions.get(id)!.definitionId)!;
+  const pending = runTool(def, "propose_lab_check", { id: "c1", title: "t", objective: "o", hint: "h", verificationCommand: "test -f /tmp/x" });
+  await s.call("ai-agent-reset", { sessionId: id });
+  const text = await pending;
+  assert.match(text, /reset/);
+  const listed = (await s.call("lab-check-list", { sessionId: id })) as { checks: unknown[] };
+  assert.deepEqual(listed.checks, []);
 });

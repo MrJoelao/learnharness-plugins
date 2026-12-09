@@ -4,7 +4,7 @@ import { LAB_CHECK_COMMANDS } from "./lab-checks.ts";
 import { redactSensitiveText } from "./redact.ts";
 
 /** General-purpose tools worth telling the model about, present or not. */
-export const PROBE_TOOLS = ["ss", "ip", "curl", "docker", "git", "python3", "node", "ssh"] as const;
+const PROBE_TOOLS = ["ss", "ip", "curl", "docker", "git", "python3", "node", "ssh"] as const;
 /** Everything the probe checks: the general tools plus each lab check command, so proposals can avoid missing ones. */
 export const PROBE_COMMANDS: readonly string[] = [...new Set<string>([...PROBE_TOOLS, ...LAB_CHECK_COMMANDS])];
 
@@ -115,29 +115,6 @@ export function parseEnvironmentProbe(output: string): EnvironmentSnapshot {
     present,
     missing,
   };
-}
-
-function isStringList(value: unknown): value is string[] {
-  return Array.isArray(value) && value.every((item) => typeof item === "string" && isKnownTool(item));
-}
-
-function nullableString(value: unknown): string | null | undefined {
-  if (value === null) return null;
-  return typeof value === "string" ? sanitizeSnapshotField(value) : undefined;
-}
-
-/** Validate an untrusted worker result; null means "use the deterministic parser". */
-export function parseWorkerEnvironmentSnapshot(value: unknown): EnvironmentSnapshot | null {
-  if (typeof value !== "object" || value === null) return null;
-  const record = value as Record<string, unknown>;
-  const os = nullableString(record.os);
-  const kernel = nullableString(record.kernel);
-  const distro = nullableString(record.distro);
-  const shell = nullableString(record.shell);
-  const { present, missing } = record;
-  if (os === undefined || kernel === undefined || distro === undefined || shell === undefined) return null;
-  if (!isStringList(present) || !isStringList(missing)) return null;
-  return { os, kernel, distro, shell, present, missing };
 }
 
 /** Present lab check tools are the norm and would bloat the prompt: only general tools are listed as present. */

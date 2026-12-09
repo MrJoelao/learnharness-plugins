@@ -31,10 +31,18 @@ I test unitari coprono logica pura e input di sicurezza. Le verifiche che richie
 - [ ] I file testuali vanno selezionati di nuovo dopo il riavvio; i contenuti non vengono memorizzati.
 - [ ] PDF senza testo: contenuto visibile e limite AI dichiarato.
 - [ ] AI: modello/thinking host, streaming, stop e Markdown.
-- [ ] Anteprima AI: solo PDF attivo e pagine visibili adiacenti; nessun altro PDF aperto e nessun file testuale.
+- [ ] Anteprima AI: solo il documento attivo. Per un PDF le pagine visibili e quelle adiacenti, nessun altro PDF aperto; per un file testuale il buffer corrente, modifiche non salvate comprese, e nessun altro file. Un file sensibile (`.env`, `id_rsa`, `secrets.yaml`, una chiave PEM) non viene inviato e il chip «Contesto» mostra un avviso.
 - [ ] Output terminale escluso di default; dopo consenso verifica limite e redazione.
 - [ ] Blocchi shell: Copia, Inserisci senza Enter, rifiuto snippet multilinea e sessione cambiata.
 - [ ] Uscita/disattivazione pulisce observer, listener, stream e processi.
+
+## Apprendimento attivo
+
+- [ ] Lab check: la scheda compare subito dopo il messaggio dell'assistente che la propone. Dopo uscita dalla workspace e dopo un riavvio del backend torna nella stessa posizione.
+- [ ] «Verifica» mostra l'esito sulla scheda e invia in chat un messaggio con titolo ed esito, mai l'output atteso. Se l'assistente sta rispondendo, il messaggio parte solo quando ha finito; con più verifiche nel frattempo parte solo l'ultima.
+- [ ] Suggerimento: tre comandi falliti di fila in bash locale o Docker fanno comparire la pillola sopra il composer. Cliccandola parte la richiesta con l'errore allegato anche se l'output del terminale è escluso. Con il pannello AI chiuso compare invece un punto sul pulsante dell'assistente.
+- [ ] Dopo una verifica superata o fallita, il dialog «Contesto» elenca le righe del profilo di studio.
+- [ ] Impostazioni, «Azzera profilo di studio»: dopo la conferma il dialog «Contesto» non mostra più righe del profilo, in nessuna workspace.
 
 ## Build
 

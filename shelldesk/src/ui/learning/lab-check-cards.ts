@@ -1,5 +1,4 @@
 import type { PluginFrontendContext } from "learnharness-plugin-api";
-import type { ProjectedPendingCommand } from "../../core/agent-messages.ts";
 import { parseLabCheck, type LabCheck, type LabCheckOutcome } from "../../core/lab-checks.ts";
 import { parseLabCheckOutcome, type Reply } from "../../core/learning-view.ts";
 import { createLabCheckCard, type LabCheckCard } from "./lab-check-card.ts";
@@ -10,24 +9,50 @@ export interface LabCheckCardsDeps {
   workspaceId: string;
   getSessionId(): string | undefined;
   getContainerId(): string | undefined;
-  answerTool(toolCallId: string, approved: boolean): Promise<void>;
+  /** The message that proposed the check, or null while it is not rendered yet. */
+  findAnchor(toolCallId: string): HTMLElement | null;
+  /** Puts a card that has no anchor at the end of the conversation. */
+  placeAtEnd(element: HTMLElement): void;
+  /** The student ran a check from its card. */
+  onOutcome(check: LabCheck, outcome: LabCheckOutcome): void;
 }
 
 export interface LabCheckCards {
-  /** Lab check cards, shown among the messages. */
-  element: HTMLElement;
-  syncPending(pending: readonly ProjectedPendingCommand[]): void;
+  /** Follows the session and moves each card after the message that proposed it; call after every render. */
+  sync(): void;
+}
+
+interface Placed {
+  check: LabCheck;
+  toolCallId: string | null;
+  card: LabCheckCard;
 }
 
 export function mountLabCheckCards(deps: LabCheckCardsDeps): LabCheckCards {
   const { ctx, signal, workspaceId } = deps;
-  const checks = document.createElement("div");
-  checks.className = "slp-learn-checks";
-  const cards = new Map<string, LabCheckCard>();
+  const placed = new Map<string, Placed>();
+  let loadedSession: string | undefined;
 
-  function addCheck(check: LabCheck): LabCheckCard {
-    const existing = cards.get(check.id);
-    if (existing) return existing;
+  function layout(): void {
+    const tails = new Map<HTMLElement, HTMLElement>();
+    for (const { toolCallId, card } of placed.values()) {
+      const anchor = toolCallId ? deps.findAnchor(toolCallId) : null;
+      if (!anchor) {
+        if (!card.element.isConnected) deps.placeAtEnd(card.element);
+        continue;
+      }
+      const after = tails.get(anchor) ?? anchor;
+      if (after.nextElementSibling !== card.element) after.after(card.element);
+      tails.set(anchor, card.element);
+    }
+  }
+
+  function addCheck(check: LabCheck, toolCallId: string | null): Placed {
+    const existing = placed.get(check.id);
+    if (existing) {
+      if (toolCallId) existing.toolCallId = toolCallId;
+      return existing;
+    }
     const card = createLabCheckCard({
       title: check.title,
       objective: check.objective,
@@ -39,41 +64,40 @@ export function mountLabCheckCards(deps: LabCheckCardsDeps): LabCheckCards {
         check,
         containerId: deps.getContainerId(),
       }),
+      onOutcome: (outcome) => deps.onOutcome(check, outcome),
     });
-    cards.set(check.id, card);
-    checks.append(card.element);
-    return card;
+    const entry = { check, toolCallId, card };
+    placed.set(check.id, entry);
+    return entry;
   }
 
-  async function loadChecks(): Promise<void> {
-    const sessionId = deps.getSessionId();
-    if (!sessionId) return;
+  function clear(): void {
+    for (const { card } of placed.values()) card.dispose();
+    placed.clear();
+  }
+
+  async function load(sessionId: string): Promise<void> {
     try {
-      const result = await ctx.call<Reply<{ checks: unknown[] }>>("lab-check-list", { sessionId });
-      if (signal.aborted || !result.ok) return;
+      const result = await ctx.call<Reply<{ checks: unknown[]; toolCallIds?: Record<string, string> }>>("lab-check-list", { sessionId });
+      if (signal.aborted || !result.ok || deps.getSessionId() !== sessionId) return;
       for (const raw of result.checks) {
         const check = parseLabCheck(raw);
-        if (check) addCheck(check);
+        if (check) addCheck(check, result.toolCallIds?.[check.id] ?? null);
       }
+      layout();
     } catch {
       // Cards are an enhancement; the chat keeps working without them.
     }
   }
 
-  function syncPending(pending: readonly ProjectedPendingCommand[]): void {
-    const waiting = new Map<string, ProjectedPendingCommand>();
-    for (const item of pending) {
-      if (item.toolName === "verify_lab_check" && item.checkId) waiting.set(item.checkId, item);
+  function sync(): void {
+    const sessionId = deps.getSessionId();
+    if (sessionId !== loadedSession) {
+      clear();
+      loadedSession = sessionId;
+      if (sessionId) void load(sessionId);
     }
-    for (const [id, card] of cards) {
-      const item = waiting.get(id);
-      card.setPending(item
-        ? { approve: () => deps.answerTool(item.toolCallId, true), deny: () => deps.answerTool(item.toolCallId, false) }
-        : null);
-    }
-    if ([...waiting.keys()].some((id) => !cards.has(id))) {
-      void loadChecks().then(() => syncPending(pending));
-    }
+    layout();
   }
 
   const unsubscribe = ctx.onNotification((event) => {
@@ -81,20 +105,22 @@ export function mountLabCheckCards(deps: LabCheckCardsDeps): LabCheckCards {
     if (typeof data !== "object" || data === null) return;
     if (event.topic === "lab-check-proposed" && "sessionId" in data && data.sessionId === deps.getSessionId() && "check" in data) {
       const check = parseLabCheck(data.check);
-      if (check) addCheck(check);
+      if (!check) return;
+      const isNew = !placed.has(check.id);
+      const toolCallId = "toolCallId" in data && typeof data.toolCallId === "string" ? data.toolCallId : null;
+      const entry = addCheck(check, toolCallId);
+      layout();
+      if (isNew) entry.card.element.scrollIntoView({ block: "nearest" });
     } else if (event.topic === "lab-check-result" && "workspaceId" in data && data.workspaceId === workspaceId && "checkId" in data && typeof data.checkId === "string" && "outcome" in data) {
       const outcome = parseLabCheckOutcome(data.outcome);
-      const card = cards.get(data.checkId);
-      if (!outcome || !card) return;
-      card.showOutcome(outcome);
+      const entry = placed.get(data.checkId);
+      if (outcome && entry) entry.card.showOutcome(outcome);
     }
   });
   signal.addEventListener("abort", () => {
     unsubscribe();
-    for (const card of cards.values()) card.dispose();
-    cards.clear();
+    clear();
   }, { once: true });
 
-  void loadChecks();
-  return { element: checks, syncPending };
+  return { sync };
 }

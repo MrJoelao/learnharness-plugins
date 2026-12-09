@@ -20,8 +20,6 @@ export interface LabCheck {
   sourceRef?: LabSourceRef;
 }
 
-export type LabCheckStatus = "proposed" | "passed" | "failed" | "error";
-
 export type LabCheckOutcome =
   | { kind: "passed" }
   | { kind: "failed"; reason: "exit-code" | "assertion"; assertion?: LabAssertion["kind"]; hint: string; observedExitCode: number }
@@ -363,27 +361,4 @@ export function evaluateLabCheck(check: LabCheck, result: LabCheckResult): LabCh
     return { kind: "failed", reason: "assertion", assertion: broken.kind, hint: check.hint, observedExitCode: result.exitCode };
   }
   return { kind: "passed" };
-}
-
-export const evaluateLabCheckResult = evaluateLabCheck;
-
-/** Socratic: names the check and the hint, never the expected output or a solution. */
-export function formatOutcomeForModel(check: LabCheck, outcome: LabCheckOutcome): string {
-  switch (outcome.kind) {
-    case "passed":
-      return `Lab check "${check.title}" passed.`;
-    case "failed":
-      return `Lab check "${check.title}" did not pass yet. Hint for the student: ${outcome.hint}`;
-    case "error":
-      return `Lab check "${check.title}" could not run: ${outcome.message}`;
-    case "unavailable":
-      return `Lab check "${check.title}" could not run: ${outcome.tool ? `the tool \`${outcome.tool}\`` : "a tool it needs"} is not available on the target. ` +
-        "This says nothing about the student's work. Propose a new check whose command uses a tool present on the target.";
-    case "rejected":
-      return `Lab check "${check.title}" was not run: its command is not read-only (${outcome.reason}).`;
-    default: {
-      const unreachable: never = outcome;
-      return unreachable;
-    }
-  }
 }

@@ -11,17 +11,38 @@ export interface OutcomeView {
 export function describeOutcome(outcome: LabCheckOutcome): OutcomeView {
   switch (outcome.kind) {
     case "passed":
-      return { tone: "success", text: "Verifica superata." };
+      return { tone: "success", text: "Verifica superata" };
     case "failed":
       return { tone: "warning", text: `Non ancora. ${outcome.hint}`.trim() };
     case "error":
       return { tone: "error", text: `Verifica non eseguita: ${outcome.message}` };
     case "unavailable": {
       const tool = outcome.tool ? `Lo strumento \`${outcome.tool}\` non è disponibile` : "Uno strumento richiesto non è disponibile";
-      return { tone: "warning", text: `${tool} sul target: la verifica non dice nulla sul tuo lavoro.` };
+      return { tone: "warning", text: `${tool} sul target: la verifica non dice nulla sul tuo lavoro` };
     }
     case "rejected":
       return { tone: "error", text: `Comando di verifica rifiutato: ${outcome.reason}` };
+    default: {
+      const unreachable: never = outcome;
+      return unreachable;
+    }
+  }
+}
+
+/** The visible message the student sends after running a check; never carries the expected output. */
+export function describeOutcomeForChat(title: string, outcome: LabCheckOutcome): string {
+  const head = `Ho eseguito la verifica «${title}»`;
+  switch (outcome.kind) {
+    case "passed":
+      return `${head}: superata`;
+    case "failed":
+      return `${head}: non ancora superata`;
+    case "error":
+      return `${head}, ma non è stato possibile eseguirla`;
+    case "unavailable":
+      return `${head}, ma uno strumento richiesto non è disponibile sul target`;
+    case "rejected":
+      return `${head}, ma il comando di verifica è stato rifiutato`;
     default: {
       const unreachable: never = outcome;
       return unreachable;

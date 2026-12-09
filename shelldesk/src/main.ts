@@ -16,7 +16,7 @@ import type { AssistantPreferences } from "./ui/assistant/index.ts";
 import {
   DEFAULT_ASSISTANT_CONTEXT_SETTINGS,
   isAssistantPermissionMode,
-  isAssistantPedagogicalMode,
+  normalizeAssistantPedagogicalMode,
   parseAssistantContextSettings,
   resolveProactiveHints,
 } from "./core/assistant-settings.ts";
@@ -140,7 +140,7 @@ export function activate(ctx: PluginFrontendContext): () => void {
     profileLabel.textContent = "Profilo di studio";
     const profileDescription = document.createElement("p");
     profileDescription.className = "slp-settings-description";
-    profileDescription.textContent = "Concetti, fraintendimenti e verifiche pratiche che l’assistente ricorda per ogni workspace. Si ricostruisce mentre studi.";
+    profileDescription.textContent = "Verifiche pratiche superate o no in ogni workspace, con il numero di tentativi. È l’unico dato che l’assistente ricorda: puoi vederlo nel Contesto.";
     const resetHost = document.createElement("div");
     resetHost.className = "lh-no-drag";
     const resetStatus = document.createElement("span");
@@ -163,7 +163,7 @@ export function activate(ctx: PluginFrontendContext): () => void {
         if (!confirmed || signal.aborted) return;
         try {
           const result = await ctx.call<{ ok: true } | { ok: false; error: string }>("profile-reset-all");
-          resetStatus.textContent = result.ok ? "Profilo azzerato." : result.error;
+          resetStatus.textContent = result.ok ? "Profilo azzerato" : result.error;
         } catch (error) {
           resetStatus.textContent = error instanceof Error ? error.message : String(error);
         }
@@ -236,6 +236,10 @@ export function activate(ctx: PluginFrontendContext): () => void {
       let assistantContainerRef: HTMLElement | null = null;
       let assistantSplitterRef: HTMLElement | null = null;
       let assistantToggleButton: HTMLButtonElement | null = null;
+      let assistantHintLabel: string | null = null;
+      const contextListeners = new Set<() => void>();
+      let unsubscribeEpisodes: (() => void) | null = null;
+      const notifyContextListeners = () => { for (const listener of [...contextListeners]) listener(); };
       let assistantPreferences: AssistantPreferences = { ...DEFAULT_ASSISTANT_CONTEXT_SETTINGS };
       let lastPdfState: PdfWorkspaceSavedState = { tabs: [], activeName: null };
       let pdfUnsubscribe: (() => void) | null = null;
@@ -282,6 +286,11 @@ export function activate(ctx: PluginFrontendContext): () => void {
         if (assistantToggleButton) {
           assistantToggleButton.hidden = assistantOpen;
           assistantToggleButton.setAttribute("aria-expanded", String(assistantOpen));
+          const label = assistantHintLabel ? `Suggerimento disponibile: ${assistantHintLabel}` : "Apri assistente AI";
+          assistantToggleButton.title = label;
+          assistantToggleButton.setAttribute("aria-label", label);
+          if (assistantHintLabel) assistantToggleButton.dataset.hint = "true";
+          else delete assistantToggleButton.dataset.hint;
         }
       }
 
@@ -342,6 +351,7 @@ export function activate(ctx: PluginFrontendContext): () => void {
         currentScreen = null;
         assistantHandle?.dispose();
         assistantHandle = null;
+        assistantHintLabel = null;
         assistantContainerRef = null;
         assistantSplitterRef = null;
         assistantToggleButton = null;
@@ -397,7 +407,10 @@ export function activate(ctx: PluginFrontendContext): () => void {
           pdfWorkspace = mountPdfWorkspace(pdfContainer, ctx, pdfWorkspaceAc.signal, assistantOpenButton, context.workspace.id);
           pdfContainerRef = pdfContainer;
           const mountedPdf = pdfWorkspace;
-          pdfUnsubscribe = mountedPdf.onEvent(() => persistWorkspaceState());
+          pdfUnsubscribe = mountedPdf.onEvent((event) => {
+            if (event.type !== "visible-pages-changed") persistWorkspaceState();
+            notifyContextListeners();
+          });
           void Promise.all([savedWorkspaceReady, assistantSettingsReady, pdfSettingsReady]).then(async () => {
             if (context.signal.aborted || pdfWorkspace !== mountedPdf) return;
             await mountedPdf.setPersistenceEnabled(pdfWorkspaceSettings.rememberOpenPdfs);
@@ -413,11 +426,13 @@ export function activate(ctx: PluginFrontendContext): () => void {
               syncAssistantVisibility();
               await mountedPdf.restoreState(savedWorkspaceState.pdf);
             } else assistantPreferences = { ...assistantPreferences, ...assistantContextSettings };
+            assistantHintLabel = null;
+            syncAssistantVisibility();
             assistantHandle = mountAssistant(
               assistantContainer,
               ctx,
               pdfWorkspaceAc?.signal ?? context.signal,
-              () => pdfWorkspace?.getActiveContext() ?? null,
+              (options) => pdfWorkspace?.getActiveContext(options) ?? null,
               () => {
                 if (!activeConn || !terminalPanel) return null;
                 const profile = activeConn.profile;
@@ -429,15 +444,25 @@ export function activate(ctx: PluginFrontendContext): () => void {
                 return { target, output: terminalPanel.getRecentOutput(), episodes: terminalPanel.getRecentEpisodes(), cwd: terminalPanel.getCwd() };
               },
               () => terminalPanel,
-              assistantPreferences,
-              (preferences) => {
-                assistantPreferences = preferences;
-                persistWorkspaceState();
+              {
+                initialPreferences: assistantPreferences,
+                onPreferencesChange: (preferences) => {
+                  assistantPreferences = preferences;
+                  persistWorkspaceState();
+                },
+                onClose: () => setAssistantOpen(false),
+                workspaceId: context.workspace.id,
+                getTargetContainerId: () => activeContainerId,
+                onContextSettingsChange: (settings) => { void saveAssistantSettings(settings).catch(() => undefined); },
+                subscribeContextEvents: (listener) => {
+                  contextListeners.add(listener);
+                  return () => contextListeners.delete(listener);
+                },
+                onHintChange: (label) => {
+                  assistantHintLabel = label;
+                  syncAssistantVisibility();
+                },
               },
-              () => setAssistantOpen(false),
-              context.workspace.id,
-              () => activeContainerId,
-              (settings) => { void saveAssistantSettings(settings).catch(() => undefined); },
             );
             persistWorkspaceState();
           });
@@ -471,6 +496,7 @@ export function activate(ctx: PluginFrontendContext): () => void {
         activeContainerId = undefined;
         terminalPanel?.dispose(true);
         terminalPanel = null;
+        notifyContextListeners();
         activeConn = conn;
         statusBar.update(conn);
         renderMainContent();
@@ -485,6 +511,7 @@ export function activate(ctx: PluginFrontendContext): () => void {
         // Kill terminal before disconnecting
         terminalPanel?.dispose(true);
         terminalPanel = null;
+        notifyContextListeners();
 
         // Also kill sessions no panel is showing yet.
         void listSessions()
@@ -590,6 +617,9 @@ export function activate(ctx: PluginFrontendContext): () => void {
           attach?.id,
           context.workspace.id,
         );
+        unsubscribeEpisodes?.();
+        unsubscribeEpisodes = terminalPanel.onEpisodesChange(notifyContextListeners);
+        notifyContextListeners();
         terminalButton?.remove();
         terminalButton = null;
       }
@@ -674,6 +704,9 @@ export function activate(ctx: PluginFrontendContext): () => void {
         cleanupPromise = flushWorkspaceState();
         pdfUnsubscribe?.();
         pdfUnsubscribe = null;
+        unsubscribeEpisodes?.();
+        unsubscribeEpisodes = null;
+        contextListeners.clear();
         connectionAttempt.abort();
         currentScreen?.dispose?.();
         terminalPanel?.dispose(false);
@@ -682,6 +715,7 @@ export function activate(ctx: PluginFrontendContext): () => void {
         pdfAbortForwarder = null;
         assistantHandle?.dispose();
         assistantHandle = null;
+        assistantHintLabel = null;
         pdfWorkspace = null;
         clearWorkspaceError();
         statusBar.dispose();
@@ -738,7 +772,7 @@ function createSettingsRows(
       key: "includeLearning",
       type: "toggle",
       label: "Includi il profilo di studio",
-      description: "Aggiunge all’assistente un riassunto di argomenti studiati, lacune e profilo di studio, così può adattare le spiegazioni.",
+      description: "Aggiunge all’assistente lo storico delle verifiche pratiche di questo workspace, così può adattare le spiegazioni.",
       value: assistant.includeLearning !== false,
       onChange: (value) => saveAssistant({ ...assistant, includeLearning: value }),
     },
@@ -913,9 +947,7 @@ function parseWorkspaceState(value: unknown): ShellDeskWorkspaceState | undefine
     permissionMode: isAssistantPermissionMode(rawPrefs?.permissionMode)
       ? rawPrefs.permissionMode
       : DEFAULT_ASSISTANT_CONTEXT_SETTINGS.permissionMode,
-    pedagogicalMode: isAssistantPedagogicalMode(rawPrefs?.pedagogicalMode)
-      ? rawPrefs.pedagogicalMode
-      : DEFAULT_ASSISTANT_CONTEXT_SETTINGS.pedagogicalMode,
+    pedagogicalMode: normalizeAssistantPedagogicalMode(rawPrefs?.pedagogicalMode),
     ...(typeof rawPrefs?.proactiveHints === "boolean" ? { proactiveHints: rawPrefs.proactiveHints } : {}),
     ...(typeof rawPrefs?.includeLearning === "boolean" ? { includeLearning: rawPrefs.includeLearning } : {}),
     systemPrompt: typeof rawPrefs?.systemPrompt === "string" && rawPrefs.systemPrompt.length <= 5_000

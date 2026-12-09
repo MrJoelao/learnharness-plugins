@@ -52,6 +52,8 @@ import {
   resolveLocalShell,
   resolveLocalWorkingDirectory,
   sanitizeChildEnv,
+  EXIT_CODE_PROMPT_COMMAND,
+  localPtyExtraEnv,
 } from "./local-shell.ts";
 import { sshConfigOrEmpty } from "./ssh-config.ts";
 import { connectionKey, openControlSocket } from "./ssh-multiplex.ts";
@@ -98,7 +100,7 @@ export function backendWorkingDirectory(): string {
 }
 
 /** Use Bash history when the container has Bash; preserve sh-only images. */
-function dockerExecArgs(containerId: string): string[] {
+export function dockerExecArgs(containerId: string): string[] {
   const shellBootstrap = [
     // Containers often set no locale; an image that sets its own keeps it. A glibc image
     // without C.UTF-8 would warn on every command, so leave it alone there.
@@ -107,7 +109,7 @@ function dockerExecArgs(containerId: string): string[] {
     "printf '\\r\\nShellDesk: Bash is not installed; arrow-key command history is unavailable in this container.\\r\\n'",
     "exec sh -i",
   ].join("; ");
-  return ["exec", "-it", containerId, "sh", "-c", shellBootstrap];
+  return ["exec", "-it", "-e", `PROMPT_COMMAND=${EXIT_CODE_PROMPT_COMMAND}`, containerId, "sh", "-c", shellBootstrap];
 }
 
 /** node-pty does not throw for a missing binary (the child just exits 1), so check first. */
@@ -179,6 +181,7 @@ interface PtyCommand {
   args: string[];
   name: string;
   cwd: string;
+  env?: Record<string, string>;
   /** Removes the temporary files the process needs. */
   cleanup?: () => void;
 }
@@ -207,6 +210,7 @@ async function prepareCommand(
     return {
       file: shell,
       args: buildLocalPtyArgs(shell),
+      env: localPtyExtraEnv(shell),
       name: "xterm-256color",
       cwd: resolveLocalWorkingDirectory(profile.workingDirectory),
     };
@@ -303,7 +307,7 @@ export function registerTerminalManagerHandlers(
         cols,
         rows,
         cwd: command.cwd,
-        env: buildLocalShellEnv(),
+        env: { ...buildLocalShellEnv(), ...command.env },
       });
     } catch (err) {
       return failed(err);

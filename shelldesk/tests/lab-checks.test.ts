@@ -3,7 +3,6 @@ import test from "node:test";
 import {
   classifyReadOnlyCommand,
   evaluateLabCheck,
-  formatOutcomeForModel,
   parseLabCheck,
   pipelineCommands,
   type LabCheck,
@@ -97,11 +96,6 @@ test("evaluate passes, and fails exposing only the hint", () => {
   const wrongExit = evaluateLabCheck(c, { exitCode: 1, stdout: "755", stderr: "" });
   assert.equal(wrongExit.kind, "failed");
   assert.equal(wrongExit.kind === "failed" && wrongExit.reason, "exit-code");
-
-  const text = formatOutcomeForModel(c, wrongOut);
-  assert.ok(text.includes(base.hint));
-  assert.ok(!text.includes("755"));
-  assert.ok(!text.includes("644"));
 });
 
 test("evaluate covers each assertion kind and transport errors", () => {
@@ -164,15 +158,6 @@ test("exit 126/127 means the target lacks a tool, not that the student failed", 
   const expects0 = check({ verificationCommand: "which nmap", expectedExitCode: 0, assertions: [] });
   assert.equal(evaluateLabCheck(check({ expectedExitCode: 126, assertions: [] }), { exitCode: 127, stdout: "", stderr: "" }).kind, "unavailable");
   assert.equal(evaluateLabCheck(expects0, { exitCode: 1, stdout: "", stderr: "" }).kind, "failed");
-});
-
-test("the model is told to pick an available tool and is not given the hint for an unavailable check", () => {
-  const c = check();
-  const text = formatOutcomeForModel(c, { kind: "unavailable", tool: "ss" });
-  assert.match(text, /`ss` is not available on the target/);
-  assert.match(text, /tool present on the target/);
-  assert.ok(!text.includes(base.hint));
-  assert.match(formatOutcomeForModel(c, { kind: "unavailable", tool: null }), /a tool it needs/);
 });
 
 test("pipelineCommands names each stage's command", () => {

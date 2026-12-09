@@ -1,33 +1,22 @@
 /**
- * Active-learning backend: learner context, profile updates and lab checks.
+ * Active-learning backend: learner context, deterministic profile updates and lab checks.
  * Workspace handlers validate `workspaceId`; every handler answers `{ ok: true, ... } | { ok: false, error }`.
  */
 import type { PluginBackendContext } from "learnharness-plugin-api";
 import { parseLabCheck, type LabCheck, type LabCheckOutcome } from "../core/lab-checks.ts";
 import {
   applyLabCheckEvent,
-  applyProfileDelta,
-  buildProfilePrompt,
-  emptyProfile,
   formatProfileForPrompt,
-  localProfileDelta,
-  parseProfileDelta,
-  PROFILE_WORKER,
+  profileItems,
   type LearnerProfile,
-  type ProfileEvent,
 } from "../core/learner-profile.ts";
-import { formatLearningForPrompt, LEARNING_SOURCE_LABEL, readLearning } from "../core/learning-context.ts";
 import { redactSensitiveText } from "../core/redact.ts";
 import { isSafeId } from "../core/safe-id.ts";
-import type { AssistantWorkers } from "./assistant-workers.ts";
 import { runLabCheck, type TargetExec } from "./lab-check-runner.ts";
 import { deleteAllProfiles, readProfile, updateProfile } from "./learning-store.ts";
 import { executeTargetCommand } from "./target-exec.ts";
 
 const LEARNER_CONTEXT_MAX_CHARS = 1_500;
-const GRAPH_SHARE_CHARS = 900;
-const PROFILE_DEBOUNCE_MS = 5_000;
-const MAX_QUEUED_EVENTS = 20;
 const INVALID_WORKSPACE = "Identificativo workspace non valido.";
 
 export interface LabCheckTargetRef {
@@ -36,17 +25,13 @@ export interface LabCheckTargetRef {
 }
 
 export interface LearningService {
-  /** Explicit student action (card button or approved `verify_lab_check`): runs, records, schedules the profile update. */
+  /** Explicit student action (card button): runs the check and records a real attempt in the profile. */
   runCheck(check: LabCheck, target: LabCheckTargetRef): Promise<LabCheckOutcome>;
-  /** Resolves once the queued profile update of the workspace is written. */
-  flushProfile(workspaceId: string): Promise<void>;
   dispose(): void;
 }
 
 export interface LearningDeps {
-  workers: Pick<AssistantWorkers, "runSpec">;
   exec?: TargetExec;
-  debounceMs?: number;
 }
 
 type Fields = Record<string, unknown>;
@@ -65,12 +50,11 @@ function optionalString(value: unknown): string | undefined {
 }
 
 export function registerLearningHandlers(
-  ctx: Pick<PluginBackendContext, "handle" | "events" | "dataDirectory" | "learning">,
-  deps: LearningDeps,
+  ctx: Pick<PluginBackendContext, "handle" | "events" | "dataDirectory">,
+  deps: LearningDeps = {},
 ): LearningService {
   const { dataDirectory } = ctx;
   const exec = deps.exec ?? executeTargetCommand;
-  const debounceMs = deps.debounceMs ?? PROFILE_DEBOUNCE_MS;
   const now = () => new Date().toISOString();
   let disposed = false;
 
@@ -80,44 +64,6 @@ export function registerLearningHandlers(
     } catch {
       // Expired activation: nobody is listening.
     }
-  }
-
-  // Profile updates: debounced per workspace, one worker run at a time per workspace.
-  const queued = new Map<string, ProfileEvent[]>();
-  const timers = new Map<string, ReturnType<typeof setTimeout>>();
-  const flights = new Map<string, Promise<void>>();
-
-  async function applyQueued(workspaceId: string): Promise<void> {
-    const events = queued.get(workspaceId) ?? [];
-    queued.delete(workspaceId);
-    if (events.length === 0 || disposed) return;
-    const current = await readProfile(dataDirectory, workspaceId, now());
-    const base = current.ok ? current.value : emptyProfile(workspaceId, now());
-    const raw = await deps.workers.runSpec(PROFILE_WORKER, buildProfilePrompt(events, base));
-    const delta = parseProfileDelta(raw) ?? localProfileDelta(events);
-    const at = now();
-    const written = await updateProfile(dataDirectory, workspaceId, at, (profile) => applyProfileDelta(profile, delta, at));
-    if (!written.ok) console.debug("[shelldesk] profile update failed", written.error);
-  }
-
-  function drain(workspaceId: string): Promise<void> {
-    clearTimeout(timers.get(workspaceId));
-    timers.delete(workspaceId);
-    const next = (flights.get(workspaceId) ?? Promise.resolve())
-      .then(() => applyQueued(workspaceId))
-      .catch((error: unknown) => console.debug("[shelldesk] profile update failed", error));
-    flights.set(workspaceId, next);
-    void next.finally(() => {
-      if (flights.get(workspaceId) === next) flights.delete(workspaceId);
-    });
-    return next;
-  }
-
-  function scheduleProfileUpdate(workspaceId: string, event: ProfileEvent): void {
-    if (disposed) return;
-    queued.set(workspaceId, [...(queued.get(workspaceId) ?? []), event].slice(-MAX_QUEUED_EVENTS));
-    clearTimeout(timers.get(workspaceId));
-    timers.set(workspaceId, setTimeout(() => void drain(workspaceId), debounceMs));
   }
 
   /** Only a real attempt says something about the student; an unavailable tool or a refused command does not. */
@@ -146,29 +92,18 @@ export function registerLearningHandlers(
       const recorded = await updateProfile(dataDirectory, target.workspaceId, at, (profile) =>
         applyLabCheckEvent(profile, { checkId: check.id, title: check.title, passed, at }));
       if (!recorded.ok) console.debug("[shelldesk] lab check not recorded", recorded.error);
-      scheduleProfileUpdate(target.workspaceId, { kind: "lab-check", title: check.title, objective: check.objective, passed });
     }
     emit("lab-check-result", { workspaceId: target.workspaceId, checkId: check.id, outcome });
     return outcome;
   }
 
-  function learnerContext(profile: LearnerProfile): { text: string; sourceLabel: string } {
-    const read = readLearning(() => ({ graph: ctx.learning.graph(), sessions: ctx.learning.listSessions() }));
-    const parts: string[] = [];
-    const labels: string[] = [];
-    if (read.kind === "available") {
-      const graphText = formatLearningForPrompt(read.summary, GRAPH_SHARE_CHARS);
-      if (graphText) {
-        parts.push(graphText);
-        labels.push(LEARNING_SOURCE_LABEL(read.summary));
-      }
-    }
-    const profileText = formatProfileForPrompt(profile, LEARNER_CONTEXT_MAX_CHARS - parts.join("\n").length - 20);
-    if (profileText) {
-      parts.push(`Learner profile:\n${profileText}`);
-      labels.push(`Profilo: ${profile.concepts.length} concetti, ${profile.labChecks.length} verifiche`);
-    }
-    return { text: redactSensitiveText(parts.join("\n")).slice(0, LEARNER_CONTEXT_MAX_CHARS), sourceLabel: labels.join(" · ") };
+  function learnerContext(profile: LearnerProfile): { text: string; sourceLabel: string; items: string[] } {
+    const items = profileItems(profile);
+    const body = formatProfileForPrompt(profile, LEARNER_CONTEXT_MAX_CHARS - 40);
+    if (!body) return { text: "", sourceLabel: "", items: [] };
+    const text = redactSensitiveText(`Practical check history of this workspace:\n${body}`).slice(0, LEARNER_CONTEXT_MAX_CHARS);
+    const count = profile.labChecks.length;
+    return { text, sourceLabel: `Profilo: ${count} ${count === 1 ? "verifica pratica" : "verifiche pratiche"}`, items };
   }
 
   type Handler = (input: Fields, workspaceId: string) => Promise<Result> | Result;
@@ -188,25 +123,9 @@ export function registerLearningHandlers(
     })),
 
     ctx.handle("profile-reset-all", async () => {
-      queued.clear();
-      for (const timer of timers.values()) clearTimeout(timer);
-      timers.clear();
-      while (flights.size) await Promise.all(flights.values());
       const deleted = await deleteAllProfiles(dataDirectory);
       return deleted.ok ? { ok: true } : { ok: false, error: deleted.error };
     }),
-
-    ctx.handle("learning-record-resolved", forWorkspace((input, workspaceId) => {
-      const command = optionalString(input.command);
-      if (!command) return { ok: false, error: "Comando mancante." };
-      const excerpt = typeof input.excerpt === "string" ? input.excerpt : "";
-      scheduleProfileUpdate(workspaceId, {
-        kind: "resolved-episode",
-        command: redactSensitiveText(command).slice(0, 300),
-        excerpt: redactSensitiveText(excerpt).slice(0, 2_000),
-      });
-      return { ok: true };
-    })),
 
     ctx.handle("lab-check-run", forWorkspace(async (input, workspaceId) => {
       const check = parseLabCheck(input.check);
@@ -217,12 +136,8 @@ export function registerLearningHandlers(
 
   return {
     runCheck,
-    flushProfile: drain,
     dispose() {
       disposed = true;
-      for (const timer of timers.values()) clearTimeout(timer);
-      timers.clear();
-      queued.clear();
       for (const unregister of handles) unregister();
     },
   };

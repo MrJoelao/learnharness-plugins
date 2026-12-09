@@ -31,10 +31,10 @@ import {
 import { condenseOutput, needsSummary } from "../core/output-summary.ts";
 import { isSafeId } from "../core/safe-id.ts";
 import { createSingleFlight } from "../core/single-flight.ts";
-import { classifyReadOnlyCommand, formatOutcomeForModel, parseLabCheck, pipelineCommands, type LabCheck } from "../core/lab-checks.ts";
+import { classifyReadOnlyCommand, parseLabCheck, pipelineCommands } from "../core/lab-checks.ts";
+import { deleteSessionChecks, MAX_STORED_CHECKS, readSessionChecks, writeSessionChecks, type StoredLabCheck } from "./lab-check-store.ts";
 import type { AssistantWorkers } from "./assistant-workers.ts";
 import { getActiveConnection } from "./connection-manager.ts";
-import type { LearningService } from "./learning-manager.ts";
 import { executeTargetCommand } from "./target-exec.ts";
 
 const ASSISTANT_SETTINGS_FILE = "assistant-settings.json";
@@ -111,8 +111,7 @@ const ENVIRONMENT_WAIT_MS = 2500;
 
 export interface AssistantDeps {
   /** Owned by the backend entry, which disposes it. */
-  workers: Pick<AssistantWorkers, "summarizeLog" | "synthesizeEnvironment">;
-  learning: Pick<LearningService, "runCheck">;
+  workers: Pick<AssistantWorkers, "summarizeLog">;
 }
 
 const labAssertionSchema = Type.Union([
@@ -122,15 +121,48 @@ const labAssertionSchema = Type.Union([
   Type.Object({ kind: Type.Literal("stderr-empty") }),
 ]);
 
-export function registerAssistantHandlers(ctx: PluginBackendContext, { workers, learning }: AssistantDeps): () => void {
+export function registerAssistantHandlers(ctx: PluginBackendContext, { workers }: AssistantDeps): () => void {
   const sessionContexts = new Map<string, SessionRuntimeContext>();
   const subscriptions = new Map<string, () => void>();
   /** One definition per session: re-registering it can only ever cancel that session's own run. */
   const definitions = new Map<string, { signature: string; unregister: () => void }>();
 
   const owners = new Map<string, string>();
-  /** Lab checks proposed in each session, by check id: `verify_lab_check` can only run one of these. */
-  const sessionChecks = new Map<string, Map<string, LabCheck>>();
+  /** Lab checks proposed in each session, by check id; mirrored on disk and loaded lazily. */
+  const sessionChecks = new Map<string, Map<string, StoredLabCheck>>();
+  async function checksOf(sessionId: string): Promise<Map<string, StoredLabCheck>> {
+    const cached = sessionChecks.get(sessionId);
+    if (cached) return cached;
+    const loaded = new Map((await readSessionChecks(ctx.dataDirectory, sessionId)).map((entry) => [entry.check.id, entry]));
+    return sessionChecks.get(sessionId) ?? (sessionChecks.set(sessionId, loaded), loaded);
+  }
+  /** Sessions reset or forgotten: a `propose_lab_check` still in flight must not resurrect their file. */
+  const forgottenSessions = new Set<string>();
+  function forgetChecks(sessionId: string): Promise<void> {
+    forgottenSessions.add(sessionId);
+    sessionChecks.delete(sessionId);
+    return deleteSessionChecks(ctx.dataDirectory, sessionId);
+  }
+  const RETIRED_TOOL_ANSWER = "This tool is retired: the student now runs lab checks from the card.";
+  const retiringCalls = new Set<string>();
+  /** Answers pending items of tools that no longer exist, so a persisted session does not stay stuck. */
+  async function retireStalePending(snapshot: PluginAgentSnapshot): Promise<PluginAgentSnapshot> {
+    let current = snapshot;
+    for (const item of snapshot.pending) {
+      if (item.toolName === "exec_command" || retiringCalls.has(item.toolCallId)) continue;
+      retiringCalls.add(item.toolCallId);
+      try {
+        current = await ctx.agents.answer(snapshot.id, item.toolCallId, RETIRED_TOOL_ANSWER, {
+          requestId: `retired-${randomUUID()}`,
+          purpose: "user",
+        });
+      } catch (error) {
+        retiringCalls.delete(item.toolCallId);
+        console.debug("[shelldesk] retired pending answer failed", error);
+      }
+    }
+    return current;
+  }
   /** Last snapshot injected per definition, so a re-init does not drop it and re-register. */
   const definitionEnvironments = new Map<string, string | null>();
   /** Snapshot per (workspace, profile, container); a failed probe is cached briefly, then retried. */
@@ -168,10 +200,7 @@ export function registerAssistantHandlers(ctx: PluginBackendContext, { workers, 
         });
         if (result.stdout) {
           const redacted = redactSensitiveText(result.stdout);
-          // Tool presence gates propose_lab_check, so it comes from the deterministic probe, never the model.
-          const parsed = parseEnvironmentProbe(redacted);
-          const synthesized = await workers.synthesizeEnvironment(redacted, signal);
-          snapshot = { ...(synthesized ?? parsed), present: parsed.present, missing: parsed.missing };
+          snapshot = parseEnvironmentProbe(redacted);
         }
       } catch (error) {
         console.debug("[shelldesk] environment probe failed", error);
@@ -207,6 +236,7 @@ export function registerAssistantHandlers(ctx: PluginBackendContext, { workers, 
       const unsubscribe = ctx.agents.subscribe(sessionId, (snapshot: PluginAgentSnapshot) => {
         if (ctx.signal.aborted) return;
         ctx.events.emit("ai-agent-snapshot", projectAgentSnapshot(snapshot));
+        if (snapshot.pending.some((item) => item.toolName !== "exec_command")) void retireStalePending(snapshot);
       });
       subscriptions.set(sessionId, unsubscribe);
     } catch {
@@ -220,10 +250,6 @@ export function registerAssistantHandlers(ctx: PluginBackendContext, { workers, 
       unsub();
       subscriptions.delete(sessionId);
     }
-  }
-
-  function findCheck(sessionId: string, checkId: string): LabCheck | undefined {
-    return sessionChecks.get(sessionId)?.get(checkId);
   }
 
   function buildTools(
@@ -410,7 +436,7 @@ export function registerAssistantHandlers(ctx: PluginBackendContext, { workers, 
       name: "propose_lab_check",
       kind: "server",
       description:
-        "Show the student a practical check as a card. You never run it: the student does, or you call `verify_lab_check` once they say they are done. " +
+        "Show the student a practical check as a card. You never run it: the student runs it from the card and the outcome arrives as their next message. " +
         "`verificationCommand` must be one read-only inspection command (test, ls, stat, grep, getent, ss, ...), without redirection, `;`, `&&` or `$()`. " +
         "Use only tools present on the target: the environment snapshot lists the missing ones, and a check using one is refused. " +
         "`hint` guides without giving the fix.",
@@ -444,24 +470,19 @@ export function registerAssistantHandlers(ctx: PluginBackendContext, { workers, 
         }
         const sessionId = getSessionId();
         if (!sessionId) return textResult("No active assistant session.", true);
-        const checks = sessionChecks.get(sessionId) ?? new Map<string, LabCheck>();
-        checks.set(check.id, check);
-        sessionChecks.set(sessionId, checks);
+        const checks = await checksOf(sessionId);
+        if (forgottenSessions.has(sessionId)) return textResult("The session was reset; the lab check was not saved.", true);
+        checks.delete(check.id);
+        checks.set(check.id, { check, toolCallId });
+        while (checks.size > MAX_STORED_CHECKS) checks.delete(checks.keys().next().value as string);
+        await writeSessionChecks(ctx.dataDirectory, sessionId, [...checks.values()]);
         if (!ctx.signal.aborted) ctx.events.emit("lab-check-proposed", { sessionId, toolCallId, check });
         return textResult(`Lab check "${check.title}" (id: ${check.id}) is shown to the student as a card. Do not reveal the solution.`);
       },
     };
 
-    const verifyLabCheckTool: PluginAgentTool = {
-      name: "verify_lab_check",
-      kind: "input",
-      description:
-        "Ask the student to run a proposed lab check (by id) now. The student approves it in a card; you receive pass, or only the hint on failure.",
-      parameters: Type.Object({ checkId: Type.String({ description: "The id given to propose_lab_check." }) }),
-    };
-
     const allowed = new Set(allowedAssistantToolNames(settings.permissionMode));
-    return [readPdfTool, webSearchTool, webFetchTool, proposeLabCheckTool, verifyLabCheckTool, execCommandTool].filter((tool) => allowed.has(tool.name));
+    return [readPdfTool, webSearchTool, webFetchTool, proposeLabCheckTool, execCommandTool].filter((tool) => allowed.has(tool.name));
   }
 
   async function ensureDefinition(options: {
@@ -559,7 +580,7 @@ export function registerAssistantHandlers(ctx: PluginBackendContext, { workers, 
           const existing = ctx.agents.get(input.sessionId);
           if (existing.definitionId.startsWith(AGENT_DEFINITION_PREFIX)) {
             await ensureDefinition({ definitionId: existing.definitionId, sessionId: existing.id });
-            snapshot = existing;
+            snapshot = await retireStalePending(existing);
           }
         } catch {
           snapshot = null;
@@ -671,22 +692,6 @@ export function registerAssistantHandlers(ctx: PluginBackendContext, { workers, 
           ].filter(Boolean).join("\n\n");
           break;
         }
-        case "verify_lab_check": {
-          if (!input.approved) {
-            answerText = "The student declined to run the check now. Do not insist; continue the conversation.";
-            break;
-          }
-          const check = findCheck(input.sessionId, argOf("checkId"));
-          if (!check) {
-            answerText = `Unknown lab check "${argOf("checkId")}": propose it first with propose_lab_check.`;
-            break;
-          }
-          if (!workspaceId) {
-            return { ok: false, error: "Workspace non identificato: la verifica non è stata eseguita." };
-          }
-          answerText = formatOutcomeForModel(check, await learning.runCheck(check, { workspaceId, containerId }));
-          break;
-        }
         default:
           return { ok: false, error: "Richiesta di conferma non supportata." };
       }
@@ -702,10 +707,11 @@ export function registerAssistantHandlers(ctx: PluginBackendContext, { workers, 
       }
     }),
 
-    ctx.handle("lab-check-list", (raw) => {
+    ctx.handle("lab-check-list", async (raw) => {
       const sessionId: unknown = typeof raw === "object" && raw !== null ? Reflect.get(raw, "sessionId") : undefined;
-      if (typeof sessionId !== "string") return { ok: false, error: "Sessione assistente non valida." };
-      return { ok: true, checks: [...(sessionChecks.get(sessionId)?.values() ?? [])] };
+      if (!isSafeId(sessionId)) return { ok: false, error: "Sessione assistente non valida." };
+      const entries = [...(await checksOf(sessionId)).values()];
+      return { ok: true, checks: entries.map((entry) => entry.check), toolCallIds: Object.fromEntries(entries.flatMap((entry) => (entry.toolCallId ? [[entry.check.id, entry.toolCallId]] : []))) };
     }),
 
     ctx.handle("ai-agent-abort", (raw) => {
@@ -731,7 +737,7 @@ export function registerAssistantHandlers(ctx: PluginBackendContext, { workers, 
         }
         unsubscribeSession(input.sessionId);
         sessionContexts.delete(input.sessionId);
-        sessionChecks.delete(input.sessionId);
+        await forgetChecks(input.sessionId);
         if (definitionId) releaseDefinition(definitionId);
       }
       const snapshot = await createSession();

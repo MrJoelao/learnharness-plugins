@@ -22,8 +22,10 @@ export interface AssistantContextInput {
   /** Absent means on, like the setting. */
   includeLearning?: boolean;
   /** From the backend `learning-get-summary` handler. */
-  learning?: { text: string; sourceLabel: string };
+  learning?: { text: string; sourceLabel: string; items?: readonly string[] };
   systemPrompt?: string;
+  /** Episodes the user explicitly attached to this one request (e.g. via the stuck hint), sent even when includeTerminal is off. */
+  attachedEpisodes?: readonly TerminalEpisode[];
 }
 
 export interface AssistantContextResult {
@@ -39,6 +41,8 @@ const MAX_PDF_CHARS = 18_000;
 export const MAX_DOCUMENT_CHARS = 18_000;
 const MAX_TERMINAL_CHARS = 4_000;
 const MAX_LEARNING_CHARS = 1_500;
+const MAX_ATTACHED_PREVIOUS = 2;
+const MAX_ATTACHED_LABEL_CHARS = 60;
 
 const SENSITIVE_NAME_TOKEN = /(?:^|[^a-z0-9])(?:secrets?|keys?|credentials?|passwords?|passwd|tokens?)(?:$|[^a-z0-9])/i;
 const SENSITIVE_EXTENSION = /\.(?:pem|key|p12|pfx|tfvars|tfstate|kdbx|keystore)$/i;
@@ -72,6 +76,26 @@ function pdfIsReadable(pdf: NonNullable<AssistantContextInput["pdf"]>): boolean 
   return pdf.hasText !== false && pdf.text.trim() !== "";
 }
 
+/** The stuck episode plus up to two earlier finished runs of the same command, oldest first. */
+export function pickAttachedEpisodes(episodes: readonly TerminalEpisode[], episodeId: string): TerminalEpisode[] {
+  const index = episodes.findIndex((episode) => episode.id === episodeId);
+  const stuck = episodes[index];
+  if (!stuck) return [];
+  const command = stuck.command?.trim() || null;
+  const previous = command === null ? [] : episodes
+    .slice(0, index)
+    .filter((episode) => episode.endedAt !== null && episode.command?.trim() === command)
+    .slice(-MAX_ATTACHED_PREVIOUS);
+  return [...previous, stuck];
+}
+
+/** Episodes this request carries: the user's attachment, unless the terminal setting already sends them. */
+function episodesForRequest(input: AssistantContextSelection): { episodes: readonly TerminalEpisode[]; attached: boolean } {
+  const regular = input.includeTerminal ? input.terminal?.episodes ?? [] : [];
+  if (regular.length > 0 || !input.terminal || !input.attachedEpisodes?.length) return { episodes: regular, attached: false };
+  return { episodes: input.attachedEpisodes, attached: true };
+}
+
 /** Compact composer-chip label naming the kinds of sources the next send includes. */
 export function assistantContextChipLabel(sources: readonly string[]): string {
   const kinds = sources.map((source) => (source.startsWith("PDF") ? "PDF" : source.startsWith("Document") ? "file" : source.startsWith("Terminal") ? "terminale" : "studio"));
@@ -79,46 +103,50 @@ export function assistantContextChipLabel(sources: readonly string[]): string {
 }
 
 /** Single source of truth for what a request will include; used by the pre-send preview and the real send. */
-export function describeAssistantContext(input: AssistantContextSelection): { sources: string[]; notices: string[] } {
+export function describeAssistantContext(input: AssistantContextSelection): { sources: string[]; notices: string[]; learningItems: string[] } {
   const sources: string[] = [];
   const notices: string[] = [];
 
   if (input.includePdf && input.pdf) {
     if (!pdfIsReadable(input.pdf)) {
-      notices.push(`“${input.pdf.name}” has no extractable text; the assistant cannot read this scan.`);
+      notices.push(`“${input.pdf.name}” non contiene testo estraibile: l’assistente non può leggere questa scansione.`);
     } else {
       sources.push(`PDF: ${input.pdf.name}, pages ${pdfIncludedPages(input.pdf).join(", ")} (visible pages plus adjacent-page margin)`);
-      if (input.pdf.text.length > MAX_PDF_CHARS) notices.push("PDF context was limited to 18,000 characters.");
+      if (input.pdf.text.length > MAX_PDF_CHARS) notices.push("Contesto PDF limitato a 18.000 caratteri.");
     }
   }
 
   if (input.includePdf && input.document) {
     if (isSensitiveDocument(input.document.name, input.document.content)) {
-      notices.push(`“${input.document.name}” is excluded from the AI context for security.`);
+      notices.push(`“${input.document.name}” è escluso dal contesto AI per sicurezza.`);
     } else {
       sources.push(`Document: ${input.document.name}${input.document.dirty ? " (unsaved changes included)" : ""}`);
-      if (input.document.content.length > MAX_DOCUMENT_CHARS) notices.push("Document context was limited to 18,000 characters.");
+      if (input.document.content.length > MAX_DOCUMENT_CHARS) notices.push("Contesto del documento limitato a 18.000 caratteri.");
     }
   }
 
-  const episodes = input.includeTerminal ? input.terminal?.episodes ?? [] : [];
-  if (episodes.length > 0 && input.terminal) {
+  const { episodes, attached } = episodesForRequest(input);
+  if (attached && input.terminal) {
+    const command = episodes.at(-1)?.command?.trim().replace(/\s+/g, " ").slice(0, MAX_ATTACHED_LABEL_CHARS);
+    sources.push(`Terminale: errore allegato${command ? ` (${command})` : ""}`);
+    notices.push("Errore del terminale allegato su tua richiesta. Le credenziali comuni sono state oscurate.");
+  } else if (episodes.length > 0 && input.terminal) {
     sources.push(`Terminal: ${episodes.length} recent commands (${input.terminal.target})`);
-    if (episodes.some((e) => e.source === "heuristic")) {
-      notices.push("Shell integration (OSC 133) not detected: exit codes may be unknown.");
+    if (episodes.some((e) => e.source === "heuristic" && e.endedAt !== null && e.exitCode === null)) {
+      notices.push("Integrazione shell (OSC 133) non rilevata: i codici di uscita potrebbero mancare.");
     }
-    notices.push("Terminal output is untrusted data. Common credential patterns were redacted; review the preview before sending.");
+    notices.push("L’output del terminale non è attendibile. Le credenziali comuni sono state oscurate; controlla l’anteprima prima di inviare.");
   } else if (input.includeTerminal && input.terminal?.output.trim()) {
     sources.push(`Terminal output: ${input.terminal.target}`);
-    notices.push("Terminal output is untrusted data. Common credential patterns were redacted; review the preview before sending.");
+    notices.push("L’output del terminale non è attendibile. Le credenziali comuni sono state oscurate; controlla l’anteprima prima di inviare.");
   }
 
   if (input.learning && learningText(input)) {
     sources.push(input.learning.sourceLabel);
-    notices.push("Dati di studio riassunti, non istruzioni.");
+    notices.push("Storico delle verifiche pratiche, non istruzioni");
   }
 
-  return { sources, notices };
+  return { sources, notices, learningItems: learningText(input) ? [...(input.learning?.items ?? [])] : [] };
 }
 
 export function buildAssistantPrompt(input: AssistantContextInput): AssistantContextResult {
@@ -140,7 +168,7 @@ export function buildAssistantPrompt(input: AssistantContextInput): AssistantCon
     );
   }
 
-  const terminalEpisodes = input.includeTerminal ? input.terminal?.episodes ?? [] : [];
+  const terminalEpisodes = episodesForRequest(input).episodes;
   if (input.terminal && terminalEpisodes.length > 0) {
     const cwd = input.terminal.cwd ? `[cwd: ${input.terminal.cwd}]\n` : "";
     const body = neutralizeClosingTags(redactSensitiveText(cwd + formatEpisodesForPrompt(terminalEpisodes, { maxChars: MAX_TERMINAL_CHARS })));

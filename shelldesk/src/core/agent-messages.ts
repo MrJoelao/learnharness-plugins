@@ -27,8 +27,6 @@ export interface ProjectedPendingCommand {
   toolName: string;
   command: string;
   reason: string;
-  /** Set for `verify_lab_check`, whose input is a check id instead of a command. */
-  checkId?: string;
 }
 
 export interface ProjectedAgentSnapshot {
@@ -180,14 +178,13 @@ export function projectAgentSnapshot(snapshot: {
     activeTool = undefined;
   }
 
-  const pendingCommands: ProjectedPendingCommand[] = snapshot.pending.map((item) => {
+  const pendingCommands: ProjectedPendingCommand[] = snapshot.pending.filter((item) => item.toolName === "exec_command").map((item) => {
     const input = (item.input ?? {}) as Record<string, unknown>;
     return {
       toolCallId: item.toolCallId,
       toolName: item.toolName,
       command: typeof input.command === "string" ? input.command : "",
       reason: typeof input.reason === "string" ? input.reason : "",
-      ...(typeof input.checkId === "string" ? { checkId: input.checkId } : {}),
     };
   });
 

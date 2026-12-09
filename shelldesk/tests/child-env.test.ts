@@ -156,3 +156,19 @@ test("no ShellDesk child process receives host-only variables", { skip: process.
   abort.abort();
   assert.deepEqual(await readdir(tmp), []);
 });
+
+test("local bash PTYs get the exit-code PROMPT_COMMAND except on Windows", async () => {
+  const { localPtyExtraEnv, EXIT_CODE_PROMPT_COMMAND } = await import("../src/backend/local-shell.ts");
+  assert.deepEqual(localPtyExtraEnv("/bin/bash", "linux"), { PROMPT_COMMAND: EXIT_CODE_PROMPT_COMMAND });
+  assert.deepEqual(localPtyExtraEnv("/bin/zsh", "linux"), {});
+  assert.deepEqual(localPtyExtraEnv("bash.exe", "win32"), {});
+});
+
+test("docker exec args carry the PROMPT_COMMAND constant before the container", async () => {
+  const { EXIT_CODE_PROMPT_COMMAND } = await import("../src/backend/local-shell.ts");
+  const { dockerExecArgs } = await import("../src/backend/terminal-manager.ts");
+  const args = dockerExecArgs("web1");
+  const i = args.indexOf("-e");
+  assert.equal(args[i + 1], `PROMPT_COMMAND=${EXIT_CODE_PROMPT_COMMAND}`);
+  assert.ok(i < args.indexOf("web1"));
+});

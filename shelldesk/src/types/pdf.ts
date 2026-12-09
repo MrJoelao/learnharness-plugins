@@ -6,12 +6,6 @@
 /** Unique stable ID for a PDF tab within this workspace session. */
 export type PdfTabId = string & { readonly _brand: "PdfTabId" };
 
-/** Per-page extracted text (may be empty for scanned PDFs). */
-export interface PdfPageText {
-  page: number;        // 1-based
-  text: string;
-}
-
 /** State tracked for one open PDF tab. */
 export interface PdfTabState {
   readonly id: PdfTabId;
@@ -75,6 +69,7 @@ export type PdfWorkspaceEvent =
   | { type: "tab-closed"; tabId: PdfTabId }
   | { type: "tab-activated"; tabId: PdfTabId }
   | { type: "page-changed"; tabId: PdfTabId; page: number }
+  | { type: "visible-pages-changed"; tabId: PdfTabId }
   | { type: "zoom-changed"; tabId: PdfTabId; zoom: number };
 
 /** Handle returned by mountPdfWorkspace. */
@@ -84,7 +79,7 @@ export interface PdfWorkspaceHandle {
   /** Close a tab by ID. */
   closeTab(id: PdfTabId): void;
   /** Get context about the currently active document (PDF or text) for AI use. */
-  getActiveContext(): ActiveDocumentContext | null;
+  getActiveContext(options?: { light?: boolean }): ActiveDocumentContext | null;
   /** Restore cached PDFs and their saved page/zoom state. */
   restoreState(state: PdfWorkspaceSavedState): Promise<void>;
   /** Enable or disable local caching of open PDF bytes. */

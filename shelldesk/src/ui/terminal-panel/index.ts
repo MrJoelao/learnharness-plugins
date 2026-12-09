@@ -63,6 +63,8 @@ export interface TerminalPanelHandle {
   getRecentOutput(): string;
   /** Structured command episodes of the active session. */
   getRecentEpisodes(): readonly TerminalEpisode[];
+  /** Fires (coalesced) when a command starts or finishes or the session changes. */
+  onEpisodesChange(listener: () => void): () => void;
   /** Last working directory reported by the shell, if any. */
   getCwd(): string | null;
   /** Insert one line only into the exact session captured by the caller. */
@@ -354,6 +356,7 @@ export function mountTerminalPanel(
     term.onData((data: string) => {
       if (!terminalHasFocus || !sessionId || disposed) return;
       episodes.get(sessionId).ingestInput(data);
+      checkEpisodes();
       if (data !== "\u001b") {
         void ctx.call("term-input", { sessionId, data });
         return;
@@ -394,6 +397,7 @@ export function mountTerminalPanel(
         }
         if (attached.ok && attached.session) {
           sessionId = existingSessionId;
+          checkEpisodes();
           updateStatus(attached.session.status);
           updateTargetLabel();
           // Replay at the size the output was written for; the panel's own size follows.
@@ -430,6 +434,7 @@ export function mountTerminalPanel(
         return;
       }
       sessionId = result.sessionId;
+      checkEpisodes();
       updateTargetLabel();
       feed.bind(sessionId, 0);
       fitIfVisible();
@@ -454,6 +459,20 @@ export function mountTerminalPanel(
   /* Streaming: backend → xterm via plugin-message                     */
   /* ---------------------------------------------------------------- */
   const episodes = createTerminalEpisodeStore();
+  const episodeListeners = new Set<() => void>();
+  let episodesStamp = "";
+  let episodesNotifyQueued = false;
+  function checkEpisodes(): void {
+    const stamp = sessionId ? `${sessionId}:${episodes.get(sessionId).version()}` : "";
+    if (stamp === episodesStamp) return;
+    episodesStamp = stamp;
+    if (episodesNotifyQueued) return;
+    episodesNotifyQueued = true;
+    queueMicrotask(() => {
+      episodesNotifyQueued = false;
+      for (const listener of [...episodeListeners]) listener();
+    });
+  }
   const feed = createSessionFeed<PluginNotification>((event) => {
     if (event.topic === TOPIC_TERM_DATA) {
       const payload = event.data as TermDataPayload;
@@ -463,7 +482,10 @@ export function mountTerminalPanel(
       } catch {
         text = payload.data;
       }
-      if (payload.sessionId === sessionId) episodes.get(payload.sessionId).ingestOutput(text);
+      if (payload.sessionId === sessionId) {
+        episodes.get(payload.sessionId).ingestOutput(text);
+        checkEpisodes();
+      }
       xtermInstance?.write(text);
     } else {
       const payload = event.data as TermStatusPayload;
@@ -476,6 +498,7 @@ export function mountTerminalPanel(
         xtermInstance?.writeln(msg);
         episodes.delete(payload.sessionId);
         sessionId = null;
+        checkEpisodes();
       }
     }
   });
@@ -819,7 +842,9 @@ export function mountTerminalPanel(
       if (closeSession) closeBackendSession(sessionId);
       episodes.delete(sessionId);
       sessionId = null;
+      checkEpisodes();
     }
+    episodeListeners.clear();
 
     xtermInstance?.dispose();
     xtermInstance = null;
@@ -855,6 +880,10 @@ export function mountTerminalPanel(
     },
     getRecentEpisodes() {
       return sessionId ? episodes.get(sessionId).episodes() : [];
+    },
+    onEpisodesChange(listener) {
+      episodeListeners.add(listener);
+      return () => episodeListeners.delete(listener);
     },
     getCwd() {
       return sessionId ? episodes.get(sessionId).currentCwd() : null;

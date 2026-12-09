@@ -24,6 +24,8 @@ export interface TerminalEpisodeTracker {
   ingestInput(data: string): void;
   episodes(): readonly TerminalEpisode[];
   currentCwd(): string | null;
+  /** Increments whenever an episode starts or finishes. */
+  version(): number;
 }
 
 export interface TerminalEpisodeStore {
@@ -162,6 +164,7 @@ export function createTerminalEpisodeTracker(options: TerminalEpisodeTrackerOpti
   const done: TerminalEpisode[] = [];
   let open: Open | null = null;
   let counter = 0;
+  let version = 0;
   let cwd: string | null = null;
   let oscSeen = false;
   let phase: Phase = "idle";
@@ -174,6 +177,7 @@ export function createTerminalEpisodeTracker(options: TerminalEpisodeTrackerOpti
 
   function finish(exitCode: number | null) {
     if (!open) return;
+    version++;
     done.push({
       id: open.id, command: open.command, cwd: open.cwd, exitCode, startedAt: open.startedAt,
       endedAt: now(), outputExcerpt: excerpt(open), source: open.source,
@@ -183,6 +187,7 @@ export function createTerminalEpisodeTracker(options: TerminalEpisodeTrackerOpti
   }
 
   function begin(command: string | null, source: Open["source"]) {
+    version++;
     open = { id: `ep-${++counter}`, command: command?.trim() || null, cwd, startedAt: now(), source, raw: "", redacted: null };
   }
 
@@ -216,7 +221,12 @@ export function createTerminalEpisodeTracker(options: TerminalEpisodeTrackerOpti
   }
 
   function marker(kind: string, arg: string | undefined) {
-    if (!oscSeen) {
+    if (!oscSeen && kind === "D") {
+      // Only exit codes are reported (injected PROMPT_COMMAND): keep the keystroke heuristic for commands.
+      if (open) finish(arg !== undefined && /^-?\d+$/.test(arg) ? Number(arg) : null);
+      return;
+    }
+    if (!oscSeen && (kind === "B" || kind === "C")) {
       oscSeen = true;
       if (open?.source === "heuristic") finish(null);
     }
@@ -273,6 +283,7 @@ export function createTerminalEpisodeTracker(options: TerminalEpisodeTrackerOpti
       }];
     },
     currentCwd: () => cwd,
+    version: () => version,
   };
 }
 

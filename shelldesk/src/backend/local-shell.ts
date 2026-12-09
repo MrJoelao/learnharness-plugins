@@ -127,6 +127,13 @@ export function sanitizeChildEnv(
   return next;
 }
 
+/** Makes bash report each command's exit status as OSC 133;D, preserving `$?` for later hooks. Constant: never built from input. */
+export const EXIT_CODE_PROMPT_COMMAND = "__lh_ec=$?; printf '\\033]133;D;%s\\007' \"$__lh_ec\"; (exit $__lh_ec)";
+
+function isBashShell(shellPath: string): boolean {
+  return /^bash(\.exe)?$/i.test(basename(shellPath));
+}
+
 export function buildLocalShellEnv(
   env: NodeJS.ProcessEnv = process.env,
   platform: NodeJS.Platform = process.platform,
@@ -136,4 +143,9 @@ export function buildLocalShellEnv(
     next.LANG = "en_US.UTF-8";
   }
   return next;
+}
+
+/** Extra env for an interactive local PTY: exit-code reporting for bash on non-Windows hosts. */
+export function localPtyExtraEnv(shellPath: string, platform: NodeJS.Platform = process.platform): Record<string, string> {
+  return platform !== "win32" && isBashShell(shellPath) ? { PROMPT_COMMAND: EXIT_CODE_PROMPT_COMMAND } : {};
 }

@@ -103,7 +103,7 @@ test("heuristic fallback with backspace, arrows, and output excerpt", () => {
 test("heuristic stops once OSC 133 is seen", () => {
   const tr = clockTracker();
   tr.ingestInput("ls\r");
-  tr.ingestOutput(mark("133;A"));
+  tr.ingestOutput(mark("133;A") + mark("133;B"));
   tr.ingestInput("pwd\r");
   assert.equal(tr.episodes().length, 1);
   assert.notEqual(tr.episodes()[0]!.endedAt, null);
@@ -231,4 +231,64 @@ test("open episode excerpt reflects output received after a previous episodes() 
   assert.equal(tr.episodes()[0]!.outputExcerpt, "one\n");
   tr.ingestOutput("two\r\n");
   assert.equal(tr.episodes()[0]!.outputExcerpt, "one\ntwo\n");
+});
+
+test("a D-only marker closes the heuristic episode with its exit code", () => {
+  const t = clockTracker();
+  t.ingestInput("ls /nope\r");
+  t.ingestOutput("ls: cannot access\r\n");
+  t.ingestOutput(mark("133;D;2"));
+  const [ep] = t.episodes();
+  assert.equal(ep?.command, "ls /nope");
+  assert.equal(ep?.exitCode, 2);
+  assert.notEqual(ep?.endedAt, null);
+  assert.equal(ep?.source, "heuristic");
+  t.ingestInput("echo hi\r");
+  assert.equal(t.episodes().length, 2);
+});
+
+test("a D marker without an open episode is a no-op", () => {
+  const t = clockTracker();
+  t.ingestOutput(mark("133;D;0"));
+  assert.equal(t.episodes().length, 0);
+  t.ingestInput("true\r");
+  t.ingestOutput(mark("133;D;0"));
+  t.ingestOutput(mark("133;D;0"));
+  assert.equal(t.episodes().length, 1);
+});
+
+test("B or C markers still switch to full OSC mode", () => {
+  const t = clockTracker();
+  t.ingestInput("a\r");
+  t.ingestOutput(mark("133;D;0"));
+  t.ingestOutput(mark("133;A") + mark("133;B"));
+  t.ingestInput("b\r");
+  assert.equal(t.episodes().length, 1);
+  t.ingestOutput(mark("133;C") + "out" + mark("133;D;3"));
+  const last = t.episodes().at(-1);
+  assert.equal(last?.source, "osc133");
+  assert.equal(last?.exitCode, 3);
+});
+
+test("three heuristic failures with D markers trigger repeated-failure", async () => {
+  const { createTerminalObserver } = await import("../src/core/terminal-observer.ts");
+  const t = clockTracker();
+  for (const c of ["a", "b", "c"]) {
+    t.ingestInput(`${c}\r`);
+    t.ingestOutput(mark("133;D;1"));
+  }
+  const signal = createTerminalObserver().evaluate(t.episodes(), 1100);
+  assert.equal(signal?.kind, "repeated-failure");
+});
+
+test("version bumps when an episode starts or finishes, not on plain output", () => {
+  const tr = clockTracker();
+  assert.equal(tr.version(), 0);
+  tr.ingestOutput(mark("133;A") + mark("133;B") + "ls" + mark("133;C"));
+  const started = tr.version();
+  assert.ok(started > 0);
+  tr.ingestOutput("more output\r\n");
+  assert.equal(tr.version(), started);
+  tr.ingestOutput(mark("133;D;0"));
+  assert.ok(tr.version() > started);
 });

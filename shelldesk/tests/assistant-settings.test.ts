@@ -3,19 +3,21 @@ import { test } from "node:test";
 import {
   allowedAssistantToolNames,
   assistantMaxTurns,
+  ASSISTANT_PEDAGOGICAL_MODES,
   buildAssistantSystemInstructions,
   DEFAULT_ASSISTANT_CONTEXT_SETTINGS,
   defaultProactiveHints,
+  normalizeAssistantPedagogicalMode,
   resolveProactiveHints,
   parseAssistantContextSettings,
 } from "../src/core/assistant-settings.ts";
 
 test("read_only mode allows read-only tools and excludes exec_command", () => {
-  assert.deepEqual(allowedAssistantToolNames("read_only"), ["read_pdf", "web_search", "web_fetch", "propose_lab_check", "verify_lab_check"]);
+  assert.deepEqual(allowedAssistantToolNames("read_only"), ["read_pdf", "web_search", "web_fetch", "propose_lab_check"]);
 });
 
 test("confirm_commands and autonomous modes allow every tool including exec_command", () => {
-  const all = ["read_pdf", "web_search", "web_fetch", "propose_lab_check", "verify_lab_check", "exec_command"];
+  const all = ["read_pdf", "web_search", "web_fetch", "propose_lab_check", "exec_command"];
   assert.deepEqual(allowedAssistantToolNames("confirm_commands"), all);
   assert.deepEqual(allowedAssistantToolNames("autonomous"), all);
 });
@@ -98,20 +100,44 @@ test("pedagogicalMode defaults to socratic and is parsed robustly", () => {
   assert.equal(parseAssistantContextSettings(base)?.pedagogicalMode, "socratic");
   assert.equal(parseAssistantContextSettings({ ...base, pedagogicalMode: "bogus" })?.pedagogicalMode, "socratic");
   assert.equal(parseAssistantContextSettings({ ...base, pedagogicalMode: 3 })?.pedagogicalMode, "socratic");
-  for (const mode of ["socratic", "scaffolding", "copilot"] as const) {
+  for (const mode of ["socratic", "copilot"] as const) {
     assert.equal(parseAssistantContextSettings({ ...base, pedagogicalMode: mode })?.pedagogicalMode, mode);
   }
+  assert.equal(parseAssistantContextSettings({ ...base, pedagogicalMode: "scaffolding" })?.pedagogicalMode, "socratic");
+  assert.equal(normalizeAssistantPedagogicalMode("scaffolding"), "socratic");
+  assert.equal(normalizeAssistantPedagogicalMode("copilot"), "copilot");
+});
+
+test("pedagogical modes are exactly Tutor and Diretto", () => {
+  assert.deepEqual(
+    ASSISTANT_PEDAGOGICAL_MODES.map((mode) => [mode.value, mode.label]),
+    [
+      ["socratic", "Tutor"],
+      ["copilot", "Diretto"],
+    ],
+  );
+});
+
+test("tutor instructions include skeleton guidance and the solution guardrail", () => {
+  const text = buildAssistantSystemInstructions("Base", "autonomous", "socratic", {
+    hasPdf: true,
+    hasTarget: true,
+    webEnabled: true,
+  });
+  assert.match(text, /partial skeleton with blanks/);
+  assert.match(text, /check understanding after each step/);
+  assert.match(text, /do not solve the exercise for the student by executing/i);
 });
 
 test("system instructions include only the active pedagogical mode, guardrail only when not copilot", () => {
   const caps = { hasPdf: true, hasTarget: true, webEnabled: true };
-  const build = (mode: "socratic" | "scaffolding" | "copilot") =>
+  const build = (mode: "socratic" | "copilot") =>
     buildAssistantSystemInstructions("Base", "autonomous", mode, caps);
-  const marks = { socratic: /PEDAGOGICAL MODE: SOCRATIC/, scaffolding: /PEDAGOGICAL MODE: SCAFFOLDING/, copilot: /PEDAGOGICAL MODE: COPILOT/ };
+  const marks = { socratic: /PEDAGOGICAL MODE: TUTOR/, copilot: /PEDAGOGICAL MODE: COPILOT/ };
   const guardrail = /do not solve the exercise for the student by executing/i;
-  for (const mode of ["socratic", "scaffolding", "copilot"] as const) {
+  for (const mode of ["socratic", "copilot"] as const) {
     const text = build(mode);
-    for (const other of ["socratic", "scaffolding", "copilot"] as const) {
+    for (const other of ["socratic", "copilot"] as const) {
       assert.equal(marks[other].test(text), other === mode, `${mode} vs ${other}`);
     }
     assert.equal(guardrail.test(text), mode !== "copilot", `guardrail in ${mode}`);
