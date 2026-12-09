@@ -60,7 +60,10 @@ async function setup() {
       abort() {},
     },
   } as unknown as PluginBackendContext;
-  registerAssistantHandlers(ctx);
+  registerAssistantHandlers(ctx, {
+    workers: { summarizeLog: async () => null, synthesizeEnvironment: async () => null },
+    learning: { runCheck: async () => ({ kind: "passed" }) },
+  });
   const call = (name: string, input?: unknown) => handlers.get(name)!(input);
   const send = (sessionId: string, extra: Record<string, unknown>) =>
     call("ai-agent-send", { sessionId, requestId: `r-${Math.random().toString(36).slice(2)}`, userMessage: "hi", model: { provider: "p", id: "m" }, ...extra });
@@ -139,7 +142,7 @@ test("exec_command of a session runs against that session's workspace connection
 
 async function pendingSession(s: Awaited<ReturnType<typeof setup>>) {
   const id = await initSession(s);
-  (s.sessions.get(id) as { pending: unknown[] }).pending = [{ toolCallId: "t1", input: { command: "true" } }];
+  (s.sessions.get(id) as { pending: unknown[] }).pending = [{ toolCallId: "t1", toolName: "exec_command", input: { command: "true" } }];
   return id;
 }
 const approve = (s: Awaited<ReturnType<typeof setup>>, sessionId: string, extra: Record<string, unknown> = {}) =>

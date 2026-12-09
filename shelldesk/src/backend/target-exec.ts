@@ -124,7 +124,7 @@ function truncateAndRedact(value: string): string {
 export async function executeTargetCommand(
   dataDirectory: string,
   command: string,
-  options?: { containerId?: string; workspaceId?: string; timeoutMs?: number; signal?: AbortSignal },
+  options?: { containerId?: string; workspaceId?: string; timeoutMs?: number; signal?: AbortSignal; login?: boolean },
 ): Promise<TargetCommandResult> {
   const trimmed = command.trim();
   if (!trimmed) {
@@ -165,7 +165,7 @@ export async function executeTargetCommand(
       return { ok: false, exitCode: -1, stdout: "", stderr: "", error: error instanceof Error ? error.message : String(error) };
     }
 
-    const args = [...endpointArgs, "exec", containerId, "sh", "-lc", trimmed];
+    const args = [...endpointArgs, "exec", containerId, "sh", options?.login === false ? "-c" : "-lc", trimmed];
     return runChild("docker", args, `Docker · ${containerId}`, timeoutMs, options?.signal);
   }
 

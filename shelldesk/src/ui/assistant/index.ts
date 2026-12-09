@@ -20,6 +20,9 @@ import type { ActiveDocumentContext } from "../../types/pdf.ts";
 import type { SessionId } from "../../types/terminal.ts";
 import { confirmAction } from "../confirm-action.ts";
 import { mountFullscreenPortal } from "../fullscreen-portal.ts";
+import type { Reply } from "../../core/learning-view.ts";
+import { mountLearningDock } from "../learning/learning-dock.ts";
+import type { LabHost } from "../learning/lab-picker.ts";
 
 interface TerminalCommandTarget {
   getSessionId(): SessionId | null;
@@ -52,6 +55,7 @@ export interface AssistantPreferences {
   permissionMode: AssistantPermissionMode;
   pedagogicalMode: AssistantPedagogicalMode;
   proactiveHints?: boolean;
+  includeLearning?: boolean;
   systemPrompt: string;
   agentSessionId?: string;
 }
@@ -88,6 +92,7 @@ export function mountAssistant(
   workspaceId?: string,
   getTargetContainerId?: () => string | undefined,
   onContextSettingsChange?: (settings: AssistantContextSettings) => void,
+  labHost?: LabHost,
 ): { dispose(): void; getPreferences(): AssistantPreferences; setContextSettings(settings: AssistantContextSettings): void } {
   const root = document.createElement("section");
   root.className = "slp-assistant-panel";
@@ -163,6 +168,7 @@ export function mountAssistant(
     permissionMode: initialPreferences?.permissionMode ?? DEFAULT_ASSISTANT_CONTEXT_SETTINGS.permissionMode,
     pedagogicalMode: initialPreferences?.pedagogicalMode ?? DEFAULT_ASSISTANT_CONTEXT_SETTINGS.pedagogicalMode,
     ...(initialPreferences?.proactiveHints === undefined ? {} : { proactiveHints: initialPreferences.proactiveHints }),
+    ...(initialPreferences?.includeLearning === undefined ? {} : { includeLearning: initialPreferences.includeLearning }),
     systemPrompt: initialPreferences?.systemPrompt ?? DEFAULT_ASSISTANT_CONTEXT_SETTINGS.systemPrompt,
   };
 
@@ -258,6 +264,21 @@ export function mountAssistant(
   const pendingActionHandles: Array<ReturnType<PluginFrontendContext["ui"]["mountButton"]>> = [];
   const widgetAc = new AbortController();
   const widgetSignal = AbortSignal.any ? AbortSignal.any([signal, widgetAc.signal]) : signal;
+
+  const learning = workspaceId === undefined ? null : mountLearningDock({
+    ctx,
+    signal,
+    workspaceId,
+    ...(labHost ? { labHost } : {}),
+    getSessionId: () => agentSessionId,
+    getContainerId: () => getTargetContainerId?.(),
+    sendPrompt: (prompt) => send(prompt),
+    answerTool: (toolCallId, approved) => answerTool(toolCallId, approved),
+  });
+  if (learning) {
+    messages.insertBefore(learning.checks, pendingContainer);
+    root.insertBefore(learning.dock, composerHost);
+  }
 
   clearButton.addEventListener("click", () => {
     if (clearButton.getAttribute("aria-disabled") === "true") return;
@@ -468,6 +489,7 @@ export function mountAssistant(
     if (disposed) return;
     busy = snapshot.status === "running";
     waitingForInput = snapshot.status === "waiting" && snapshot.pendingCommands.length > 0;
+    if (snapshot.status === "idle") scheduleLearningRefresh();
     dictationButton.setAttribute("aria-disabled", String(busy));
     syncModelControls();
 
@@ -539,7 +561,9 @@ export function mountAssistant(
     messages.scrollTop = messages.scrollHeight;
   }
 
-  function renderPendingCommands(pending: ProjectedAgentSnapshot["pendingCommands"]): void {
+  function renderPendingCommands(allPending: ProjectedAgentSnapshot["pendingCommands"]): void {
+    learning?.syncPending(allPending);
+    const pending = allPending.filter((item) => item.toolName !== "verify_lab_check");
     const key = JSON.stringify(pending);
     if (key === lastPendingKey) return;
     lastPendingKey = key;
@@ -581,26 +605,7 @@ export function mountAssistant(
         approveHandle.update({ disabled: true });
         rejectHandle.update({ disabled: true });
         updateStatus(approved ? "Esecuzione comando in corso…" : "Comando rifiutato…");
-        try {
-          const result = await ctx.call<{ ok: boolean; error?: string; snapshot?: ProjectedAgentSnapshot }>(
-            "ai-agent-answer",
-            {
-              sessionId: agentSessionId,
-              toolCallId: item.toolCallId,
-              approved,
-              requestId: crypto.randomUUID(),
-              containerId: getTargetContainerId?.(),
-              workspaceId,
-            },
-          );
-          if (result.ok && result.snapshot) {
-            applySnapshot(result.snapshot);
-          } else if (!result.ok) {
-            updateStatus(result.error || "Impossibile inviare la risposta.");
-          }
-        } catch (error) {
-          updateStatus(error instanceof Error ? error.message : String(error));
-        }
+        await answerTool(item.toolCallId, approved);
       };
 
       approveHandle = ctx.ui.mountButton(actions, {
@@ -618,6 +623,30 @@ export function mountAssistant(
       }, { signal: widgetSignal });
 
       pendingActionHandles.push(approveHandle, rejectHandle);
+    }
+  }
+
+  async function answerTool(toolCallId: string, approved: boolean): Promise<void> {
+    if (!agentSessionId) return;
+    try {
+      const result = await ctx.call<{ ok: boolean; error?: string; snapshot?: ProjectedAgentSnapshot }>(
+        "ai-agent-answer",
+        {
+          sessionId: agentSessionId,
+          toolCallId,
+          approved,
+          requestId: crypto.randomUUID(),
+          containerId: getTargetContainerId?.(),
+          workspaceId,
+        },
+      );
+      if (result.ok && result.snapshot) {
+        applySnapshot(result.snapshot);
+      } else if (!result.ok) {
+        updateStatus(result.error || "Impossibile inviare la risposta.");
+      }
+    } catch (error) {
+      updateStatus(error instanceof Error ? error.message : String(error));
     }
   }
 
@@ -658,6 +687,7 @@ export function mountAssistant(
       permissionMode: contextSettings.permissionMode,
       pedagogicalMode: contextSettings.pedagogicalMode,
       ...(contextSettings.proactiveHints === undefined ? {} : { proactiveHints: contextSettings.proactiveHints }),
+      ...(contextSettings.includeLearning === undefined ? {} : { includeLearning: contextSettings.includeLearning }),
       systemPrompt: contextSettings.systemPrompt,
       agentSessionId,
     };
@@ -666,8 +696,31 @@ export function mountAssistant(
   function setContextSettings(settings: AssistantContextSettings): void {
     contextSettings = settings;
     syncModelControls();
+    refreshLearning(0);
     refreshContextPreview();
     refreshHint();
+  }
+
+  let learningSummary: { text: string; sourceLabel: string } | undefined;
+  let learningFetchedAt = 0;
+  let learningFetching = false;
+  function refreshLearning(minAgeMs: number): void {
+    if (workspaceId === undefined || contextSettings.includeLearning === false || learningFetching) return;
+    if (Date.now() - learningFetchedAt < minAgeMs) return;
+    learningFetching = true;
+    void ctx.call<Reply<{ text: string; sourceLabel: string }>>("learning-get-summary", { workspaceId })
+      .then((result) => {
+        learningSummary = result.ok ? { text: result.text, sourceLabel: result.sourceLabel } : undefined;
+      })
+      .catch(() => { learningSummary = undefined; })
+      .finally(() => {
+        learningFetching = false;
+        learningFetchedAt = Date.now();
+        if (!disposed) refreshContextPreview();
+      });
+  }
+  function scheduleLearningRefresh(): void {
+    refreshLearning(5_000);
   }
 
   let contextPreviewKey = "";
@@ -676,7 +729,7 @@ export function mountAssistant(
     const key = JSON.stringify([sources, notices]);
     if (key === contextPreviewKey) return;
     contextPreviewKey = key;
-    const kinds = sources.map((source) => (source.startsWith("PDF") ? "PDF" : source.startsWith("Document") ? "File" : "Terminale"));
+    const kinds = sources.map((source) => (source.startsWith("PDF") ? "PDF" : source.startsWith("Document") ? "File" : source.startsWith("Studio") ? "Studio" : "Terminale"));
     contextSummary.textContent = kinds.length ? `Contesto attivo · ${kinds.join(", ")}` : "Nessun contesto";
     const sections: HTMLElement[] = [];
     for (const [items, className] of [[sources, "slp-assistant-context-sources"], [notices, "slp-assistant-context-notices"]] as const) {
@@ -700,6 +753,8 @@ export function mountAssistant(
     return {
       includePdf: contextSettings.includePdf,
       includeTerminal: contextSettings.includeTerminal,
+      ...(contextSettings.includeLearning === undefined ? {} : { includeLearning: contextSettings.includeLearning }),
+      ...(learningSummary ? { learning: learningSummary } : {}),
       document: active?.kind === "text" ? { name: active.name, content: active.content, dirty: active.dirty } : undefined,
       pdf: pdfContext ? {
         name: pdfContext.name,
@@ -924,8 +979,14 @@ export function mountAssistant(
       const latestFinished = episodes?.findLast((ep) => ep.endedAt !== null);
       const recovered = latestFinished?.exitCode === 0;
       const { episodeId } = activeSignal;
-      const episodeGone = !episodes?.some((ep) => ep.id === episodeId);
-      if (!resolveProactiveHints(contextSettings) || !episodes || recovered || episodeGone) setHint(null);
+      const stuckEpisode = episodes?.find((ep) => ep.id === episodeId);
+      if (recovered && stuckEpisode && workspaceId !== undefined) {
+        const command = activeSignal.command ?? stuckEpisode.command ?? latestFinished?.command;
+        if (command) {
+          void ctx.call("learning-record-resolved", { workspaceId, command, excerpt: stuckEpisode.outputExcerpt }).catch(() => undefined);
+        }
+      }
+      if (!resolveProactiveHints(contextSettings) || !episodes || recovered || !stuckEpisode) setHint(null);
       return;
     }
     if (!resolveProactiveHints(contextSettings) || !episodes) return;
@@ -948,6 +1009,7 @@ export function mountAssistant(
   }, { signal });
 
   const refreshPanel = () => {
+    refreshLearning(15_000);
     refreshContextPreview();
     refreshHint();
   };

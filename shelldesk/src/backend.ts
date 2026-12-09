@@ -2,6 +2,8 @@ import type { PluginBackendContext } from "learnharness-plugin-api";
 import { registerConnectionManagerHandlers } from "./backend/connection-manager.ts";
 import { registerTerminalManagerHandlers } from "./backend/terminal-manager.ts";
 import { registerAssistantHandlers } from "./backend/assistant-manager.ts";
+import { createAssistantWorkers } from "./backend/assistant-workers.ts";
+import { registerLearningHandlers } from "./backend/learning-manager.ts";
 import { registerTerminalPanelSettingsHandlers } from "./backend/terminal-panel-settings-manager.ts";
 import { registerPdfWorkspaceSettingsHandlers } from "./backend/pdf-workspace-settings-manager.ts";
 import { registerPdfCacheHandlers } from "./backend/pdf-cache-manager.ts";
@@ -30,7 +32,9 @@ export function activate(ctx: PluginBackendContext): () => void {
 
   const unregisterCm = registerConnectionManagerHandlers(ctx);
   const unregisterTm = registerTerminalManagerHandlers(ctx);
-  const unregisterAi = registerAssistantHandlers(ctx);
+  const workers = createAssistantWorkers(ctx);
+  const learning = registerLearningHandlers(ctx, { workers });
+  const unregisterAi = registerAssistantHandlers(ctx, { workers, learning });
   const unregisterTerminalSettings = registerTerminalPanelSettingsHandlers(ctx);
   const unregisterPdfSettings = registerPdfWorkspaceSettingsHandlers(ctx);
   const unregisterPdfCache = registerPdfCacheHandlers(ctx);
@@ -40,6 +44,8 @@ export function activate(ctx: PluginBackendContext): () => void {
     unregisterCm();
     unregisterTm();
     unregisterAi();
+    learning.dispose();
+    workers.dispose();
     unregisterTerminalSettings();
     unregisterPdfSettings();
     unregisterPdfCache();

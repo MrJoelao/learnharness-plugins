@@ -11,11 +11,11 @@ import {
 } from "../src/core/assistant-settings.ts";
 
 test("read_only mode allows read-only tools and excludes exec_command", () => {
-  assert.deepEqual(allowedAssistantToolNames("read_only"), ["read_pdf", "web_search", "web_fetch"]);
+  assert.deepEqual(allowedAssistantToolNames("read_only"), ["read_pdf", "web_search", "web_fetch", "propose_lab_check", "verify_lab_check"]);
 });
 
 test("confirm_commands and autonomous modes allow every tool including exec_command", () => {
-  const all = ["read_pdf", "web_search", "web_fetch", "exec_command"];
+  const all = ["read_pdf", "web_search", "web_fetch", "propose_lab_check", "verify_lab_check", "exec_command"];
   assert.deepEqual(allowedAssistantToolNames("confirm_commands"), all);
   assert.deepEqual(allowedAssistantToolNames("autonomous"), all);
 });
@@ -138,4 +138,9 @@ test("proactiveHints stays unset until chosen and an explicit value wins over th
   assert.equal(autonomous && resolveProactiveHints(autonomous), false);
   const invalid = parseAssistantContextSettings({ ...base, proactiveHints: "yes" });
   assert.equal(invalid !== null && "proactiveHints" in invalid, false);
+});
+
+test("includeLearning is kept only when boolean", () => {
+  assert.equal(parseAssistantContextSettings({ includePdf: true, includeTerminal: false, includeLearning: false })?.includeLearning, false);
+  assert.equal(Object.hasOwn(parseAssistantContextSettings({ includePdf: true, includeTerminal: false, includeLearning: "no" }) ?? {}, "includeLearning"), false);
 });

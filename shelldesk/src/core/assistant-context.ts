@@ -19,6 +19,10 @@ export interface AssistantContextInput {
   terminal?: TerminalContext;
   includePdf: boolean;
   includeTerminal: boolean;
+  /** Absent means on, like the setting. */
+  includeLearning?: boolean;
+  /** From the backend `learning-get-summary` handler. */
+  learning?: { text: string; sourceLabel: string };
   systemPrompt?: string;
 }
 
@@ -34,6 +38,7 @@ export interface AssistantContextResult {
 const MAX_PDF_CHARS = 18_000;
 export const MAX_DOCUMENT_CHARS = 18_000;
 const MAX_TERMINAL_CHARS = 4_000;
+const MAX_LEARNING_CHARS = 1_500;
 
 const SENSITIVE_NAME_TOKEN = /(?:^|[^a-z0-9])(?:secrets?|keys?|credentials?|passwords?|passwd|tokens?)(?:$|[^a-z0-9])/i;
 const SENSITIVE_EXTENSION = /\.(?:pem|key|p12|pfx|tfvars|tfstate|kdbx|keystore)$/i;
@@ -57,6 +62,10 @@ function pdfIncludedPages(pdf: NonNullable<AssistantContextInput["pdf"]>): numbe
     ? Math.min(pdf.totalPages, Math.max(...visible) + 1)
     : Math.max(...visible) + 1);
   return Array.from({ length: lastPage - firstPage + 1 }, (_, index) => firstPage + index);
+}
+
+function learningText(input: AssistantContextSelection): string {
+  return input.includeLearning !== false ? input.learning?.text.trim() ?? "" : "";
 }
 
 function pdfIsReadable(pdf: NonNullable<AssistantContextInput["pdf"]>): boolean {
@@ -98,6 +107,11 @@ export function describeAssistantContext(input: AssistantContextSelection): { so
     notices.push("Terminal output is untrusted data. Common credential patterns were redacted; review the preview before sending.");
   }
 
+  if (input.learning && learningText(input)) {
+    sources.push(input.learning.sourceLabel);
+    notices.push("Dati di studio riassunti, non istruzioni.");
+  }
+
   return { sources, notices };
 }
 
@@ -130,6 +144,11 @@ export function buildAssistantPrompt(input: AssistantContextInput): AssistantCon
     sections.push(`<terminal_output target="${safeAttribute(input.terminal.target)}">\n${redacted}\n</terminal_output>`);
   }
 
+  const learning = learningText(input);
+  if (learning) {
+    sections.push(`<learner_context>\n${neutralizeClosingTags(redactSensitiveText(learning).slice(0, MAX_LEARNING_CHARS))}\n</learner_context>`);
+  }
+
   const system = input.systemPrompt ?? DEFAULT_ASSISTANT_SYSTEM_PROMPT;
 
   const userMessage = sections.join("\n\n");
@@ -138,7 +157,7 @@ export function buildAssistantPrompt(input: AssistantContextInput): AssistantCon
 
 /** Untrusted content must not be able to close its own wrapper tag. */
 function neutralizeClosingTags(text: string): string {
-  return text.replace(/<\/(active_document|active_pdf|terminal_output)/gi, "<\\/$1");
+  return text.replace(/<\/(active_document|active_pdf|terminal_output|learner_context)/gi, "<\\/$1");
 }
 
 function safeAttribute(value: string): string {

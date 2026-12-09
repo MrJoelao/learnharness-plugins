@@ -27,6 +27,8 @@ export interface ProjectedPendingCommand {
   toolName: string;
   command: string;
   reason: string;
+  /** Set for `verify_lab_check`, whose input is a check id instead of a command. */
+  checkId?: string;
 }
 
 export interface ProjectedAgentSnapshot {
@@ -185,6 +187,7 @@ export function projectAgentSnapshot(snapshot: {
       toolName: item.toolName,
       command: typeof input.command === "string" ? input.command : "",
       reason: typeof input.reason === "string" ? input.reason : "",
+      ...(typeof input.checkId === "string" ? { checkId: input.checkId } : {}),
     };
   });
 
