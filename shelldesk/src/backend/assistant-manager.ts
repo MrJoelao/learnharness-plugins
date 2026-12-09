@@ -24,7 +24,6 @@ import { condenseOutput, needsSummary } from "../core/output-summary.ts";
 import { isSafeId } from "../core/safe-id.ts";
 import { createSingleFlight } from "../core/single-flight.ts";
 import { classifyReadOnlyCommand, formatOutcomeForModel, parseLabCheck, type LabCheck } from "../core/lab-checks.ts";
-import { LAB_SCENARIOS } from "../core/lab-scenarios.ts";
 import type { AssistantWorkers } from "./assistant-workers.ts";
 import { getActiveConnection } from "./connection-manager.ts";
 import type { LearningService } from "./learning-manager.ts";
@@ -122,7 +121,7 @@ export function registerAssistantHandlers(ctx: PluginBackendContext, { workers, 
   const definitions = new Map<string, { signature: string; unregister: () => void }>();
 
   const owners = new Map<string, string>();
-  /** Lab checks proposed in each session, by check id: `verify_lab_check` can only run one of these or a scenario check. */
+  /** Lab checks proposed in each session, by check id: `verify_lab_check` can only run one of these. */
   const sessionChecks = new Map<string, Map<string, LabCheck>>();
   /** Last snapshot injected per definition, so a re-init does not drop it and re-register. */
   const definitionEnvironments = new Map<string, string | null>();
@@ -204,7 +203,7 @@ export function registerAssistantHandlers(ctx: PluginBackendContext, { workers, 
   }
 
   function findCheck(sessionId: string, checkId: string): LabCheck | undefined {
-    return sessionChecks.get(sessionId)?.get(checkId) ?? LAB_SCENARIOS.find((scenario) => scenario.check.id === checkId)?.check;
+    return sessionChecks.get(sessionId)?.get(checkId);
   }
 
   function buildTools(
@@ -425,7 +424,7 @@ export function registerAssistantHandlers(ctx: PluginBackendContext, { workers, 
       kind: "input",
       description:
         "Ask the student to run a proposed lab check (by id) now. The student approves it in a card; you receive pass, or only the hint on failure.",
-      parameters: Type.Object({ checkId: Type.String({ description: "The id given to propose_lab_check, or a lab scenario check id." }) }),
+      parameters: Type.Object({ checkId: Type.String({ description: "The id given to propose_lab_check." }) }),
     };
 
     const allowed = new Set(allowedAssistantToolNames(settings.permissionMode));

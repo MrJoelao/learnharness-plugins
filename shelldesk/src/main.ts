@@ -11,7 +11,6 @@ import { createSingleFlight } from "./core/single-flight.ts";
 import { mountPdfWorkspace } from "./ui/pdf-workspace/index.ts";
 import type { PdfTabId, PdfWorkspaceHandle, PdfWorkspaceSavedState } from "./types/pdf.ts";
 import { mountAssistant } from "./ui/assistant/index.ts";
-import type { LabHost, LabInfo } from "./ui/learning/lab-picker.ts";
 import type { AssistantPreferences } from "./ui/assistant/index.ts";
 import {
   DEFAULT_ASSISTANT_CONTEXT_SETTINGS,
@@ -196,8 +195,6 @@ export function activate(ctx: PluginFrontendContext): () => void {
       // ----------------------------------------------------------------
       let activeConn: ActiveConnection | null = null;
       let activeContainerId: string | undefined;
-      /** Container of the running Broken Lab; the terminal and the assistant attach to it. */
-      let labContainerName: string | undefined;
       let terminalPanel: TerminalPanelHandle | null = null;
       let pdfWorkspace: PdfWorkspaceHandle | null = null;
       let pdfWorkspaceAc: AbortController | null = null;
@@ -410,7 +407,6 @@ export function activate(ctx: PluginFrontendContext): () => void {
               context.workspace.id,
               () => activeContainerId,
               (settings) => { void saveAssistantSettings(settings).catch(() => undefined); },
-              labHost,
             );
             persistWorkspaceState();
           });
@@ -454,8 +450,6 @@ export function activate(ctx: PluginFrontendContext): () => void {
       /** `explicit` is the Disconnect button, as opposed to rolling back a cancelled connection. */
       function handleDisconnect(explicit = false): void {
         const profileId = activeConn?.profile.id;
-        const labActive = labContainerName !== undefined;
-        labContainerName = undefined;
         connectionAttempt.abort();
         // Kill terminal before disconnecting
         terminalPanel?.dispose(true);
@@ -466,8 +460,6 @@ export function activate(ctx: PluginFrontendContext): () => void {
           .then((sessions) => closeSessions(pickSessions(sessions, { workspaceId: context.workspace.id }).close))
           // Closes this workspace's sessions of the profile only; other workspaces keep theirs.
           .then(() => explicit && profileId ? ctx.call("term-close-connection", { profileId, workspaceId: context.workspace.id }).catch(() => undefined) : undefined)
-          // Before disconnecting: destroying the lab restores the previous connection.
-          .then(() => labActive ? ctx.call("lab-destroy", { workspaceId: context.workspace.id }).catch(() => undefined) : undefined)
           .then(() => ctx.call("cm-disconnect", { workspaceId: context.workspace.id }))
           .then(() => {
             activeConn = null;
@@ -481,36 +473,6 @@ export function activate(ctx: PluginFrontendContext): () => void {
             showWorkspaceError("Impossibile disconnettersi. Riprova.");
           });
       }
-
-      async function closeWorkspaceSessions(): Promise<void> {
-        await closeSessions(pickSessions(await listSessions(), { workspaceId: context.workspace.id }).close);
-      }
-
-      const labHost: LabHost = {
-        async attach(lab: LabInfo, connection: ActiveConnection): Promise<void> {
-          labContainerName = lab.containerName;
-          await closeWorkspaceSessions();
-          handleConnected(connection);
-        },
-        async detach(): Promise<void> {
-          labContainerName = undefined;
-          await closeWorkspaceSessions();
-          const result = await ctx.call<{ ok: boolean; error?: string }>("lab-destroy", { workspaceId: context.workspace.id });
-          if (!result.ok) throw new Error(result.error ?? "Impossibile rimuovere il laboratorio.");
-          const previous = await ctx.call<ActiveConnection | null>("cm-get-active", { workspaceId: context.workspace.id });
-          if (previous) {
-            handleConnected(previous);
-          } else {
-            connectionAttempt.abort();
-            terminalPanel?.dispose(true);
-            terminalPanel = null;
-            activeConn = null;
-            activeContainerId = undefined;
-            statusBar.update(null);
-            renderMainContent();
-          }
-        },
-      };
 
       async function listSessions(): Promise<TerminalSession[]> {
         const result = await ctx.call<ListSessionsResult>("term-list-sessions").catch(() => undefined);
@@ -551,11 +513,10 @@ export function activate(ctx: PluginFrontendContext): () => void {
         });
         if (stale()) return;
         void closeSessions(close);
-        const labTarget = conn.profile.id === LAB_PROFILE_ID ? labContainerName : undefined;
-        let containerId = labTarget ?? attach?.containerTarget;
+        let containerId = attach?.containerTarget;
 
         // If Docker without a live session: pick a running container first
-        if (conn.type === "docker" && !attach && !labTarget) {
+        if (conn.type === "docker" && !attach) {
           const dockerProfile = conn.profile as { endpoint: string; contextName?: string };
           try {
             const result = await ctx.call<{ ok: boolean; containers?: ContainerInfo[] }>(
@@ -659,11 +620,7 @@ export function activate(ctx: PluginFrontendContext): () => void {
       }
 
       // Bootstrap: check for existing active connection
-      void ctx.call<ActiveConnection | null>("cm-get-active", { workspaceId: context.workspace.id }).then(async (conn) => {
-        if (conn?.profile.id === LAB_PROFILE_ID) {
-          const state = await ctx.call<{ ok: boolean; lab?: LabInfo | null }>("lab-docker-status", { workspaceId: context.workspace.id }).catch(() => undefined);
-          labContainerName = state?.ok ? state.lab?.containerName : undefined;
-        }
+      void ctx.call<ActiveConnection | null>("cm-get-active", { workspaceId: context.workspace.id }).then((conn) => {
         if (context.signal.aborted) return;
         if (conn) activeConn = conn;
         renderMainContent();
@@ -684,12 +641,6 @@ export function activate(ctx: PluginFrontendContext): () => void {
         if (rendererAbortListener) context.signal.removeEventListener("abort", rendererAbortListener);
         rendererAbortListener = null;
         cleanupPromise = flushWorkspaceState();
-        if (labContainerName !== undefined) {
-          labContainerName = undefined;
-          void closeWorkspaceSessions()
-            .then(() => ctx.call("lab-destroy", { workspaceId: context.workspace.id }))
-            .catch(() => undefined);
-        }
         pdfUnsubscribe?.();
         pdfUnsubscribe = null;
         connectionAttempt.abort();
@@ -718,8 +669,6 @@ export function activate(ctx: PluginFrontendContext): () => void {
     unregisterSettings?.();
   };
 }
-
-const LAB_PROFILE_ID = "lab-sandbox";
 
 function createSettingsRows(
   assistant: AssistantContextSettings,

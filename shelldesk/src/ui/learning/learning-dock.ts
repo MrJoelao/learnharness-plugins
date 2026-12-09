@@ -5,14 +5,12 @@ import { PROPOSE_LAB_CHECK_PROMPT, parseLabCheckOutcome, type Reply } from "../.
 import { mountFlashcardsPanel } from "./flashcards-panel.ts";
 import { pillButton } from "./dom.ts";
 import { createLabCheckCard, type LabCheckCard } from "./lab-check-card.ts";
-import { mountLabPicker, type LabHost } from "./lab-picker.ts";
 import { mountProfileSection } from "./profile-section.ts";
 
 export interface LearningDockDeps {
   ctx: PluginFrontendContext;
   signal: AbortSignal;
   workspaceId: string;
-  labHost?: LabHost;
   getSessionId(): string | undefined;
   getContainerId(): string | undefined;
   sendPrompt(prompt: string): Promise<boolean>;
@@ -78,7 +76,6 @@ export function mountLearningDock(deps: LearningDockDeps): LearningDock {
     actions,
     mountProfileSection(ctx, signal, workspaceId),
     flashcards.element,
-    ...(deps.labHost ? [mountLabPicker(ctx, signal, workspaceId, deps.labHost, onPassed)] : []),
   );
 
   function addCheck(check: LabCheck): LabCheckCard {

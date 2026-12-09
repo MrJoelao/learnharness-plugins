@@ -6,7 +6,7 @@ export type LabAssertion =
   | { kind: "stdout-matches"; pattern: string }
   | { kind: "stderr-empty" };
 
-export type LabSourceRef = { kind: "pdf" | "document" | "episode" | "scenario" | "topic"; label: string };
+export type LabSourceRef = { kind: "pdf" | "document" | "episode" | "topic"; label: string };
 
 export interface LabCheck {
   id: string;
@@ -42,7 +42,7 @@ const MAX_PATTERN = 200;
 const MAX_ASSERT_TEXT = 400;
 const MAX_MATCH_INPUT = 12_000;
 const ID_PATTERN = /^[a-z0-9][a-z0-9_-]{0,63}$/i;
-const SOURCE_KINDS = ["pdf", "document", "episode", "scenario", "topic"] as const;
+const SOURCE_KINDS = ["pdf", "document", "episode", "topic"] as const;
 
 type Obj = Record<string, unknown>;
 

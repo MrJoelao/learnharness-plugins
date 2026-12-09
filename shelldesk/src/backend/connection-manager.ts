@@ -340,20 +340,6 @@ function persistActiveConnection(conn: ActiveConnection, workspaceId: string): v
   _persistedConnections.set(workspaceId, conn);
 }
 
-/**
- * Points a workspace at a temporary connection (lab sandbox) without touching its durable one.
- * The returned function puts the previous connection back, unless the user changed it in the meantime.
- */
-export function overrideActiveConnection(conn: ActiveConnection, workspaceId: string): () => void {
-  const previous = _activeConnections.get(workspaceId);
-  _activeConnections.set(workspaceId, conn);
-  return () => {
-    if (_activeConnections.get(workspaceId) !== conn) return;
-    if (previous === undefined) _activeConnections.delete(workspaceId);
-    else _activeConnections.set(workspaceId, previous);
-  };
-}
-
 export function resetActiveConnectionsForTest(): void {
   _activeConnections.clear();
   _persistedConnections.clear();

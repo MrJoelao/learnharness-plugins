@@ -22,7 +22,6 @@ import { confirmAction } from "../confirm-action.ts";
 import { mountFullscreenPortal } from "../fullscreen-portal.ts";
 import type { Reply } from "../../core/learning-view.ts";
 import { mountLearningDock } from "../learning/learning-dock.ts";
-import type { LabHost } from "../learning/lab-picker.ts";
 
 interface TerminalCommandTarget {
   getSessionId(): SessionId | null;
@@ -92,7 +91,6 @@ export function mountAssistant(
   workspaceId?: string,
   getTargetContainerId?: () => string | undefined,
   onContextSettingsChange?: (settings: AssistantContextSettings) => void,
-  labHost?: LabHost,
 ): { dispose(): void; getPreferences(): AssistantPreferences; setContextSettings(settings: AssistantContextSettings): void } {
   const root = document.createElement("section");
   root.className = "slp-assistant-panel";
@@ -269,7 +267,6 @@ export function mountAssistant(
     ctx,
     signal,
     workspaceId,
-    ...(labHost ? { labHost } : {}),
     getSessionId: () => agentSessionId,
     getContainerId: () => getTargetContainerId?.(),
     sendPrompt: (prompt) => send(prompt),

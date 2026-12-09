@@ -1,10 +1,9 @@
 /**
- * Active-learning backend: learner context, profile updates, lab checks, flashcards and lab sandboxes.
+ * Active-learning backend: learner context, profile updates, lab checks and flashcards.
  * Every handler validates `workspaceId` and answers `{ ok: true, ... } | { ok: false, error }`.
  */
 import type { PluginBackendContext } from "learnharness-plugin-api";
 import { randomUUID } from "node:crypto";
-import { DEFAULT_DOCKER_ENDPOINT } from "../core/connection-logic.ts";
 import {
   buildFlashcardPrompt,
   FLASHCARD_WORKER,
@@ -16,7 +15,6 @@ import {
   type FlashcardTrigger,
 } from "../core/flashcards.ts";
 import { parseLabCheck, type LabCheck, type LabCheckOutcome } from "../core/lab-checks.ts";
-import { getScenario, LAB_SCENARIOS, type ScenarioId } from "../core/lab-scenarios.ts";
 import {
   applyLabCheckEvent,
   applyProfileDelta,
@@ -32,20 +30,8 @@ import {
 import { formatLearningForPrompt, LEARNING_SOURCE_LABEL, readLearning } from "../core/learning-context.ts";
 import { redactSensitiveText } from "../core/redact.ts";
 import { isSafeId } from "../core/safe-id.ts";
-import type { ActiveConnection } from "../types/connection.ts";
 import type { AssistantWorkers } from "./assistant-workers.ts";
-import { overrideActiveConnection } from "./connection-manager.ts";
 import { runLabCheck, type TargetExec } from "./lab-check-runner.ts";
-import {
-  cleanupAllLabs,
-  createDockerExec,
-  destroyLab,
-  isDockerAvailable,
-  resetLab,
-  startLab,
-  type DockerExec,
-  type LabStartResult,
-} from "./lab-sandbox.ts";
 import { deleteProfile, readProfile, updateFlashcards, updateProfile } from "./learning-store.ts";
 import { executeTargetCommand } from "./target-exec.ts";
 
@@ -71,7 +57,6 @@ export interface LearningService {
 export interface LearningDeps {
   workers: Pick<AssistantWorkers, "runSpec">;
   exec?: TargetExec;
-  docker?: DockerExec;
   debounceMs?: number;
 }
 
@@ -109,22 +94,12 @@ function parseTrigger(raw: unknown): { trigger: FlashcardTrigger; origin: Flashc
   return null;
 }
 
-function labConnection(containerName: string, title: string, now: string): ActiveConnection {
-  return {
-    type: "docker",
-    profile: { type: "docker", id: "lab-sandbox", displayName: `Lab · ${title}`, endpoint: DEFAULT_DOCKER_ENDPOINT, createdAt: now, updatedAt: now },
-    connectedAt: now,
-    meta: { containerId: containerName },
-  };
-}
-
 export function registerLearningHandlers(
   ctx: Pick<PluginBackendContext, "handle" | "events" | "dataDirectory" | "learning">,
   deps: LearningDeps,
 ): LearningService {
   const { dataDirectory } = ctx;
   const exec = deps.exec ?? executeTargetCommand;
-  const docker = deps.docker ?? createDockerExec();
   const debounceMs = deps.debounceMs ?? PROFILE_DEBOUNCE_MS;
   const now = () => new Date().toISOString();
   let disposed = false;
@@ -208,30 +183,6 @@ export function registerLearningHandlers(
     return { text: redactSensitiveText(parts.join("\n")).slice(0, LEARNER_CONTEXT_MAX_CHARS), sourceLabel: labels.join(" · ") };
   }
 
-  // Lab sandboxes: one per workspace; `restore` puts the workspace's previous connection back.
-  const labs = new Map<string, { scenarioId: ScenarioId; containerName: string; restore: () => void }>();
-
-  function attachLab(workspaceId: string, started: Extract<LabStartResult, { kind: "running" }>): Result {
-    const scenario = getScenario(started.scenarioId);
-    const connection = labConnection(started.containerName, scenario?.title ?? started.scenarioId, now());
-    const restore = labs.get(workspaceId)?.restore;
-    restore?.();
-    labs.set(workspaceId, {
-      scenarioId: started.scenarioId,
-      containerName: started.containerName,
-      restore: overrideActiveConnection(connection, workspaceId),
-    });
-    return { ok: true, lab: { scenarioId: started.scenarioId, containerName: started.containerName }, connection };
-  }
-
-  function labResult(workspaceId: string, started: LabStartResult): Result {
-    if (started.kind === "running") return attachLab(workspaceId, started);
-    // A failed start or reset has already swept the workspace's previous sandbox.
-    labs.get(workspaceId)?.restore();
-    labs.delete(workspaceId);
-    return { ok: false, error: started.kind === "unavailable" ? `Docker non disponibile: ${started.reason}` : started.message };
-  }
-
   type Handler = (input: Fields, workspaceId: string) => Promise<Result> | Result;
   /** Handler that requires a safe `workspaceId`. */
   function forWorkspace(fn: Handler) {
@@ -272,13 +223,6 @@ export function registerLearningHandlers(
     })),
 
     ctx.handle("lab-check-run", forWorkspace(async (input, workspaceId) => {
-      if (input.scenarioId !== undefined) {
-        const scenario = typeof input.scenarioId === "string" ? getScenario(input.scenarioId) : null;
-        const lab = labs.get(workspaceId);
-        if (!scenario) return { ok: false, error: "Scenario sconosciuto." };
-        if (lab?.scenarioId !== scenario.id) return { ok: false, error: "Il laboratorio di questo scenario non è attivo." };
-        return { ok: true, outcome: await runCheck(scenario.check, { workspaceId, containerId: lab.containerName }) };
-      }
       const check = parseLabCheck(input.check);
       if (!check) return { ok: false, error: "Verifica non valida." };
       return { ok: true, outcome: await runCheck(check, { workspaceId, containerId: optionalString(input.containerId) }) };
@@ -303,40 +247,6 @@ export function registerLearningHandlers(
         ? { ok: true, count: saved.value.cards.length, markdown: toMarkdown(saved.value) }
         : { ok: false, error: saved.error };
     })),
-
-    ctx.handle("lab-scenarios-list", () => ({
-      ok: true,
-      scenarios: LAB_SCENARIOS.map(({ id, title, objective, hints, check }) => ({ id, title, objective, hints, check })),
-    })),
-
-    ctx.handle("lab-docker-status", async (raw) => {
-      const workspaceId = fieldsOf(raw).workspaceId;
-      const lab = isSafeId(workspaceId) ? labs.get(workspaceId) : undefined;
-      return {
-        ok: true,
-        docker: await isDockerAvailable(docker),
-        lab: lab ? { scenarioId: lab.scenarioId, containerName: lab.containerName } : null,
-      };
-    }),
-
-    ctx.handle("lab-start", forWorkspace(async (input, workspaceId) => {
-      if (typeof input.scenarioId !== "string" || !getScenario(input.scenarioId)) return { ok: false, error: "Scenario sconosciuto." };
-      return labResult(workspaceId, await startLab(docker, { workspaceId, scenarioId: input.scenarioId }));
-    })),
-
-    ctx.handle("lab-reset", forWorkspace(async (_input, workspaceId) => {
-      const lab = labs.get(workspaceId);
-      if (!lab) return { ok: false, error: "Nessun laboratorio attivo." };
-      return labResult(workspaceId, await resetLab(docker, { workspaceId, scenarioId: lab.scenarioId }));
-    })),
-
-    /** Also the workspace-close cleanup: the UI calls it when the ShellDesk workspace unmounts. */
-    ctx.handle("lab-destroy", forWorkspace(async (_input, workspaceId) => {
-      labs.get(workspaceId)?.restore();
-      labs.delete(workspaceId);
-      const destroyed = await destroyLab(docker, workspaceId);
-      return destroyed.kind === "ok" ? { ok: true } : { ok: false, error: destroyed.message };
-    })),
   ];
 
   return {
@@ -347,10 +257,7 @@ export function registerLearningHandlers(
       for (const timer of timers.values()) clearTimeout(timer);
       timers.clear();
       queued.clear();
-      for (const lab of labs.values()) lab.restore();
-      labs.clear();
       for (const unregister of handles) unregister();
-      void cleanupAllLabs(docker).catch(() => undefined);
     },
   };
 }

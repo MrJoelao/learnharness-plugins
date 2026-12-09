@@ -6,15 +6,12 @@ import { test } from "node:test";
 import type { PluginAgentDefinition, PluginAgentSnapshot, PluginBackendContext } from "learnharness-plugin-api";
 import { registerAssistantHandlers } from "../src/backend/assistant-manager.ts";
 import type { AssistantWorkers } from "../src/backend/assistant-workers.ts";
-import { getActiveConnection, resetActiveConnectionsForTest, setActiveConnection } from "../src/backend/connection-manager.ts";
-import type { DockerExec, DockerExecResult } from "../src/backend/lab-sandbox.ts";
 import type { TargetExec } from "../src/backend/lab-check-runner.ts";
 import { readFlashcards } from "../src/backend/learning-store.ts";
 import { registerLearningHandlers, type LearningService } from "../src/backend/learning-manager.ts";
 import { allowedAssistantToolNames, type AssistantPermissionMode } from "../src/core/assistant-settings.ts";
 import type { LabCheck, LabCheckOutcome } from "../src/core/lab-checks.ts";
 import type { WorkerSpec } from "../src/core/worker-spec.ts";
-import type { ActiveConnection } from "../src/types/connection.ts";
 
 type Handler = (input: unknown) => Promise<unknown> | unknown;
 interface ToolResult { content: Array<{ text: string }>; isError?: boolean }
@@ -32,13 +29,6 @@ const check: LabCheck = {
   assertions: [],
 };
 
-const localConn = (name: string): ActiveConnection => ({
-  type: "local",
-  profile: { type: "local", id: name, displayName: name, shellPath: "/bin/sh", createdAt: "", updatedAt: "" },
-  connectedAt: "",
-  meta: {},
-});
-
 function noWorkers(result: unknown = undefined): Pick<AssistantWorkers, "runSpec"> & { calls: WorkerSpec[] } {
   const calls: WorkerSpec[] = [];
   return { calls, runSpec: async (spec) => { calls.push(spec); return result; } };
@@ -53,13 +43,7 @@ function fakeExec(exitCode: number) {
   return { exec, commands };
 }
 
-function fakeDocker(respond: (args: readonly string[]) => DockerExecResult = () => ({ code: 0, stdout: "", stderr: "" })) {
-  const calls: string[][] = [];
-  const docker: DockerExec = async (args) => { calls.push([...args]); return respond(args); };
-  return { docker, calls };
-}
-
-async function learningSetup(options: { workers?: Pick<AssistantWorkers, "runSpec">; exec?: TargetExec; docker?: DockerExec; learning?: unknown; debounceMs?: number } = {}) {
+async function learningSetup(options: { workers?: Pick<AssistantWorkers, "runSpec">; exec?: TargetExec; learning?: unknown; debounceMs?: number } = {}) {
   const dataDirectory = await mkdtemp(join(tmpdir(), "shelldesk-learn-"));
   const handlers = new Map<string, Handler>();
   const events: Array<{ topic: string; data: unknown }> = [];
@@ -72,7 +56,6 @@ async function learningSetup(options: { workers?: Pick<AssistantWorkers, "runSpe
   const service = registerLearningHandlers(ctx, {
     workers: options.workers ?? noWorkers(),
     exec: options.exec ?? fakeExec(0).exec,
-    docker: options.docker ?? fakeDocker().docker,
     debounceMs: options.debounceMs ?? 0,
   });
   const call = (name: string, input?: unknown) => {
@@ -258,57 +241,6 @@ test("flashcards: drafts are not saved until approved, then the save round-trips
   const noModel = await learningSetup({ workers: noWorkers(undefined) });
   assert.equal((await noModel.call("flashcards-propose", { workspaceId: "wsA", trigger: { kind: "request", topic: "chmod" } })).ok, false);
   assert.equal((await s.call("flashcards-save", { workspaceId: "wsA", cards: [{ front: "x" }] })).ok, false);
-});
-
-test("lab sandbox start attaches the workspace to the container and destroy restores the previous connection", async (t) => {
-  t.after(() => resetActiveConnectionsForTest());
-  resetActiveConnectionsForTest();
-  setActiveConnection(localConn("mine"), "wsA");
-  const docker = fakeDocker();
-  const s = await learningSetup({ docker: docker.docker });
-  const started = await s.call("lab-start", { workspaceId: "wsA", scenarioId: "wrong-permission" });
-  assert.equal(started.ok, true);
-  assert.deepEqual(started.lab, { scenarioId: "wrong-permission", containerName: "shelldesk-lab-wsA" });
-  const attached = getActiveConnection("wsA");
-  assert.equal(attached?.type, "docker");
-  assert.equal(attached?.meta.containerId, "shelldesk-lab-wsA");
-
-  const reset = await s.call("lab-reset", { workspaceId: "wsA" });
-  assert.equal(reset.ok, true);
-  assert.equal(getActiveConnection("wsA")?.type, "docker");
-
-  const destroyed = await s.call("lab-destroy", { workspaceId: "wsA" });
-  assert.equal(destroyed.ok, true);
-  assert.equal(getActiveConnection("wsA")?.profile.id, "mine");
-  assert.ok(docker.calls.some((args) => args.join(" ") === "rm -f shelldesk-lab-wsA"));
-});
-
-test("missing Docker degrades gracefully and leaves the connection untouched", async (t) => {
-  t.after(() => resetActiveConnectionsForTest());
-  resetActiveConnectionsForTest();
-  setActiveConnection(localConn("mine"), "wsA");
-  const docker = fakeDocker(() => ({ code: -1, stdout: "", stderr: "", error: "docker not found" }));
-  const s = await learningSetup({ docker: docker.docker });
-  const status = await s.call("lab-docker-status", {});
-  assert.deepEqual(status.docker, { kind: "unavailable", reason: "docker not found" });
-  const started = await s.call("lab-start", { workspaceId: "wsA", scenarioId: "wrong-permission" });
-  assert.equal(started.ok, false);
-  assert.match(String(started.error), /docker not found/);
-  assert.equal(getActiveConnection("wsA")?.profile.id, "mine");
-});
-
-test("scenario checks run against the sandbox container", async (t) => {
-  t.after(() => resetActiveConnectionsForTest());
-  resetActiveConnectionsForTest();
-  const containers: Array<string | undefined> = [];
-  const exec: TargetExec = async (_dir, _command, options) => { containers.push(options?.containerId); return { ok: true, exitCode: 0, stdout: "", stderr: "" }; };
-  const s = await learningSetup({ exec });
-  const listed = (await s.call("lab-scenarios-list", {})).scenarios as Array<{ id: string; hints: string[]; check: LabCheck }>;
-  assert.ok(listed.length >= 1 && listed.every((sc) => sc.hints.length === 3 && sc.check.id.startsWith("scenario-")));
-  await s.call("lab-start", { workspaceId: "wsA", scenarioId: "wrong-permission" });
-  const result = await s.call("lab-check-run", { workspaceId: "wsA", scenarioId: "wrong-permission" });
-  assert.equal(result.ok, true);
-  assert.deepEqual(containers, ["shelldesk-lab-wsA"]);
 });
 
 test("learning-get-summary combines graph and profile into capped, redacted learner context", async () => {

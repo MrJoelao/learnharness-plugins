@@ -2429,7 +2429,7 @@ html.lh-electron[data-lh-platform="darwin"] .lh-root .cm-status-bar {
 
 .lh-root .slp-assistant-panel .slp-assistant-context-notices { color: var(--lh-warning, var(--muted-foreground)); }
 
-/* Learning dock: study profile, flashcards, practice checks, Broken Labs */
+/* Learning dock: study profile, flashcards, practice checks */
 .lh-root .slp-assistant-panel .slp-learn-dock {
   display: flex;
   flex-direction: column;
@@ -2565,7 +2565,6 @@ html.lh-electron[data-lh-platform="darwin"] .lh-root .cm-status-bar {
 .lh-root .slp-learn-outcome[data-tone="error"] { color: var(--lh-error, var(--destructive)); }
 
 .lh-root .slp-learn-input,
-.lh-root .slp-learn-select,
 .lh-root .slp-learn-textarea {
   box-sizing: border-box;
   width: 100%;
@@ -2590,7 +2589,6 @@ html.lh-electron[data-lh-platform="darwin"] .lh-root .cm-status-bar {
 .lh-root .slp-learn-pill:focus-visible,
 .lh-root .slp-learn-offer button:focus-visible,
 .lh-root .slp-learn-input:focus-visible,
-.lh-root .slp-learn-select:focus-visible,
 .lh-root .slp-learn-textarea:focus-visible,
 .lh-root .slp-learn-draft input:focus-visible {
   outline: 2px solid var(--primary);
