@@ -4,6 +4,8 @@
  * Usage:
  *   node scripts/install-plugin.mjs <plugin-folder-or-id> [target-plugins-directory]
  *
+ * Without a target it installs into ~/.config/LearnHarness-forked/data/plugins, creating it if missing.
+ *
  * Example:
  *   node scripts/install-plugin.mjs shelldesk
  *   node scripts/install-plugin.mjs shelldesk /path/to/learnharness/data/plugins
@@ -16,27 +18,8 @@ import { fileURLToPath } from "node:url";
 const __dirname = path.dirname(fileURLToPath(import.meta.url));
 const repoRoot = path.resolve(__dirname, "..");
 
-function findDefaultPluginsDirectories() {
-  const dirs = [];
-  if (process.env.LEARNHARNESS_PLUGINS_DIR && fs.existsSync(process.env.LEARNHARNESS_PLUGINS_DIR)) {
-    dirs.push(process.env.LEARNHARNESS_PLUGINS_DIR);
-  }
-  const configDir = path.join(os.homedir(), ".config", "LearnHarness", "data", "plugins");
-  if (fs.existsSync(configDir)) {
-    dirs.push(configDir);
-  }
-  if (process.env.LEARNHARNESS_PATH) {
-    const candidate = path.join(process.env.LEARNHARNESS_PATH, "data", "plugins");
-    if (fs.existsSync(candidate) && !dirs.includes(candidate)) dirs.push(candidate);
-  }
-  const relativeSibling = path.resolve(repoRoot, "..", "learnharness", "data", "plugins");
-  if (fs.existsSync(relativeSibling) && !dirs.includes(relativeSibling)) dirs.push(relativeSibling);
-
-  const defaultJoel = "/home/joel/Documents/learnharness/data/plugins";
-  if (fs.existsSync(defaultJoel) && !dirs.includes(defaultJoel)) dirs.push(defaultJoel);
-
-  return dirs;
-}
+/** Where the LearnHarness-forked desktop app loads plugins from (Electron userData/data/plugins). */
+const DEFAULT_PLUGINS_DIR = path.join(os.homedir(), ".config", "LearnHarness-forked", "data", "plugins");
 
 function resolvePluginDir(input) {
   const direct = path.resolve(input);
@@ -168,19 +151,11 @@ if (args.length === 0 || args[0] === "--help" || args[0] === "-h") {
 }
 
 const pluginArg = args[0];
-const targetDirs = args[1] ? [args[1]] : findDefaultPluginsDirectories();
-
-if (targetDirs.length === 0) {
-  console.error("Error: Could not automatically locate LearnHarness 'data/plugins' directory.");
-  console.error("Please supply it as the second argument, e.g.:");
-  console.error("  node scripts/install-plugin.mjs shelldesk /path/to/learnharness/data/plugins");
-  process.exit(1);
-}
+const targetDir = args[1] ?? DEFAULT_PLUGINS_DIR;
+if (!args[1]) fs.mkdirSync(targetDir, { recursive: true });
 
 try {
-  for (const dir of targetDirs) {
-    installPlugin(pluginArg, dir);
-  }
+  installPlugin(pluginArg, targetDir);
 } catch (err) {
   console.error(`✖ [install error] ${err.message}`);
   process.exit(1);

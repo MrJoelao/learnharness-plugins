@@ -30,7 +30,7 @@ Per validare un plugin, creare un nuovo plugin o installarne uno in LearnHarness
 ```bash
 npm run validate <id>
 npm run create:plugin <id> "Nome" -- --template=lab
-npm run install:plugin <id> [/percorso/a/learnharness/data/plugins]
+npm run install:plugin <id> [/percorso/a/data/plugins]   # predefinito: ~/.config/LearnHarness-forked/data/plugins
 ```
 
 Il template può essere `lab`, `library` o `tool`. Prima di scrivere codice conviene leggere `docs/plugin-authoring.md`.
