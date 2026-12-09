@@ -2371,7 +2371,7 @@ html.lh-electron[data-lh-platform="darwin"] .lh-root .cm-status-bar {
 .lh-root .slp-assistant-panel .slp-assistant-hint[hidden] { display: none; }
 
 .lh-root .slp-assistant-panel .slp-assistant-hint button {
-  border: 0;
+  border: 1px solid transparent;
   background: transparent;
   color: inherit;
   font: inherit;
@@ -2395,8 +2395,8 @@ html.lh-electron[data-lh-platform="darwin"] .lh-root .cm-status-bar {
 }
 
 .lh-root .slp-assistant-panel .slp-assistant-hint button:focus-visible {
-  outline: 2px solid var(--primary);
-  outline-offset: -2px;
+  outline: none;
+  border-color: color-mix(in srgb, var(--foreground) 25%, var(--border));
 }
 
 .lh-root.slp-assistant-context-dialog {

@@ -352,3 +352,27 @@ test("learning-get-summary combines graph and profile into capped, redacted lear
   assert.equal(empty.text, "");
   assert.equal((await missing.call("learning-get-summary", { workspaceId: "../x" })).ok, false);
 });
+
+test("profile-reset-all wins over a running worker and an update scheduled while it waits", async () => {
+  const oldDelta = { practiced: ["concetto-vecchio"], mastered: [], misconceptions: [], resolved: [] };
+  const releases: Array<() => void> = [];
+  const workers: Pick<AssistantWorkers, "runSpec"> = {
+    runSpec: () => new Promise((resolve) => releases.push(() => resolve(oldDelta))),
+  };
+  const s = await learningSetup({ workers, debounceMs: 5 });
+  const tick = (ms: number) => new Promise((resolve) => setTimeout(resolve, ms));
+  await s.call("learning-record-resolved", { workspaceId: "wsA", command: "ls", excerpt: "" });
+  void s.service.flushProfile("wsA");
+  while (releases.length < 1) await tick(1);
+  const reset = s.call("profile-reset-all", {});
+  await s.call("learning-record-resolved", { workspaceId: "wsA", command: "chmod +x run.sh", excerpt: "" });
+  await tick(20);
+  releases[0]?.();
+  while (releases.length < 2) await tick(1);
+  await tick(20);
+  releases[1]?.();
+  assert.deepEqual(await reset, { ok: true });
+  await s.service.flushProfile("wsA");
+  const profile = await profileOf(s.dataDirectory, "wsA");
+  assert.deepEqual(profile.concepts.map((c) => c.label), []);
+});
