@@ -1446,6 +1446,167 @@
   cursor: not-allowed;
 }
 
+.lh-root .slp-assistant-context-btn {
+  position: relative;
+}
+
+.lh-root .slp-assistant-context-btn[data-empty="true"] {
+  opacity: 0.6;
+}
+
+.lh-root .slp-assistant-panel .copilot-btn-mode {
+  position: relative;
+  flex: 0 0 24px;
+  width: 24px;
+  padding: 0;
+  justify-content: center;
+}
+
+.lh-root .slp-assistant-panel .copilot-btn-mode:hover:not(:disabled):not([aria-disabled="true"]) .slp-assistant-mode-icon.is-active {
+  color: var(--foreground);
+}
+
+.lh-root .slp-assistant-panel .copilot-btn-mode .slp-assistant-mode-icon svg {
+  width: 14px;
+  height: 14px;
+}
+
+.lh-root .slp-assistant-tip {
+  position: absolute;
+  z-index: 5;
+  box-sizing: border-box;
+  width: max-content;
+  max-width: min(240px, calc(100% - 16px));
+  padding: 8px 12px;
+  border: 1px solid var(--border);
+  border-radius: var(--radius-md, 8px);
+  background: var(--background);
+  color: var(--muted-foreground);
+  font-family: var(--font-sans);
+  font-size: var(--text-xs, 11px);
+  line-height: 1.4;
+  opacity: 0;
+  translate: 0 4px;
+  visibility: hidden;
+  pointer-events: none;
+  transition: opacity 150ms ease, translate 150ms cubic-bezier(0.16, 1, 0.3, 1), visibility 0s linear 150ms;
+}
+
+.lh-root .slp-assistant-tip.is-visible {
+  opacity: 1;
+  translate: 0 0;
+  visibility: visible;
+  transition: opacity 150ms ease, translate 150ms cubic-bezier(0.16, 1, 0.3, 1), visibility 0s;
+}
+
+.lh-root .slp-assistant-tip-title {
+  color: var(--foreground);
+  font-weight: 600;
+}
+
+@media (prefers-reduced-motion: reduce) {
+  .lh-root .slp-assistant-tip,
+  .lh-root .slp-assistant-tip.is-visible {
+    transition: none;
+    translate: 0 0;
+  }
+}
+
+.lh-root .slp-assistant-toolbar-start {
+  display: flex;
+  align-items: center;
+  gap: 4px;
+  margin-right: auto;
+}
+
+.lh-root .slp-assistant-toolbar-actions {
+  display: flex;
+  align-items: center;
+  gap: 4px;
+  max-width: 0;
+  overflow: hidden;
+  visibility: hidden;
+  transition: max-width 260ms cubic-bezier(0.16, 1, 0.3, 1), visibility 0s linear 260ms;
+}
+
+.lh-root .slp-assistant-toolbar-actions > .slp-assistant-close {
+  flex: 0 0 32px;
+  opacity: 0;
+  scale: 0.5;
+  transition: opacity 160ms ease, scale 260ms cubic-bezier(0.16, 1, 0.3, 1), background-color 150ms ease, color 150ms ease;
+}
+
+.lh-root .slp-assistant-more {
+  transition: opacity 160ms ease, scale 260ms cubic-bezier(0.16, 1, 0.3, 1), width 260ms cubic-bezier(0.16, 1, 0.3, 1), background-color 150ms ease, color 150ms ease;
+}
+
+.lh-root .slp-assistant-panel.slp-assistant-fullscreen:not(.slp-exiting-fullscreen) .slp-assistant-more {
+  width: 0;
+  opacity: 0;
+  scale: 0.5;
+  overflow: hidden;
+  visibility: hidden;
+  pointer-events: none;
+  transition: opacity 120ms ease, scale 200ms ease, width 260ms cubic-bezier(0.16, 1, 0.3, 1), visibility 0s linear 260ms;
+}
+
+.lh-root .slp-assistant-panel.slp-assistant-fullscreen:not(.slp-exiting-fullscreen) .slp-assistant-toolbar-actions {
+  max-width: 68px;
+  visibility: visible;
+  transition: max-width 260ms cubic-bezier(0.16, 1, 0.3, 1), visibility 0s;
+}
+
+.lh-root .slp-assistant-panel.slp-assistant-fullscreen:not(.slp-exiting-fullscreen) .slp-assistant-toolbar-actions > .slp-assistant-close {
+  opacity: 1;
+  scale: 1;
+}
+
+.lh-root .slp-assistant-panel.slp-assistant-fullscreen:not(.slp-exiting-fullscreen) .slp-assistant-toolbar-actions > .slp-assistant-close:nth-child(1) { transition-delay: 60ms; }
+.lh-root .slp-assistant-panel.slp-assistant-fullscreen:not(.slp-exiting-fullscreen) .slp-assistant-toolbar-actions > .slp-assistant-close:nth-child(2) { transition-delay: 100ms; }
+
+@media (prefers-reduced-motion: reduce) {
+  .lh-root .slp-assistant-toolbar-actions,
+  .lh-root .slp-assistant-toolbar-actions > .slp-assistant-close,
+  .lh-root .slp-assistant-more {
+    transition: none !important;
+  }
+}
+
+.lh-root .slp-assistant-mode-icon {
+  position: absolute;
+  inset: 0;
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  opacity: 0;
+  rotate: -90deg;
+  scale: 0.5;
+  transition: opacity 180ms ease, rotate 260ms cubic-bezier(0.16, 1, 0.3, 1), scale 260ms cubic-bezier(0.16, 1, 0.3, 1);
+  pointer-events: none;
+}
+
+.lh-root .slp-assistant-mode-icon.is-active {
+  opacity: 1;
+  rotate: 0deg;
+  scale: 1;
+}
+
+.lh-root .slp-assistant-mode-icon:not(.is-active) {
+  rotate: 90deg;
+}
+
+@media (prefers-reduced-motion: reduce) {
+  .lh-root .slp-assistant-mode-icon {
+    transition: opacity 1ms;
+    rotate: 0deg;
+    scale: 1;
+  }
+}
+
+.lh-root .slp-assistant-context-btn.is-open {
+  background: var(--accent);
+}
+
 .lh-root .slp-assistant-open-btn[hidden] {
   display: none;
 }

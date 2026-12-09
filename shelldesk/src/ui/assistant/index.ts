@@ -52,6 +52,22 @@ const ICON_COPY =
   '<svg width="12" height="12" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><rect width="14" height="14" x="8" y="8" rx="2"/><path d="M4 16c-1.1 0-2-.9-2-2V4c0-1.1.9-2 2-2h10c1.1 0 2 .9 2 2"/></svg>';
 const ICON_CHECK =
   '<svg width="12" height="12" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M20 6 9 17l-5-5"/></svg>';
+const ICON_ATTRS = 'width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"';
+
+const MODE_ICONS: Record<AssistantPedagogicalMode, string> = {
+  socratic: `<svg ${ICON_ATTRS}><path d="M21.42 10.922a1 1 0 0 0-.019-1.838L12.83 5.18a2 2 0 0 0-1.66 0L2.6 9.08a1 1 0 0 0 0 1.832l8.57 3.908a2 2 0 0 0 1.66 0z"/><path d="M22 10v6"/><path d="M6 12.5V16a6 3 0 0 0 12 0v-3.5"/></svg>`,
+  copilot: `<svg ${ICON_ATTRS}><path d="M4 14a1 1 0 0 1-.78-1.63l9.9-10.2a.5.5 0 0 1 .86.46l-1.92 6.02A1 1 0 0 0 13 10h7a1 1 0 0 1 .78 1.63l-9.9 10.2a.5.5 0 0 1-.86-.46l1.92-6.02A1 1 0 0 0 11 14z"/></svg>`,
+};
+
+const MORE_ICON = `<svg ${ICON_ATTRS}><circle cx="12" cy="5" r="1"/><circle cx="12" cy="12" r="1"/><circle cx="12" cy="19" r="1"/></svg>`;
+
+const MODE_DESCRIPTIONS: Record<AssistantPedagogicalMode, string> = {
+  socratic: "Ti guida con domande e piccoli esperimenti da provare nel terminale, senza darti subito la soluzione.",
+  copilot: "Risponde subito con comandi e aiuto operativo, senza domande guida.",
+};
+
+const CONTEXT_ICON = `<svg ${ICON_ATTRS}><path d="M12.83 2.18a2 2 0 0 0-1.66 0L2.6 6.08a1 1 0 0 0 0 1.83l8.58 3.91a2 2 0 0 0 1.66 0l8.58-3.9a1 1 0 0 0 0-1.83z"/><path d="m22 17.65-9.17 4.16a2 2 0 0 1-1.66 0L2 17.65"/><path d="m22 12.65-9.17 4.16a2 2 0 0 1-1.66 0L2 12.65"/></svg>`;
+
 const CLEAR_ARM_MS = 4000;
 const STICK_TO_BOTTOM_PX = 48;
 
@@ -157,7 +173,40 @@ export function mountAssistant(
   clearConfirm.textContent = "Cancella chat?";
   clearConfirm.hidden = true;
 
-  toolbar.append(clearConfirm, clearButton, fullscreenButton, closeButton);
+  const contextHost = document.createElement("button");
+  contextHost.type = "button";
+  contextHost.className = "slp-assistant-close slp-assistant-context-btn lh-no-drag";
+  contextHost.innerHTML = CONTEXT_ICON;
+
+  const modeHost = document.createElement("button");
+  modeHost.type = "button";
+  modeHost.className = "copilot-composer-chip copilot-btn-mode lh-no-drag";
+  const modeIcons = new Map<AssistantPedagogicalMode, HTMLElement>();
+  for (const mode of ASSISTANT_PEDAGOGICAL_MODES) {
+    const icon = document.createElement("span");
+    icon.className = "slp-assistant-mode-icon";
+    icon.innerHTML = MODE_ICONS[mode.value];
+    modeIcons.set(mode.value, icon);
+    modeHost.appendChild(icon);
+  }
+
+  const moreButton = document.createElement("button");
+  moreButton.type = "button";
+  moreButton.className = "slp-assistant-close slp-assistant-more lh-no-drag";
+  moreButton.setAttribute("aria-label", "Altre azioni");
+  moreButton.title = "Altre azioni";
+  moreButton.setAttribute("aria-haspopup", "menu");
+  moreButton.innerHTML = MORE_ICON;
+
+  const toolbarActions = document.createElement("div");
+  toolbarActions.className = "slp-assistant-toolbar-actions lh-no-drag";
+  toolbarActions.append(contextHost, clearButton);
+
+  const toolbarStart = document.createElement("div");
+  toolbarStart.className = "slp-assistant-toolbar-start lh-no-drag";
+  toolbarStart.append(moreButton, toolbarActions, clearConfirm);
+
+  toolbar.append(toolbarStart, fullscreenButton, closeButton);
   root.appendChild(toolbar);
 
   const modelHost = document.createElement("button");
@@ -177,22 +226,6 @@ export function mountAssistant(
   thinkingLabel.className = "copilot-chip-label";
   const thinkingChevron = createChipChevron();
   thinkingHost.append(thinkingLabel, thinkingChevron);
-
-  const modeHost = document.createElement("button");
-  modeHost.type = "button";
-  modeHost.className = "copilot-composer-chip copilot-btn-mode lh-no-drag";
-  modeHost.setAttribute("aria-label", "Modalità didattica");
-  const modeLabel = document.createElement("span");
-  modeLabel.className = "copilot-chip-label";
-  const modeChevron = createChipChevron();
-  modeHost.append(modeLabel, modeChevron);
-
-  const contextHost = document.createElement("button");
-  contextHost.type = "button";
-  contextHost.className = "copilot-composer-chip copilot-btn-context lh-no-drag";
-  const contextLabel = document.createElement("span");
-  contextLabel.className = "copilot-chip-label";
-  contextHost.append(contextLabel, createChipChevron());
 
   let contextSettings: AssistantContextSettings = {
     includePdf: initialPreferences?.includePdf ?? DEFAULT_ASSISTANT_CONTEXT_SETTINGS.includePdf,
@@ -249,7 +282,7 @@ export function mountAssistant(
   composerSurface.append(composerInput, composerActions);
   const composerFooter = document.createElement("div");
   composerFooter.className = "copilot-composer-footer lh-no-drag";
-  composerFooter.append(modelHost, thinkingHost, modeHost, contextHost);
+  composerFooter.append(modelHost, thinkingHost, modeHost);
   const contextBody = document.createElement("div");
   contextBody.className = "slp-assistant-context-body";
   const contextPanel = document.createElement("div");
@@ -404,19 +437,55 @@ export function mountAssistant(
 
   modeHost.addEventListener("click", () => {
     if (busy || modeHost.getAttribute("aria-disabled") === "true") return;
-    ctx.ui.openMenu(modeHost, {
-      label: "Modalità didattica",
-      preferredSide: "up",
-      items: ASSISTANT_PEDAGOGICAL_MODES.map((mode) => ({
-        key: mode.value,
-        label: mode.label,
-        onSelect: () => {
-          contextSettings = { ...contextSettings, pedagogicalMode: mode.value };
-          syncModelControls();
-          publishPreferences();
-          onContextSettingsChange?.(contextSettings);
-        },
-      })),
+    const index = ASSISTANT_PEDAGOGICAL_MODES.findIndex((mode) => mode.value === contextSettings.pedagogicalMode);
+    const next = ASSISTANT_PEDAGOGICAL_MODES[(index + 1) % ASSISTANT_PEDAGOGICAL_MODES.length]!;
+    contextSettings = { ...contextSettings, pedagogicalMode: next.value };
+    syncModelControls();
+    publishPreferences();
+    onContextSettingsChange?.(contextSettings);
+  }, { signal: widgetSignal });
+
+  const modeTip = document.createElement("div");
+  modeTip.className = "slp-assistant-tip";
+  modeTip.id = "slp-assistant-mode-tip";
+  modeTip.setAttribute("role", "tooltip");
+  const modeTipTitle = document.createElement("div");
+  modeTipTitle.className = "slp-assistant-tip-title";
+  const modeTipBody = document.createElement("div");
+  modeTipBody.className = "slp-assistant-tip-body";
+  modeTip.append(modeTipTitle, modeTipBody);
+  root.appendChild(modeTip);
+  modeHost.setAttribute("aria-describedby", modeTip.id);
+
+  let modeTipTimer: ReturnType<typeof setTimeout> | undefined;
+  const showModeTip = (delay: number): void => {
+    clearTimeout(modeTipTimer);
+    modeTipTimer = setTimeout(() => {
+      const rootRect = root.getBoundingClientRect();
+      const buttonRect = modeHost.getBoundingClientRect();
+      const maxLeft = Math.max(8, rootRect.width - modeTip.offsetWidth - 8);
+      modeTip.style.left = `${Math.min(Math.max(8, buttonRect.left - rootRect.left - 8), maxLeft)}px`;
+      modeTip.style.bottom = `${rootRect.bottom - buttonRect.top + 8}px`;
+      modeTip.classList.add("is-visible");
+    }, delay);
+  };
+  const hideModeTip = (): void => {
+    clearTimeout(modeTipTimer);
+    modeTip.classList.remove("is-visible");
+  };
+  modeHost.addEventListener("pointerenter", () => showModeTip(350), { signal: widgetSignal });
+  modeHost.addEventListener("pointerleave", hideModeTip, { signal: widgetSignal });
+  modeHost.addEventListener("focus", () => showModeTip(0), { signal: widgetSignal });
+  modeHost.addEventListener("blur", hideModeTip, { signal: widgetSignal });
+
+  moreButton.addEventListener("click", () => {
+    ctx.ui.openMenu(moreButton, {
+      label: "Altre azioni",
+      preferredSide: "down",
+      items: [
+        { key: "context", label: "Contesto inviato", onSelect: () => contextHost.click() },
+        { key: "clear", label: "Cancella chat", disabled: clearButton.getAttribute("aria-disabled") === "true", onSelect: () => clearButton.click() },
+      ],
     }, { signal: widgetSignal });
   }, { signal: widgetSignal });
 
@@ -871,9 +940,10 @@ export function mountAssistant(
     const key = JSON.stringify([sources, notices, learningItems]);
     if (key === contextPreviewKey) return;
     contextPreviewKey = key;
-    contextLabel.textContent = assistantContextChipLabel(sources);
+    const label = assistantContextChipLabel(sources);
+    contextHost.dataset.empty = String(sources.length === 0);
     contextHost.title = [...sources, ...notices].join("\n") || "Nessuna fonte verrà inviata con la prossima domanda.";
-    contextHost.setAttribute("aria-label", `${contextLabel.textContent}. Mostra il contesto inviato all'assistente`);
+    contextHost.setAttribute("aria-label", `${label}. Mostra il contesto inviato all'assistente`);
     const sections: HTMLElement[] = [];
     if (!sources.length) {
       const empty = document.createElement("p");
@@ -1116,9 +1186,14 @@ export function mountAssistant(
     modelLabel.textContent = modelValue?.id ?? "Modello";
     modelHost.title = modelValue ? `${modelValue.provider} · ${modelValue.id}` : "Seleziona modello";
     modelHost.setAttribute("aria-disabled", String(!catalog || busy));
-    const activeMode = ASSISTANT_PEDAGOGICAL_MODES.find((mode) => mode.value === contextSettings.pedagogicalMode);
-    modeLabel.textContent = activeMode?.label ?? "";
-    modeHost.title = `Modalità didattica: ${modeLabel.textContent}`;
+    const activeIndex = Math.max(0, ASSISTANT_PEDAGOGICAL_MODES.findIndex((mode) => mode.value === contextSettings.pedagogicalMode));
+    const activeMode = ASSISTANT_PEDAGOGICAL_MODES[activeIndex]!;
+    const nextMode = ASSISTANT_PEDAGOGICAL_MODES[(activeIndex + 1) % ASSISTANT_PEDAGOGICAL_MODES.length]!;
+    for (const [value, icon] of modeIcons) icon.classList.toggle("is-active", value === activeMode.value);
+    modeHost.dataset.mode = activeMode.value;
+    modeTipTitle.textContent = `Modalità ${activeMode.label}`;
+    modeTipBody.textContent = MODE_DESCRIPTIONS[activeMode.value];
+    modeHost.setAttribute("aria-label", `Modalità ${activeMode.label}. Clicca per passare a ${nextMode.label}`);
     modeHost.setAttribute("aria-disabled", String(busy));
     thinkingLabel.textContent = thinkingValue ?? "off";
     const selected = catalog?.models.find((model) => model.provider === modelValue?.provider && model.id === modelValue?.id);
@@ -1136,6 +1211,7 @@ export function mountAssistant(
     unsubscribeContextEvents?.();
     clearTimeout(refreshTimer);
     clearTimeout(clearArmTimer);
+    clearTimeout(modeTipTimer);
     fullscreenPortal?.dispose();
     widgetAc.abort();
     unsubscribe();
