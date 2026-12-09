@@ -1,19 +1,8 @@
 /**
- * Active-learning backend: learner context, profile updates, lab checks and flashcards.
- * Every handler validates `workspaceId` and answers `{ ok: true, ... } | { ok: false, error }`.
+ * Active-learning backend: learner context, profile updates and lab checks.
+ * Workspace handlers validate `workspaceId`; every handler answers `{ ok: true, ... } | { ok: false, error }`.
  */
 import type { PluginBackendContext } from "learnharness-plugin-api";
-import { randomUUID } from "node:crypto";
-import {
-  buildFlashcardPrompt,
-  FLASHCARD_WORKER,
-  mergeApproved,
-  parseFlashcardFile,
-  parseFlashcardResult,
-  toMarkdown,
-  type FlashcardOrigin,
-  type FlashcardTrigger,
-} from "../core/flashcards.ts";
 import { parseLabCheck, type LabCheck, type LabCheckOutcome } from "../core/lab-checks.ts";
 import {
   applyLabCheckEvent,
@@ -32,7 +21,7 @@ import { redactSensitiveText } from "../core/redact.ts";
 import { isSafeId } from "../core/safe-id.ts";
 import type { AssistantWorkers } from "./assistant-workers.ts";
 import { runLabCheck, type TargetExec } from "./lab-check-runner.ts";
-import { deleteProfile, readProfile, updateFlashcards, updateProfile } from "./learning-store.ts";
+import { deleteAllProfiles, readProfile, updateProfile } from "./learning-store.ts";
 import { executeTargetCommand } from "./target-exec.ts";
 
 const LEARNER_CONTEXT_MAX_CHARS = 1_500;
@@ -73,25 +62,6 @@ function fieldsOf(raw: unknown): Fields {
 
 function optionalString(value: unknown): string | undefined {
   return typeof value === "string" && value.trim() ? value.trim() : undefined;
-}
-
-function parseTrigger(raw: unknown): { trigger: FlashcardTrigger; origin: FlashcardOrigin } | null {
-  if (!isFields(raw)) return null;
-  if (raw.kind === "lab-check-passed") {
-    const check = parseLabCheck(raw.check);
-    return check ? { trigger: { kind: "lab-check-passed", check }, origin: { kind: "lab-check", ref: check.id } } : null;
-  }
-  if (raw.kind === "resolved-error" && typeof raw.command === "string" && typeof raw.excerpt === "string" && raw.command.trim()) {
-    const command = redactSensitiveText(raw.command).slice(0, 300);
-    return {
-      trigger: { kind: "resolved-error", command, excerpt: redactSensitiveText(raw.excerpt).slice(0, 2_000) },
-      origin: { kind: "resolved-error", ref: command },
-    };
-  }
-  if (raw.kind === "request" && typeof raw.topic === "string" && raw.topic.trim()) {
-    return { trigger: { kind: "request", topic: redactSensitiveText(raw.topic).slice(0, 200) }, origin: { kind: "manual" } };
-  }
-  return null;
 }
 
 export function registerLearningHandlers(
@@ -217,16 +187,14 @@ export function registerLearningHandlers(
       return { ok: true, ...learnerContext(profile.value) };
     })),
 
-    ctx.handle("profile-get", forWorkspace(async (_input, workspaceId) => {
-      const profile = await readProfile(dataDirectory, workspaceId, now());
-      return profile.ok ? { ok: true, profile: profile.value } : { ok: false, error: profile.error };
-    })),
-
-    ctx.handle("profile-reset", forWorkspace(async (_input, workspaceId) => {
-      queued.delete(workspaceId);
-      const deleted = await deleteProfile(dataDirectory, workspaceId);
+    ctx.handle("profile-reset-all", async () => {
+      queued.clear();
+      for (const timer of timers.values()) clearTimeout(timer);
+      timers.clear();
+      await Promise.all(flights.values());
+      const deleted = await deleteAllProfiles(dataDirectory);
       return deleted.ok ? { ok: true } : { ok: false, error: deleted.error };
-    })),
+    }),
 
     ctx.handle("learning-record-resolved", forWorkspace((input, workspaceId) => {
       const command = optionalString(input.command);
@@ -244,26 +212,6 @@ export function registerLearningHandlers(
       const check = parseLabCheck(input.check);
       if (!check) return { ok: false, error: "Verifica non valida." };
       return { ok: true, outcome: await runCheck(check, { workspaceId, containerId: optionalString(input.containerId) }) };
-    })),
-
-    ctx.handle("flashcards-propose", forWorkspace(async (input) => {
-      const parsed = parseTrigger(input.trigger);
-      if (!parsed) return { ok: false, error: "Richiesta di flashcard non valida." };
-      const raw = await deps.workers.runSpec(FLASHCARD_WORKER, buildFlashcardPrompt(parsed.trigger));
-      const drafts = parseFlashcardResult(raw, parsed.origin, now(), randomUUID);
-      return drafts
-        ? { ok: true, drafts }
-        : { ok: false, error: "Nessuna flashcard generata: modello economico non disponibile o risposta non valida." };
-    })),
-
-    ctx.handle("flashcards-save", forWorkspace(async (input, workspaceId) => {
-      const at = now();
-      const approved = parseFlashcardFile({ version: 1, workspaceId, updatedAt: at, cards: input.cards });
-      if (!approved || approved.cards.length === 0) return { ok: false, error: "Flashcard non valide." };
-      const saved = await updateFlashcards(dataDirectory, workspaceId, at, (file) => mergeApproved(file, approved.cards, at));
-      return saved.ok
-        ? { ok: true, count: saved.value.cards.length, markdown: toMarkdown(saved.value) }
-        : { ok: false, error: saved.error };
     })),
   ];
 

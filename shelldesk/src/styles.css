@@ -1835,7 +1835,8 @@
   font-family: var(--font-sans);
 }
 
-.lh-root.shelldesk-settings-root .slp-settings-prompt {
+.lh-root.shelldesk-settings-root .slp-settings-prompt,
+.lh-root.shelldesk-settings-root .slp-settings-profile {
   display: flex;
   flex-direction: column;
   gap: 8px;
@@ -1843,6 +1844,7 @@
 }
 
 .lh-root.shelldesk-settings-root .slp-settings-label {
+  margin: 0;
   color: var(--foreground);
   font-size: var(--text-base);
   font-weight: 600;
@@ -2429,41 +2431,7 @@ html.lh-electron[data-lh-platform="darwin"] .lh-root .cm-status-bar {
 
 .lh-root .slp-assistant-panel .slp-assistant-context-notices { color: var(--lh-warning, var(--muted-foreground)); }
 
-/* Learning dock: study profile, flashcards, practice checks */
-.lh-root .slp-assistant-panel .slp-learn-dock {
-  display: flex;
-  flex-direction: column;
-  gap: 4px;
-  max-height: 40%;
-  overflow-y: auto;
-  padding: 4px 12px;
-  border-top: 1px solid color-mix(in srgb, var(--border) 45%, transparent);
-  color: var(--muted-foreground);
-  font-size: var(--text-xs);
-}
-
-.lh-root .slp-learn-section > summary {
-  padding: 4px 0;
-  cursor: pointer;
-}
-
-.lh-root .slp-learn-body,
-.lh-root .slp-learn-list,
-.lh-root .slp-learn-drafts,
-.lh-root .slp-learn-draft,
-.lh-root .slp-learn-card {
-  display: flex;
-  flex-direction: column;
-  gap: 8px;
-}
-
-.lh-root .slp-learn-body {
-  padding: 8px;
-  border: 1px solid var(--border);
-  border-radius: var(--radius-sm);
-  background: var(--background);
-}
-
+/* Lab check cards, shown among the assistant messages */
 .lh-root .slp-learn-checks {
   display: flex;
   flex-direction: column;
@@ -2474,6 +2442,9 @@ html.lh-electron[data-lh-platform="darwin"] .lh-root .cm-status-bar {
 .lh-root .slp-learn-checks:empty { display: none; }
 
 .lh-root .slp-learn-card {
+  display: flex;
+  flex-direction: column;
+  gap: 8px;
   padding: 12px;
   border: 1px solid var(--border);
   border-radius: var(--radius-lg);
@@ -2482,15 +2453,13 @@ html.lh-electron[data-lh-platform="darwin"] .lh-root .cm-status-bar {
   font-size: var(--text-sm);
 }
 
-.lh-root .slp-learn-card-title,
-.lh-root .slp-learn-list-title {
+.lh-root .slp-learn-card-title {
   margin: 0;
   font-size: var(--text-sm);
   font-weight: 600;
 }
 
 .lh-root .slp-learn-card p,
-.lh-root .slp-learn-empty,
 .lh-root .slp-learn-hint {
   margin: 0;
   overflow-wrap: anywhere;
@@ -2503,12 +2472,6 @@ html.lh-electron[data-lh-platform="darwin"] .lh-root .cm-status-bar {
   background: var(--muted);
   font-family: var(--font-mono, monospace);
   font-size: var(--text-xs);
-  overflow-wrap: anywhere;
-}
-
-.lh-root .slp-learn-list ul {
-  margin: 0;
-  padding-left: 16px;
   overflow-wrap: anywhere;
 }
 
@@ -2534,63 +2497,12 @@ html.lh-electron[data-lh-platform="darwin"] .lh-root .cm-status-bar {
 .lh-root .slp-learn-pill--primary { border-color: var(--primary); background: var(--primary); color: var(--primary-foreground); }
 .lh-root .slp-learn-pill--primary:hover:not(:disabled) { background: var(--primary); opacity: 0.9; }
 .lh-root .slp-learn-pill--quiet { border-color: transparent; background: transparent; color: var(--muted-foreground); }
-.lh-root .slp-learn-pill--danger[data-confirming="true"] { border-color: var(--lh-error, var(--destructive)); color: var(--lh-error, var(--destructive)); }
-
-.lh-root .slp-learn-offer {
-  --pill: 28px;
-  display: flex;
-  align-items: center;
-  gap: 4px;
-  max-width: 100%;
-  border: 1px solid var(--border);
-  background: var(--muted);
-  color: var(--foreground);
-}
-
-.lh-root .slp-learn-offer[hidden] { display: none; }
-
-.lh-root .slp-learn-offer button {
-  border: 0;
-  background: transparent;
-  color: inherit;
-  font: inherit;
-  cursor: pointer;
-}
-
-.lh-root .slp-learn-offer-label { min-width: 0; padding: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
-.lh-root .slp-learn-offer-close { flex: none; width: 24px; height: 24px; padding: 0; line-height: 1; }
 
 .lh-root .slp-learn-outcome[data-tone="success"] { color: var(--lh-success, var(--foreground)); }
 .lh-root .slp-learn-outcome[data-tone="warning"] { color: var(--lh-warning, var(--foreground)); }
 .lh-root .slp-learn-outcome[data-tone="error"] { color: var(--lh-error, var(--destructive)); }
 
-.lh-root .slp-learn-input,
-.lh-root .slp-learn-textarea {
-  box-sizing: border-box;
-  width: 100%;
-  padding: 4px 8px;
-  border: 1px solid var(--border);
-  border-radius: var(--radius-sm);
-  background: var(--background);
-  color: var(--foreground);
-  font: inherit;
-  font-size: var(--text-xs);
-}
-
-.lh-root .slp-learn-textarea { resize: vertical; }
-
-.lh-root .slp-learn-draft-head {
-  display: flex;
-  align-items: center;
-  gap: 4px;
-}
-
-.lh-root .slp-learn-section > summary:focus-visible,
-.lh-root .slp-learn-pill:focus-visible,
-.lh-root .slp-learn-offer button:focus-visible,
-.lh-root .slp-learn-input:focus-visible,
-.lh-root .slp-learn-textarea:focus-visible,
-.lh-root .slp-learn-draft input:focus-visible {
+.lh-root .slp-learn-pill:focus-visible {
   outline: 2px solid var(--primary);
   outline-offset: 2px;
 }

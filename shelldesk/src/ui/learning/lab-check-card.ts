@@ -11,7 +11,6 @@ export interface LabCheckCardOptions {
   signal: AbortSignal;
   /** Runs the verification; resolves to the outcome or an error message. */
   run(): Promise<{ ok: true; outcome: LabCheckOutcome } | { ok: false; error: string }>;
-  onOutcome?(outcome: LabCheckOutcome): void;
 }
 
 export interface PendingApproval {
@@ -65,10 +64,7 @@ export function createLabCheckCard(options: LabCheckCardOptions): LabCheckCard {
     outcomeEl.dataset.tone = view.tone;
     outcomeEl.textContent = view.text;
   };
-  const showOutcome = (outcome: LabCheckOutcome) => {
-    show(describeOutcome(outcome));
-    options.onOutcome?.(outcome);
-  };
+  const showOutcome = (outcome: LabCheckOutcome) => show(describeOutcome(outcome));
 
   const verify = pillButton("Verifica", () => {
     if (busy) return;

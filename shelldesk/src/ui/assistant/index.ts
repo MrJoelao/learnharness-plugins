@@ -21,7 +21,7 @@ import type { SessionId } from "../../types/terminal.ts";
 import { confirmAction } from "../confirm-action.ts";
 import { mountFullscreenPortal } from "../fullscreen-portal.ts";
 import type { Reply } from "../../core/learning-view.ts";
-import { mountLearningDock } from "../learning/learning-dock.ts";
+import { mountLabCheckCards } from "../learning/lab-check-cards.ts";
 
 interface TerminalCommandTarget {
   getSessionId(): SessionId | null;
@@ -263,19 +263,15 @@ export function mountAssistant(
   const widgetAc = new AbortController();
   const widgetSignal = AbortSignal.any ? AbortSignal.any([signal, widgetAc.signal]) : signal;
 
-  const learning = workspaceId === undefined ? null : mountLearningDock({
+  const labChecks = workspaceId === undefined ? null : mountLabCheckCards({
     ctx,
     signal,
     workspaceId,
     getSessionId: () => agentSessionId,
     getContainerId: () => getTargetContainerId?.(),
-    sendPrompt: (prompt) => send(prompt),
     answerTool: (toolCallId, approved) => answerTool(toolCallId, approved),
   });
-  if (learning) {
-    messages.insertBefore(learning.checks, pendingContainer);
-    root.insertBefore(learning.dock, composerHost);
-  }
+  if (labChecks) messages.insertBefore(labChecks.element, pendingContainer);
 
   clearButton.addEventListener("click", () => {
     if (clearButton.getAttribute("aria-disabled") === "true") return;
@@ -559,7 +555,7 @@ export function mountAssistant(
   }
 
   function renderPendingCommands(allPending: ProjectedAgentSnapshot["pendingCommands"]): void {
-    learning?.syncPending(allPending);
+    labChecks?.syncPending(allPending);
     const pending = allPending.filter((item) => item.toolName !== "verify_lab_check");
     const key = JSON.stringify(pending);
     if (key === lastPendingKey) return;

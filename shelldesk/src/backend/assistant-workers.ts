@@ -2,7 +2,6 @@ import type { PluginBackendContext } from "learnharness-plugin-api";
 import { randomUUID } from "node:crypto";
 import { Type } from "typebox";
 import { parseWorkerEnvironmentSnapshot, PROBE_COMMANDS, type EnvironmentSnapshot } from "../core/environment-snapshot.ts";
-import { FLASHCARD_WORKER } from "../core/flashcards.ts";
 import { PROFILE_WORKER } from "../core/learner-profile.ts";
 import { fenceUntrustedOutput, parseLogSummary, type LogSummary } from "../core/output-summary.ts";
 import type { WorkerSpec } from "../core/worker-spec.ts";
@@ -66,7 +65,6 @@ export function createAssistantWorkers(ctx: Pick<PluginBackendContext, "workers"
       "Only report what the output states; use null when unknown, and list a tool as present or missing only if the output says so.",
     resultSchema: environmentSchema,
   });
-  register(FLASHCARD_WORKER);
   register(PROFILE_WORKER);
 
   async function run(definitionId: string, prompt: string, signal?: AbortSignal): Promise<unknown> {

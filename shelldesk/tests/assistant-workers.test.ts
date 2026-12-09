@@ -2,7 +2,6 @@ import assert from "node:assert/strict";
 import { test } from "node:test";
 import type { PluginBackendContext } from "learnharness-plugin-api";
 import { createAssistantWorkers } from "../src/backend/assistant-workers.ts";
-import { FLASHCARD_WORKER } from "../src/core/flashcards.ts";
 import { PROFILE_WORKER } from "../src/core/learner-profile.ts";
 
 function fakeCtx(cheap: unknown, result: unknown) {
@@ -39,15 +38,15 @@ test("a valid worker result is returned, an invalid one falls back", async () =>
 test("dispose unregisters every worker and is idempotent", () => {
   const { ctx, registered, unregistered } = fakeCtx(null, null);
   const workers = createAssistantWorkers(ctx);
-  assert.deepEqual(registered, ["shelldesk-log-summarizer", "shelldesk-env-snapshot", "shelldesk-flashcard-writer", "shelldesk-profile-updater"]);
+  assert.deepEqual(registered, ["shelldesk-log-summarizer", "shelldesk-env-snapshot", "shelldesk-profile-updater"]);
   workers.dispose();
   workers.dispose();
-  assert.equal(unregistered(), 4);
+  assert.equal(unregistered(), 3);
 });
 
 test("runSpec returns the raw result of a registered spec and undefined without a cheap slot", async () => {
-  const result = { cards: [] };
-  assert.deepEqual(await createAssistantWorkers(fakeCtx({ provider: "p", id: "m" }, result).ctx).runSpec(FLASHCARD_WORKER, "p"), result);
+  const result = { practiced: [], mastered: [], misconceptions: [], resolved: [] };
+  assert.deepEqual(await createAssistantWorkers(fakeCtx({ provider: "p", id: "m" }, result).ctx).runSpec(PROFILE_WORKER, "p"), result);
   assert.equal(await createAssistantWorkers(fakeCtx(null, result).ctx).runSpec(PROFILE_WORKER, "p"), undefined);
 });
 

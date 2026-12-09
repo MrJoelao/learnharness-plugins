@@ -1,4 +1,4 @@
-import { mkdir, readFile, rename, rm, writeFile } from "node:fs/promises";
+import { mkdir, readdir, readFile, rename, rm, writeFile } from "node:fs/promises";
 import { join } from "node:path";
 import {
   emptyProfile,
@@ -7,11 +7,8 @@ import {
   type LearnerProfile,
 } from "../core/learner-profile.ts";
 import { isSafeId } from "../core/safe-id.ts";
-import { parseFlashcardFile, toMarkdown, type FlashcardFile } from "../core/flashcards.ts";
 
 const PROFILE_DIR_NAME = "learner-profiles";
-const FLASHCARD_DIR_NAME = "flashcards";
-const CORRUPT_FLASHCARDS = "File delle flashcard illeggibile o di versione non supportata: spostalo o rimuovilo per continuare.";
 const INVALID_WORKSPACE = "Identificativo workspace non valido.";
 const CORRUPT_PROFILE = "Profilo di studio illeggibile o di versione non supportata: reimpostalo per continuare.";
 
@@ -120,83 +117,18 @@ export function deleteProfile(dataDirectory: string, workspaceId: string): Promi
   });
 }
 
-export function flashcardPaths(dataDirectory: string, workspaceId: string): { json: string; markdown: string } {
-  const base = join(dataDirectory, FLASHCARD_DIR_NAME, workspaceId);
-  return { json: `${base}.json`, markdown: `${base}.md` };
-}
-
-async function loadFlashcards(
-  dataDirectory: string,
-  workspaceId: string,
-): Promise<{ kind: "missing" } | { kind: "invalid" } | { kind: "ok"; file: FlashcardFile }> {
-  let text: string;
+/** Reset of every workspace profile. Idempotent: a missing directory or file succeeds. */
+export async function deleteAllProfiles(dataDirectory: string): Promise<StoreResult<void>> {
+  let names: string[];
   try {
-    text = await readFile(flashcardPaths(dataDirectory, workspaceId).json, "utf8");
+    names = await readdir(join(dataDirectory, PROFILE_DIR_NAME));
   } catch (error) {
-    if (isNotFound(error)) return { kind: "missing" };
-    throw error;
+    return isNotFound(error) ? { ok: true, value: undefined } : { ok: false, error: errorMessage(error) };
   }
-  let raw: unknown;
-  try {
-    raw = JSON.parse(text);
-  } catch {
-    return { kind: "invalid" };
+  const workspaceIds = names.filter((name) => name.endsWith(".json")).map((name) => name.slice(0, -".json".length)).filter(isSafeId);
+  for (const workspaceId of workspaceIds) {
+    const deleted = await deleteProfile(dataDirectory, workspaceId);
+    if (!deleted.ok) return deleted;
   }
-  const file = parseFlashcardFile(raw);
-  if (!file || file.workspaceId !== workspaceId) return { kind: "invalid" };
-  return { kind: "ok", file };
-}
-
-async function writeFlashcardFiles(dataDirectory: string, file: FlashcardFile): Promise<void> {
-  const paths = flashcardPaths(dataDirectory, file.workspaceId);
-  await mkdir(join(dataDirectory, FLASHCARD_DIR_NAME), { recursive: true });
-  for (const [target, content] of [
-    [paths.json, `${JSON.stringify(file, null, 2)}\n`],
-    [paths.markdown, toMarkdown(file)],
-  ] as const) {
-    const tmp = `${target}.tmp`;
-    await writeFile(tmp, content, "utf8");
-    await rename(tmp, target);
-  }
-}
-
-/** Missing file yields an empty flashcard file. A corrupt file is reported, never overwritten by reads. */
-export async function readFlashcards(
-  dataDirectory: string,
-  workspaceId: string,
-  now: string,
-): Promise<StoreResult<FlashcardFile>> {
-  if (!isSafeId(workspaceId)) return { ok: false, error: INVALID_WORKSPACE };
-  try {
-    const loaded = await loadFlashcards(dataDirectory, workspaceId);
-    if (loaded.kind === "invalid") return { ok: false, error: CORRUPT_FLASHCARDS };
-    const value: FlashcardFile =
-      loaded.kind === "ok" ? loaded.file : { version: 1, workspaceId, updatedAt: now, cards: [] };
-    return { ok: true, value };
-  } catch (error) {
-    return { ok: false, error: errorMessage(error) };
-  }
-}
-
-/** Serialized read-modify-write of the JSON export; the Markdown export is regenerated with it. */
-export function updateFlashcards(
-  dataDirectory: string,
-  workspaceId: string,
-  now: string,
-  update: (file: FlashcardFile) => FlashcardFile,
-): Promise<StoreResult<FlashcardFile>> {
-  if (!isSafeId(workspaceId)) return Promise.resolve({ ok: false, error: INVALID_WORKSPACE });
-  return serialize(workspaceId, async (): Promise<StoreResult<FlashcardFile>> => {
-    try {
-      const loaded = await loadFlashcards(dataDirectory, workspaceId);
-      if (loaded.kind === "invalid") return { ok: false, error: CORRUPT_FLASHCARDS };
-      const base: FlashcardFile =
-        loaded.kind === "ok" ? loaded.file : { version: 1, workspaceId, updatedAt: now, cards: [] };
-      const next = update(base);
-      await writeFlashcardFiles(dataDirectory, next);
-      return { ok: true, value: next };
-    } catch (error) {
-      return { ok: false, error: errorMessage(error) };
-    }
-  });
+  return { ok: true, value: undefined };
 }

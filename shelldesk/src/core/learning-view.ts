@@ -1,5 +1,4 @@
-/** Pure view logic for the learning UI: outcome wording, event parsing, flashcard save payload. */
-import { MAX_BACK, MAX_FRONT, type Flashcard } from "./flashcards.ts";
+/** Pure view logic for the lab check cards: outcome wording and event parsing. */
 import type { LabCheckOutcome } from "./lab-checks.ts";
 
 export type Reply<T> = ({ ok: true } & T) | { ok: false; error: string };
@@ -49,27 +48,4 @@ export function parseLabCheckOutcome(raw: unknown): LabCheckOutcome | null {
     default:
       return null;
   }
-}
-
-export const PROPOSE_LAB_CHECK_PROMPT =
-  "Proponimi una sfida pratica da fare nel terminale su quanto stiamo studiando (PDF attivo e output del terminale). " +
-  "Usa lo strumento propose_lab_check con un obiettivo chiaro, un solo comando di verifica in sola lettura e un suggerimento che non riveli la soluzione.";
-
-export interface CardEdit {
-  front: string;
-  back: string;
-  include: boolean;
-}
-
-/** Cards to save: only included ones, edited text trimmed and capped, empty cards dropped. */
-export function buildFlashcardSavePayload(drafts: readonly Flashcard[], edits: readonly CardEdit[]): Flashcard[] {
-  const cards: Flashcard[] = [];
-  drafts.forEach((draft, index) => {
-    const edit = edits[index];
-    if (!edit?.include) return;
-    const front = edit.front.trim().slice(0, MAX_FRONT);
-    const back = edit.back.trim().slice(0, MAX_BACK);
-    if (front && back) cards.push({ ...draft, front, back });
-  });
-  return cards;
 }

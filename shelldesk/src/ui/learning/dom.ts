@@ -21,18 +21,3 @@ export function liveStatus(className: string): HTMLElement {
   element.setAttribute("aria-live", "polite");
   return element;
 }
-
-export function errorText(error: unknown): string {
-  return error instanceof Error ? error.message : String(error);
-}
-
-export function section(title: string, className: string): { details: HTMLDetailsElement; body: HTMLElement } {
-  const details = document.createElement("details");
-  details.className = `slp-learn-section lh-no-drag ${className}`;
-  const summary = document.createElement("summary");
-  summary.textContent = title;
-  const body = document.createElement("div");
-  body.className = "slp-learn-body";
-  details.append(summary, body);
-  return { details, body };
-}

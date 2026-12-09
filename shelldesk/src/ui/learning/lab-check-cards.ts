@@ -1,82 +1,29 @@
 import type { PluginFrontendContext } from "learnharness-plugin-api";
 import type { ProjectedPendingCommand } from "../../core/agent-messages.ts";
 import { parseLabCheck, type LabCheck, type LabCheckOutcome } from "../../core/lab-checks.ts";
-import { PROPOSE_LAB_CHECK_PROMPT, parseLabCheckOutcome, type Reply } from "../../core/learning-view.ts";
-import { mountFlashcardsPanel } from "./flashcards-panel.ts";
-import { pillButton } from "./dom.ts";
+import { parseLabCheckOutcome, type Reply } from "../../core/learning-view.ts";
 import { createLabCheckCard, type LabCheckCard } from "./lab-check-card.ts";
-import { mountProfileSection } from "./profile-section.ts";
 
-export interface LearningDockDeps {
+export interface LabCheckCardsDeps {
   ctx: PluginFrontendContext;
   signal: AbortSignal;
   workspaceId: string;
   getSessionId(): string | undefined;
   getContainerId(): string | undefined;
-  sendPrompt(prompt: string): Promise<boolean>;
   answerTool(toolCallId: string, approved: boolean): Promise<void>;
 }
 
-export interface LearningDock {
-  /** Collapsible sections and actions, shown under the messages. */
-  dock: HTMLElement;
+export interface LabCheckCards {
   /** Lab check cards, shown among the messages. */
-  checks: HTMLElement;
+  element: HTMLElement;
   syncPending(pending: readonly ProjectedPendingCommand[]): void;
-  loadChecks(): Promise<void>;
 }
 
-export function mountLearningDock(deps: LearningDockDeps): LearningDock {
+export function mountLabCheckCards(deps: LabCheckCardsDeps): LabCheckCards {
   const { ctx, signal, workspaceId } = deps;
-  const dock = document.createElement("div");
-  dock.className = "slp-learn-dock lh-no-drag";
   const checks = document.createElement("div");
   checks.className = "slp-learn-checks";
   const cards = new Map<string, LabCheckCard>();
-
-  const flashcards = mountFlashcardsPanel(ctx, signal, workspaceId);
-
-  const offer = document.createElement("div");
-  offer.className = "lh-pill slp-learn-offer";
-  offer.hidden = true;
-  offer.setAttribute("role", "status");
-  const offerLabel = document.createElement("button");
-  offerLabel.type = "button";
-  offerLabel.className = "slp-learn-offer-label";
-  offerLabel.textContent = "Verifica superata · Crea flashcard";
-  const offerClose = document.createElement("button");
-  offerClose.type = "button";
-  offerClose.className = "slp-learn-offer-close";
-  offerClose.setAttribute("aria-label", "Nascondi proposta flashcard");
-  offerClose.textContent = "×";
-  offer.append(offerLabel, offerClose);
-  let offered: LabCheck | null = null;
-  offerLabel.addEventListener("click", () => {
-    const check = offered;
-    offer.hidden = true;
-    offered = null;
-    if (check) void flashcards.propose({ kind: "lab-check-passed", check });
-  }, { signal });
-  offerClose.addEventListener("click", () => { offer.hidden = true; offered = null; }, { signal });
-
-  const onPassed = (check: LabCheck) => {
-    offered = check;
-    offer.hidden = false;
-  };
-
-  const challenge = pillButton("Proponi sfida pratica", () => {
-    void deps.sendPrompt(PROPOSE_LAB_CHECK_PROMPT);
-  }, signal);
-  const actions = document.createElement("div");
-  actions.className = "slp-learn-actions";
-  actions.append(challenge);
-
-  dock.append(
-    offer,
-    actions,
-    mountProfileSection(ctx, signal, workspaceId),
-    flashcards.element,
-  );
 
   function addCheck(check: LabCheck): LabCheckCard {
     const existing = cards.get(check.id);
@@ -92,7 +39,6 @@ export function mountLearningDock(deps: LearningDockDeps): LearningDock {
         check,
         containerId: deps.getContainerId(),
       }),
-      onOutcome: (outcome) => { if (outcome.kind === "passed") onPassed(check); },
     });
     cards.set(check.id, card);
     checks.append(card.element);
@@ -150,5 +96,5 @@ export function mountLearningDock(deps: LearningDockDeps): LearningDock {
   }, { once: true });
 
   void loadChecks();
-  return { dock, checks, syncPending, loadChecks };
+  return { element: checks, syncPending };
 }

@@ -11,6 +11,7 @@ import { createSingleFlight } from "./core/single-flight.ts";
 import { mountPdfWorkspace } from "./ui/pdf-workspace/index.ts";
 import type { PdfTabId, PdfWorkspaceHandle, PdfWorkspaceSavedState } from "./types/pdf.ts";
 import { mountAssistant } from "./ui/assistant/index.ts";
+import { confirmAction } from "./ui/confirm-action.ts";
 import type { AssistantPreferences } from "./ui/assistant/index.ts";
 import {
   DEFAULT_ASSISTANT_CONTEXT_SETTINGS,
@@ -132,13 +133,42 @@ export function activate(ctx: PluginFrontendContext): () => void {
     const rowsContainer = document.createElement("div");
     rowsContainer.className = "slp-settings-rows";
     promptSection.append(label, description, editor, count, saveStatus);
-    root.append(promptSection, rowsContainer);
+    const profileSection = document.createElement("section");
+    profileSection.className = "slp-settings-profile";
+    const profileLabel = document.createElement("h3");
+    profileLabel.className = "slp-settings-label";
+    profileLabel.textContent = "Profilo di studio";
+    const profileDescription = document.createElement("p");
+    profileDescription.className = "slp-settings-description";
+    profileDescription.textContent = "Concetti, fraintendimenti e verifiche pratiche che l’assistente ricorda per ogni workspace. Si ricostruisce mentre studi.";
+    const resetHost = document.createElement("div");
+    resetHost.className = "lh-no-drag";
+    const resetStatus = document.createElement("span");
+    resetStatus.className = "slp-settings-prompt-status";
+    resetStatus.setAttribute("role", "status");
+    profileSection.append(profileLabel, profileDescription, resetHost, resetStatus);
+    root.append(promptSection, rowsContainer, profileSection);
     container.append(root);
     promptEditors.add(editor);
     const widget = ctx.ui.mountSettingsRows(rowsContainer, {
       rows: createSettingsRows(assistantContextSettings, terminalPanelSettings, pdfWorkspaceSettings, saveAssistantSettings, saveTerminalPanelSettings, savePdfWorkspaceSettings),
     }, { signal });
     settingsHandles.add(widget);
+    const resetButton = ctx.ui.mountButton(resetHost, {
+      label: "Azzera profilo di studio",
+      variant: "destructive",
+      onClick: async () => {
+        resetStatus.textContent = "";
+        const confirmed = await confirmAction(ctx, signal, "Azzerare il profilo di studio?", "Il profilo di studio di tutti i workspace verrà cancellato. L’operazione non si può annullare.", "Azzera", true);
+        if (!confirmed || signal.aborted) return;
+        try {
+          const result = await ctx.call<{ ok: true } | { ok: false; error: string }>("profile-reset-all");
+          resetStatus.textContent = result.ok ? "Profilo azzerato." : result.error;
+        } catch (error) {
+          resetStatus.textContent = error instanceof Error ? error.message : String(error);
+        }
+      },
+    }, { signal });
     let saveTimer: ReturnType<typeof setTimeout> | null = null;
     const savePrompt = async () => {
       if (saveTimer !== null) clearTimeout(saveTimer);
@@ -163,6 +193,7 @@ export function activate(ctx: PluginFrontendContext): () => void {
       promptEditors.delete(editor);
       settingsHandles.delete(widget);
       widget.dispose();
+      resetButton.dispose();
       root.remove();
     };
     signal.addEventListener("abort", cleanup, { once: true });

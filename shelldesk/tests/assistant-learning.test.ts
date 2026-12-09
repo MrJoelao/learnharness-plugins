@@ -8,10 +8,11 @@ import { registerAssistantHandlers } from "../src/backend/assistant-manager.ts";
 import { resetActiveConnectionsForTest, setActiveConnection } from "../src/backend/connection-manager.ts";
 import type { AssistantWorkers } from "../src/backend/assistant-workers.ts";
 import type { TargetExec } from "../src/backend/lab-check-runner.ts";
-import { readFlashcards } from "../src/backend/learning-store.ts";
+import { readProfile } from "../src/backend/learning-store.ts";
 import { registerLearningHandlers, type LearningService } from "../src/backend/learning-manager.ts";
 import { allowedAssistantToolNames, type AssistantPermissionMode } from "../src/core/assistant-settings.ts";
 import type { LabCheck, LabCheckOutcome } from "../src/core/lab-checks.ts";
+import type { LearnerProfile } from "../src/core/learner-profile.ts";
 import type { WorkerSpec } from "../src/core/worker-spec.ts";
 
 type Handler = (input: unknown) => Promise<unknown> | unknown;
@@ -29,6 +30,12 @@ const check: LabCheck = {
   expectedExitCode: 0,
   assertions: [],
 };
+
+async function profileOf(dataDirectory: string, workspaceId: string): Promise<LearnerProfile> {
+  const read = await readProfile(dataDirectory, workspaceId, new Date().toISOString());
+  assert.ok(read.ok);
+  return read.value;
+}
 
 function noWorkers(result: unknown = undefined): Pick<AssistantWorkers, "runSpec"> & { calls: WorkerSpec[] } {
   const calls: WorkerSpec[] = [];
@@ -200,7 +207,7 @@ test("an unavailable tool is neither recorded in the profile nor scheduled as a 
   assert.deepEqual(result.outcome, { kind: "unavailable", tool: "ss" });
   await s.service.flushProfile("wsA");
   assert.equal(workers.calls.length, 0, "no profile update was scheduled");
-  const { profile } = (await s.call("profile-get", { workspaceId: "wsA" })) as { profile: { labChecks: unknown[] } };
+  const profile = await profileOf(s.dataDirectory, "wsA");
   assert.deepEqual(profile.labChecks, []);
   assert.ok(s.events.some((e) => e.topic === "lab-check-result"), "the card still gets the outcome");
 });
@@ -214,7 +221,7 @@ test("a target execution error carries its message and is not recorded in the pr
   assert.deepEqual(result.outcome, { kind: "error", message: error });
   await s.service.flushProfile("wsA");
   assert.equal(workers.calls.length, 0, "no profile update was scheduled");
-  const { profile } = (await s.call("profile-get", { workspaceId: "wsA" })) as { profile: { labChecks: unknown[] } };
+  const profile = await profileOf(s.dataDirectory, "wsA");
   assert.deepEqual(profile.labChecks, []);
 });
 
@@ -281,7 +288,7 @@ test("without a cheap slot the profile still records the lab check and a determi
   assert.deepEqual(result.outcome, { kind: "passed" });
   await s.service.flushProfile("wsA");
   assert.equal(workers.calls.length, 1, "the worker was tried once");
-  const { profile } = (await s.call("profile-get", { workspaceId: "wsA" })) as { profile: { labChecks: Array<{ checkId: string; passed: boolean }>; concepts: Array<{ label: string }> } };
+  const profile = await profileOf(s.dataDirectory, "wsA");
   assert.deepEqual(profile.labChecks.map((r) => [r.checkId, r.passed]), [[check.id, true]]);
   assert.deepEqual(profile.concepts.map((c) => c.label), [check.title]);
   assert.ok(s.events.some((e) => e.topic === "lab-check-result"));
@@ -297,33 +304,24 @@ test("profile updates are debounced into one worker call per workspace and a val
   ]);
   await s.service.flushProfile("wsA");
   assert.equal(workers.calls.length, 1);
-  const { profile } = (await s.call("profile-get", { workspaceId: "wsA" })) as { profile: { concepts: Array<{ label: string }>; misconceptions: Array<{ text: string }> } };
+  const profile = await profileOf(s.dataDirectory, "wsA");
   assert.deepEqual(profile.concepts.map((c) => c.label), ["permessi"]);
   assert.deepEqual(profile.misconceptions.map((m) => m.text), ["chmod 777 risolve tutto"]);
-  await s.call("profile-reset", { workspaceId: "wsA" });
-  const reset = (await s.call("profile-get", { workspaceId: "wsA" })) as { profile: { concepts: unknown[] } };
-  assert.deepEqual(reset.profile.concepts, []);
 });
 
-test("flashcards: drafts are not saved until approved, then the save round-trips with markdown", async () => {
-  const workers = noWorkers({ cards: [{ front: "Cosa fa chmod +x?", back: "Aggiunge il permesso di esecuzione.", concept: "permessi" }] });
-  const s = await learningSetup({ workers });
-  const proposed = await s.call("flashcards-propose", { workspaceId: "wsA", trigger: { kind: "lab-check-passed", check } });
-  assert.equal(proposed.ok, true);
-  const drafts = proposed.drafts as Array<{ front: string }>;
-  assert.equal(drafts.length, 1);
-  const before = await readFlashcards(s.dataDirectory, "wsA", new Date().toISOString());
-  assert.deepEqual(before.ok && before.value.cards, []);
-
-  const saved = await s.call("flashcards-save", { workspaceId: "wsA", cards: drafts });
-  assert.equal(saved.ok, true);
-  assert.match(String(saved.markdown), /\*\*Q:\*\* Cosa fa chmod \+x\?/);
-  const after = await readFlashcards(s.dataDirectory, "wsA", new Date().toISOString());
-  assert.deepEqual(after.ok && after.value.cards.map((c) => c.front), ["Cosa fa chmod +x?"]);
-
-  const noModel = await learningSetup({ workers: noWorkers(undefined) });
-  assert.equal((await noModel.call("flashcards-propose", { workspaceId: "wsA", trigger: { kind: "request", topic: "chmod" } })).ok, false);
-  assert.equal((await s.call("flashcards-save", { workspaceId: "wsA", cards: [{ front: "x" }] })).ok, false);
+test("profile-reset-all deletes every workspace profile and is idempotent", async () => {
+  const s = await learningSetup({ workers: noWorkers(undefined) });
+  assert.deepEqual(await s.call("profile-reset-all", {}), { ok: true }, "no profile directory yet");
+  await s.call("lab-check-run", { workspaceId: "wsA", check });
+  await s.call("lab-check-run", { workspaceId: "wsB", check });
+  await Promise.all([s.service.flushProfile("wsA"), s.service.flushProfile("wsB")]);
+  assert.equal((await profileOf(s.dataDirectory, "wsB")).labChecks.length, 1);
+  assert.deepEqual(await s.call("profile-reset-all", {}), { ok: true });
+  assert.deepEqual(await s.call("profile-reset-all", {}), { ok: true });
+  for (const workspaceId of ["wsA", "wsB"]) {
+    const profile = await profileOf(s.dataDirectory, workspaceId);
+    assert.deepEqual([profile.labChecks, profile.concepts], [[], []], workspaceId);
+  }
 });
 
 test("learning-get-summary combines graph and profile into capped, redacted learner context", async () => {

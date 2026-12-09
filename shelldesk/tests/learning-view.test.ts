@@ -1,11 +1,6 @@
 import assert from "node:assert/strict";
 import { test } from "node:test";
-import type { Flashcard } from "../src/core/flashcards.ts";
-import { buildFlashcardSavePayload, describeOutcome, parseLabCheckOutcome } from "../src/core/learning-view.ts";
-
-const draft = (id: string): Flashcard => ({
-  id, front: `f${id}`, back: `b${id}`, concept: "c", origin: { kind: "manual" }, createdAt: "2026-01-01T00:00:00Z",
-});
+import { describeOutcome, parseLabCheckOutcome } from "../src/core/learning-view.ts";
 
 test("describeOutcome words every outcome kind", () => {
   assert.deepEqual(describeOutcome({ kind: "passed" }), { tone: "success", text: "Verifica superata." });
@@ -28,19 +23,4 @@ test("parseLabCheckOutcome accepts valid outcomes and rejects malformed ones", (
   assert.equal(parseLabCheckOutcome({ kind: "unavailable", tool: 3 }), null);
   assert.equal(parseLabCheckOutcome({ kind: "nope" }), null);
   assert.equal(parseLabCheckOutcome(null), null);
-});
-
-test("buildFlashcardSavePayload keeps included, trims edits and drops empty cards", () => {
-  const cards = buildFlashcardSavePayload(
-    [draft("1"), draft("2"), draft("3")],
-    [
-      { front: "  nuova domanda ", back: " risposta ", include: true },
-      { front: "x", back: "y", include: false },
-      { front: "   ", back: "y", include: true },
-    ],
-  );
-  assert.equal(cards.length, 1);
-  assert.equal(cards[0]?.id, "1");
-  assert.equal(cards[0]?.front, "nuova domanda");
-  assert.equal(cards[0]?.back, "risposta");
 });
