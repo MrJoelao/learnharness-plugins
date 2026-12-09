@@ -19,7 +19,6 @@ import type { TerminalEpisode } from "../../core/terminal-episodes.ts";
 import { createTerminalObserver, formatStuckHint, type StuckSignal } from "../../core/terminal-observer.ts";
 import type { ActiveDocumentContext } from "../../types/pdf.ts";
 import type { SessionId } from "../../types/terminal.ts";
-import { confirmAction } from "../confirm-action.ts";
 import { mountFullscreenPortal } from "../fullscreen-portal.ts";
 import { describeOutcomeForChat, type Reply } from "../../core/learning-view.ts";
 import { mountLabCheckCards } from "../learning/lab-check-cards.ts";
@@ -41,8 +40,20 @@ interface AssistantEntry {
   toolList?: ToolStepList;
   actionHost?: HTMLElement;
   actionRenderedForText?: string;
+  copyButton?: HTMLButtonElement;
   terminalSessionId?: SessionId | null;
 }
+
+const ICON_SEND =
+  '<svg width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M12 19V5"/><path d="m5 12 7-7 7 7"/></svg>';
+const ICON_STOP =
+  '<svg width="16" height="16" viewBox="0 0 24 24" fill="currentColor" aria-hidden="true"><rect x="6" y="6" width="12" height="12" rx="2"/></svg>';
+const ICON_COPY =
+  '<svg width="12" height="12" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><rect width="14" height="14" x="8" y="8" rx="2"/><path d="M4 16c-1.1 0-2-.9-2-2V4c0-1.1.9-2 2-2h10c1.1 0 2 .9 2 2"/></svg>';
+const ICON_CHECK =
+  '<svg width="12" height="12" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M20 6 9 17l-5-5"/></svg>';
+const CLEAR_ARM_MS = 4000;
+const STICK_TO_BOTTOM_PX = 48;
 
 export interface AssistantPreferences {
   model?: PluginModelValue;
@@ -71,22 +82,6 @@ function createChipChevron(): HTMLSpanElement {
     '<svg width="12" height="12" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="m6 9 6 6 6-6"/></svg>';
   return chevron;
 }
-
-const ICON_ATTRS = 'width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"';
-
-const MODE_ICONS: Record<AssistantPedagogicalMode, string> = {
-  socratic: `<svg ${ICON_ATTRS}><path d="M21.42 10.922a1 1 0 0 0-.019-1.838L12.83 5.18a2 2 0 0 0-1.66 0L2.6 9.08a1 1 0 0 0 0 1.832l8.57 3.908a2 2 0 0 0 1.66 0z"/><path d="M22 10v6"/><path d="M6 12.5V16a6 3 0 0 0 12 0v-3.5"/></svg>`,
-  copilot: `<svg ${ICON_ATTRS}><path d="M4 14a1 1 0 0 1-.78-1.63l9.9-10.2a.5.5 0 0 1 .86.46l-1.92 6.02A1 1 0 0 0 13 10h7a1 1 0 0 1 .78 1.63l-9.9 10.2a.5.5 0 0 1-.86-.46l1.92-6.02A1 1 0 0 0 11 14z"/></svg>`,
-};
-
-const MORE_ICON = `<svg ${ICON_ATTRS}><circle cx="12" cy="5" r="1"/><circle cx="12" cy="12" r="1"/><circle cx="12" cy="19" r="1"/></svg>`;
-
-const MODE_DESCRIPTIONS: Record<AssistantPedagogicalMode, string> = {
-  socratic: "Ti guida con domande e piccoli esperimenti da provare nel terminale, senza darti subito la soluzione.",
-  copilot: "Risponde subito con comandi e aiuto operativo, senza domande guida.",
-};
-
-const CONTEXT_ICON = `<svg ${ICON_ATTRS}><path d="M12.83 2.18a2 2 0 0 0-1.66 0L2.6 6.08a1 1 0 0 0 0 1.83l8.58 3.91a2 2 0 0 0 1.66 0l8.58-3.9a1 1 0 0 0 0-1.83z"/><path d="m22 17.65-9.17 4.16a2 2 0 0 1-1.66 0L2 17.65"/><path d="m22 12.65-9.17 4.16a2 2 0 0 1-1.66 0L2 12.65"/></svg>`;
 
 function formatToolLabel(name: string): string {
   return TOOL_LABELS[name] ?? name;
@@ -156,40 +151,13 @@ export function mountAssistant(
     onClose?.();
   }, { signal });
 
-  const contextHost = document.createElement("button");
-  contextHost.type = "button";
-  contextHost.className = "slp-assistant-close slp-assistant-context-btn lh-no-drag";
-  contextHost.innerHTML = CONTEXT_ICON;
+  const clearConfirm = document.createElement("button");
+  clearConfirm.type = "button";
+  clearConfirm.className = "lh-pill slp-assistant-clear-confirm lh-no-drag";
+  clearConfirm.textContent = "Cancella chat?";
+  clearConfirm.hidden = true;
 
-  const modeHost = document.createElement("button");
-  modeHost.type = "button";
-  modeHost.className = "copilot-composer-chip copilot-btn-mode lh-no-drag";
-  const modeIcons = new Map<AssistantPedagogicalMode, HTMLElement>();
-  for (const mode of ASSISTANT_PEDAGOGICAL_MODES) {
-    const icon = document.createElement("span");
-    icon.className = "slp-assistant-mode-icon";
-    icon.innerHTML = MODE_ICONS[mode.value];
-    modeIcons.set(mode.value, icon);
-    modeHost.appendChild(icon);
-  }
-
-  const moreButton = document.createElement("button");
-  moreButton.type = "button";
-  moreButton.className = "slp-assistant-close slp-assistant-more lh-no-drag";
-  moreButton.setAttribute("aria-label", "Altre azioni");
-  moreButton.title = "Altre azioni";
-  moreButton.setAttribute("aria-haspopup", "menu");
-  moreButton.innerHTML = MORE_ICON;
-
-  const toolbarActions = document.createElement("div");
-  toolbarActions.className = "slp-assistant-toolbar-actions lh-no-drag";
-  toolbarActions.append(contextHost, clearButton);
-
-  const toolbarStart = document.createElement("div");
-  toolbarStart.className = "slp-assistant-toolbar-start lh-no-drag";
-  toolbarStart.append(moreButton, toolbarActions);
-
-  toolbar.append(toolbarStart, fullscreenButton, closeButton);
+  toolbar.append(clearConfirm, clearButton, fullscreenButton, closeButton);
   root.appendChild(toolbar);
 
   const modelHost = document.createElement("button");
@@ -209,6 +177,22 @@ export function mountAssistant(
   thinkingLabel.className = "copilot-chip-label";
   const thinkingChevron = createChipChevron();
   thinkingHost.append(thinkingLabel, thinkingChevron);
+
+  const modeHost = document.createElement("button");
+  modeHost.type = "button";
+  modeHost.className = "copilot-composer-chip copilot-btn-mode lh-no-drag";
+  modeHost.setAttribute("aria-label", "Modalità didattica");
+  const modeLabel = document.createElement("span");
+  modeLabel.className = "copilot-chip-label";
+  const modeChevron = createChipChevron();
+  modeHost.append(modeLabel, modeChevron);
+
+  const contextHost = document.createElement("button");
+  contextHost.type = "button";
+  contextHost.className = "copilot-composer-chip copilot-btn-context lh-no-drag";
+  const contextLabel = document.createElement("span");
+  contextLabel.className = "copilot-chip-label";
+  contextHost.append(contextLabel, createChipChevron());
 
   let contextSettings: AssistantContextSettings = {
     includePdf: initialPreferences?.includePdf ?? DEFAULT_ASSISTANT_CONTEXT_SETTINGS.includePdf,
@@ -234,6 +218,11 @@ export function mountAssistant(
   const pendingContainer = document.createElement("div");
   pendingContainer.className = "slp-assistant-pending-list";
   messages.append(empty, pendingContainer);
+  const typing = document.createElement("div");
+  typing.className = "slp-assistant-typing";
+  typing.hidden = true;
+  typing.setAttribute("aria-hidden", "true");
+  typing.innerHTML = "<span></span><span></span><span></span>";
 
   const composerHost = document.createElement("div");
   composerHost.className = "copilot-composer";
@@ -253,13 +242,28 @@ export function mountAssistant(
   dictationButton.title = "Dettatura vocale";
   dictationButton.innerHTML =
     '<svg width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><rect x="9" y="2" width="6" height="12" rx="3"/><path d="M5 10v1a7 7 0 0 0 14 0v-1M12 18v4m-4 0h8"/></svg>';
-  composerActions.appendChild(dictationButton);
+  const actionButton = document.createElement("button");
+  actionButton.type = "button";
+  actionButton.className = "slp-assistant-send lh-no-drag";
+  composerActions.append(dictationButton, actionButton);
   composerSurface.append(composerInput, composerActions);
   const composerFooter = document.createElement("div");
   composerFooter.className = "copilot-composer-footer lh-no-drag";
-  composerFooter.append(modelHost, thinkingHost, modeHost);
+  composerFooter.append(modelHost, thinkingHost, modeHost, contextHost);
   const contextBody = document.createElement("div");
   contextBody.className = "slp-assistant-context-body";
+  const contextPanel = document.createElement("div");
+  contextPanel.className = "slp-assistant-context-panel lh-no-drag";
+  contextPanel.id = `slp-assistant-context-${crypto.randomUUID()}`;
+  contextPanel.hidden = true;
+  contextPanel.setAttribute("role", "region");
+  contextPanel.setAttribute("aria-label", "Contesto inviato all'assistente");
+  const contextTitle = document.createElement("div");
+  contextTitle.className = "slp-assistant-context-title";
+  contextTitle.textContent = "Contesto inviato all'assistente";
+  contextPanel.append(contextTitle, contextBody);
+  contextHost.setAttribute("aria-controls", contextPanel.id);
+  contextHost.setAttribute("aria-expanded", "false");
   const hintPill = document.createElement("div");
   hintPill.className = "lh-pill slp-assistant-hint lh-no-drag";
   hintPill.dataset.icon = "end";
@@ -274,8 +278,11 @@ export function mountAssistant(
   hintClose.setAttribute("aria-label", "Nascondi suggerimento");
   hintClose.innerHTML = '<svg xmlns="http://www.w3.org/2000/svg" width="12" height="12" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M18 6 6 18"/><path d="m6 6 12 12"/></svg>';
   hintPill.append(hintSend, hintClose);
-  composerHost.append(hintPill, composerSurface, composerFooter);
-  root.append(status, messages, composerHost);
+  composerHost.append(hintPill, composerSurface, composerFooter, contextPanel);
+  const srAnnouncer = document.createElement("div");
+  srAnnouncer.className = "slp-assistant-sr-only";
+  srAnnouncer.setAttribute("role", "status");
+  root.append(status, messages, composerHost, srAnnouncer);
 
   fullscreenPortal = mountFullscreenPortal(root, "slp-assistant-fullscreen", signal, (isFullscreen) => {
     fullscreenButton.title = isFullscreen ? "Esci da tutto schermo" : "Apri assistente a tutto schermo";
@@ -302,8 +309,10 @@ export function mountAssistant(
   let waitingForInput = false;
   let draft = "";
   let disposed = false;
-  let lastPendingKey = "";
+  let stickToBottom = true;
+  let clearArmTimer: ReturnType<typeof setTimeout> | undefined;
   let awaitingToolIds: ReadonlySet<string> = new Set();
+  let lastPendingKey = "";
   let pendingOutcome: string | null = null;
   let lastTerminalSessionId: SessionId | null = null;
   const renderedEntries: AssistantEntry[] = [];
@@ -326,9 +335,39 @@ export function mountAssistant(
     },
   });
 
+  messages.addEventListener("scroll", () => {
+    stickToBottom = messages.scrollHeight - messages.scrollTop - messages.clientHeight < STICK_TO_BOTTOM_PX;
+  }, { signal: widgetSignal });
+
+  const CLEAR_ARMED_STATUS = "Premi di nuovo per cancellare la chat.";
+  function setClearArmed(armed: boolean): void {
+    clearTimeout(clearArmTimer);
+    clearConfirm.hidden = !armed;
+    clearButton.setAttribute("aria-expanded", String(armed));
+    if (armed) {
+      updateStatus(CLEAR_ARMED_STATUS);
+      clearArmTimer = setTimeout(() => setClearArmed(false), CLEAR_ARM_MS);
+    } else if (status.textContent === CLEAR_ARMED_STATUS) {
+      updateStatus("");
+    }
+  }
   clearButton.addEventListener("click", () => {
     if (clearButton.getAttribute("aria-disabled") === "true") return;
+    setClearArmed(clearConfirm.hidden);
+  }, { signal: widgetSignal });
+  clearConfirm.addEventListener("click", () => {
+    setClearArmed(false);
     void handleClearChat();
+  }, { signal: widgetSignal });
+  toolbar.addEventListener("focusout", (event) => {
+    if (!toolbar.contains(event.relatedTarget as Node | null)) setClearArmed(false);
+  }, { signal: widgetSignal });
+  toolbar.addEventListener("keydown", (event) => {
+    if (event.key !== "Escape" || clearConfirm.hidden) return;
+    event.preventDefault();
+    event.stopPropagation();
+    setClearArmed(false);
+    clearButton.focus();
   }, { signal: widgetSignal });
 
   modelHost.addEventListener("click", () => {
@@ -365,80 +404,41 @@ export function mountAssistant(
 
   modeHost.addEventListener("click", () => {
     if (busy || modeHost.getAttribute("aria-disabled") === "true") return;
-    const index = ASSISTANT_PEDAGOGICAL_MODES.findIndex((mode) => mode.value === contextSettings.pedagogicalMode);
-    const next = ASSISTANT_PEDAGOGICAL_MODES[(index + 1) % ASSISTANT_PEDAGOGICAL_MODES.length]!;
-    contextSettings = { ...contextSettings, pedagogicalMode: next.value };
-    syncModelControls();
-    publishPreferences();
-    onContextSettingsChange?.(contextSettings);
-  }, { signal: widgetSignal });
-
-  const modeTip = document.createElement("div");
-  modeTip.className = "slp-assistant-tip";
-  modeTip.id = "slp-assistant-mode-tip";
-  modeTip.setAttribute("role", "tooltip");
-  const modeTipTitle = document.createElement("div");
-  modeTipTitle.className = "slp-assistant-tip-title";
-  const modeTipBody = document.createElement("div");
-  modeTipBody.className = "slp-assistant-tip-body";
-  modeTip.append(modeTipTitle, modeTipBody);
-  root.appendChild(modeTip);
-  modeHost.setAttribute("aria-describedby", modeTip.id);
-
-  let modeTipTimer: ReturnType<typeof setTimeout> | undefined;
-  const showModeTip = (delay: number): void => {
-    clearTimeout(modeTipTimer);
-    modeTipTimer = setTimeout(() => {
-      const rootRect = root.getBoundingClientRect();
-      const buttonRect = modeHost.getBoundingClientRect();
-      const maxLeft = Math.max(8, rootRect.width - modeTip.offsetWidth - 8);
-      modeTip.style.left = `${Math.min(Math.max(8, buttonRect.left - rootRect.left - 8), maxLeft)}px`;
-      modeTip.style.bottom = `${rootRect.bottom - buttonRect.top + 8}px`;
-      modeTip.classList.add("is-visible");
-    }, delay);
-  };
-  const hideModeTip = (): void => {
-    clearTimeout(modeTipTimer);
-    modeTip.classList.remove("is-visible");
-  };
-  modeHost.addEventListener("pointerenter", () => showModeTip(350), { signal: widgetSignal });
-  modeHost.addEventListener("pointerleave", hideModeTip, { signal: widgetSignal });
-  modeHost.addEventListener("focus", () => showModeTip(0), { signal: widgetSignal });
-  modeHost.addEventListener("blur", hideModeTip, { signal: widgetSignal });
-
-  moreButton.addEventListener("click", () => {
-    ctx.ui.openMenu(moreButton, {
-      label: "Altre azioni",
-      preferredSide: "down",
-      items: [
-        { key: "context", label: "Contesto inviato", onSelect: () => contextHost.click() },
-        { key: "clear", label: "Cancella chat", disabled: clearButton.getAttribute("aria-disabled") === "true", onSelect: () => clearButton.click() },
-      ],
+    ctx.ui.openMenu(modeHost, {
+      label: "Modalità didattica",
+      preferredSide: "up",
+      items: ASSISTANT_PEDAGOGICAL_MODES.map((mode) => ({
+        key: mode.value,
+        label: mode.label,
+        onSelect: () => {
+          contextSettings = { ...contextSettings, pedagogicalMode: mode.value };
+          syncModelControls();
+          publishPreferences();
+          onContextSettingsChange?.(contextSettings);
+        },
+      })),
     }, { signal: widgetSignal });
   }, { signal: widgetSignal });
 
-  let contextDialogOpen = false;
-  contextHost.addEventListener("click", () => {
-    if (contextDialogOpen) return;
-    contextDialogOpen = true;
-    refreshContextPreview(true);
-    ctx.ui.openDialog({
-      title: "Contesto inviato all'assistente",
-      content(container) {
-        const dialogRoot = document.createElement("div");
-        dialogRoot.className = "lh-root slp-assistant-context-dialog";
-        const heading = document.createElement("h2");
-        heading.className = "slp-assistant-context-title";
-        heading.textContent = "Contesto inviato all'assistente";
-        dialogRoot.append(heading, contextBody);
-        container.append(dialogRoot);
-        return () => {
-          contextDialogOpen = false;
-          dialogRoot.remove();
-        };
-      },
-    }, { signal: widgetSignal });
-  }, { signal: widgetSignal });
+  function setContextOpen(open: boolean): void {
+    if (open === !contextPanel.hidden) return;
+    if (open) refreshContextPreview(true);
+    contextPanel.hidden = !open;
+    contextHost.setAttribute("aria-expanded", String(open));
+    contextHost.classList.toggle("is-open", open);
+  }
+  contextHost.addEventListener("click", () => setContextOpen(contextPanel.hidden), { signal: widgetSignal });
+  document.addEventListener("pointerdown", (event) => {
+    const target = event.target as Node | null;
+    if (!contextPanel.hidden && !contextPanel.contains(target) && !contextHost.contains(target)) setContextOpen(false);
+  }, { capture: true, signal: widgetSignal });
+  document.addEventListener("keydown", (event) => {
+    if (event.key !== "Escape" || contextPanel.hidden) return;
+    event.preventDefault();
+    event.stopPropagation();
+    setContextOpen(false);
+    contextHost.focus();
+  }, { capture: true, signal: widgetSignal });
 
   let dictationActive = false;
   const dictationHandle = ctx.ui.mountDictation(dictationHost, {
@@ -446,6 +446,7 @@ export function mountAssistant(
       draft = `${draft}${draft && !draft.endsWith(" ") ? " " : ""}${text}`;
       composerInput.value = draft;
       autoGrowComposer();
+      syncActionButton();
     },
     onStateChange(state) {
       dictationActive = state.active;
@@ -463,7 +464,13 @@ export function mountAssistant(
   composerInput.addEventListener("input", () => {
     draft = composerInput.value;
     autoGrowComposer();
+    syncActionButton();
   });
+  actionButton.addEventListener("click", () => {
+    if (actionButton.getAttribute("aria-disabled") === "true") return;
+    if (busy) void stop();
+    else void send();
+  }, { signal: widgetSignal });
   composerInput.addEventListener("keydown", (event) => {
     if (event.key === "Enter" && !event.shiftKey) {
       event.preventDefault();
@@ -540,7 +547,13 @@ export function mountAssistant(
     markdownHost.className = "slp-assistant-markdown";
     const actionHost = document.createElement("div");
     actionHost.className = "slp-assistant-command-actions";
-    entryEl.append(markdownHost, actionHost);
+    const copyButton = document.createElement("button");
+    copyButton.type = "button";
+    copyButton.className = "slp-assistant-copy lh-no-drag";
+    copyButton.hidden = !text;
+    copyButton.innerHTML = ICON_COPY;
+    setCopyLabel(copyButton, false);
+    entryEl.append(markdownHost, actionHost, copyButton);
     entryEl.hidden = text.trim() === "";
     const md = ctx.ui.mountMarkdown(markdownHost, { text }, { signal: widgetSignal });
     messages.insertBefore(entryEl, pendingContainer);
@@ -558,10 +571,33 @@ export function mountAssistant(
         revealLabCheck: (toolCallId) => labChecks?.reveal(toolCallId),
       }),
       actionHost,
+      copyButton,
       terminalSessionId: lastTerminalSessionId ?? getTerminalCommandTarget()?.getSessionId() ?? null,
     };
     syncToolCalls(entry, toolCalls ?? []);
+    copyButton.addEventListener("click", () => void copyEntry(entry), { signal: widgetSignal });
     return entry;
+  }
+
+  function setCopyLabel(button: HTMLButtonElement, copied: boolean): void {
+    const label = copied ? "Risposta copiata" : "Copia risposta";
+    button.title = label;
+    button.setAttribute("aria-label", label);
+    button.innerHTML = copied ? ICON_CHECK : ICON_COPY;
+    button.classList.toggle("is-copied", copied);
+  }
+
+  async function copyEntry(entry: AssistantEntry): Promise<void> {
+    const button = entry.copyButton;
+    if (!button || !entry.text) return;
+    try {
+      if (!navigator.clipboard?.writeText) throw new Error("Clipboard non disponibile.");
+      await navigator.clipboard.writeText(entry.text);
+      setCopyLabel(button, true);
+      setTimeout(() => setCopyLabel(button, false), 1500);
+    } catch (error) {
+      updateStatus(error instanceof Error ? error.message : "Copia non riuscita.");
+    }
   }
 
   function syncToolCalls(entry: AssistantEntry, toolCalls: ProjectedToolCall[]): void {
@@ -575,6 +611,7 @@ export function mountAssistant(
 
   function applySnapshot(snapshot: ProjectedAgentSnapshot): void {
     if (disposed) return;
+    const wasBusy = busy;
     busy = snapshot.status === "running";
     waitingForInput = snapshot.status === "waiting" && snapshot.pendingCommands.length > 0;
     awaitingToolIds = new Set(snapshot.pendingCommands.map((item) => item.toolCallId));
@@ -586,7 +623,7 @@ export function mountAssistant(
     syncModelControls();
 
     if (snapshot.status === "running") {
-      updateStatus(snapshot.activeTool ? `Esecuzione ${formatToolLabel(snapshot.activeTool)}…` : "Generazione in corso…");
+      updateStatus(snapshot.activeTool ? `Esecuzione ${formatToolLabel(snapshot.activeTool)}…` : "");
     } else if (waitingForInput) {
       updateStatus("In attesa di conferma per eseguire il comando.");
     } else if (snapshot.status === "error") {
@@ -631,6 +668,7 @@ export function mountAssistant(
           entry.text = msg.text;
           entry.element.hidden = msg.text.trim() === "";
           entry.markdown?.update({ text: msg.text });
+          if (entry.copyButton) entry.copyButton.hidden = !msg.text;
         }
         syncToolCalls(entry, msg.toolCalls ?? []);
       }
@@ -652,8 +690,16 @@ export function mountAssistant(
     clearButton.setAttribute("aria-disabled", String(busy || !hasContent));
 
     labChecks?.sync();
-    messages.scrollTop = messages.scrollHeight;
+    syncTyping();
+    if (stickToBottom) messages.scrollTop = messages.scrollHeight;
+    if (wasBusy && !busy && snapshot.status === "idle") srAnnouncer.textContent = "Risposta completata.";
     if (snapshot.status === "idle") flushOutcome();
+  }
+
+  function syncTyping(): void {
+    typing.hidden = !busy;
+    messages.setAttribute("aria-busy", String(busy));
+    if (busy) messages.insertBefore(typing, pendingContainer);
   }
 
   function flushOutcome(): void {
@@ -755,15 +801,6 @@ export function mountAssistant(
 
   async function handleClearChat(): Promise<void> {
     if (busy) return;
-    const confirmed = await confirmAction(
-      ctx,
-      widgetSignal,
-      "Cancella chat",
-      "Vuoi cancellare la cronologia di questa chat e iniziarne una nuova?",
-      "Cancella",
-      true,
-    );
-    if (!confirmed || disposed) return;
     try {
       const result = await ctx.call<{ ok: boolean; snapshot?: ProjectedAgentSnapshot }>("ai-agent-reset", {
         sessionId: agentSessionId,
@@ -834,10 +871,9 @@ export function mountAssistant(
     const key = JSON.stringify([sources, notices, learningItems]);
     if (key === contextPreviewKey) return;
     contextPreviewKey = key;
-    const label = assistantContextChipLabel(sources);
-    contextHost.dataset.empty = String(sources.length === 0);
+    contextLabel.textContent = assistantContextChipLabel(sources);
     contextHost.title = [...sources, ...notices].join("\n") || "Nessuna fonte verrà inviata con la prossima domanda.";
-    contextHost.setAttribute("aria-label", `${label}. Mostra il contesto inviato all'assistente`);
+    contextHost.setAttribute("aria-label", `${contextLabel.textContent}. Mostra il contesto inviato all'assistente`);
     const sections: HTMLElement[] = [];
     if (!sources.length) {
       const empty = document.createElement("p");
@@ -999,6 +1035,8 @@ export function mountAssistant(
     const { built, pdfContext } = assembleContext(question, attachedEpisodes);
     lastTerminalSessionId = getTerminalCommandTarget()?.getSessionId() ?? null;
     busy = true;
+    stickToBottom = true;
+    setContextOpen(false);
     if (override === undefined) {
       draft = "";
       composerInput.value = "";
@@ -1006,7 +1044,9 @@ export function mountAssistant(
     }
     dictationButton.setAttribute("aria-disabled", "true");
     syncModelControls();
-    updateStatus("Generazione in corso…");
+    updateStatus("");
+    srAnnouncer.textContent = "";
+    syncTyping();
 
     try {
       const result = await ctx.call<{ ok: boolean; error?: string; snapshot?: ProjectedAgentSnapshot }>("ai-agent-send", {
@@ -1026,6 +1066,7 @@ export function mountAssistant(
         busy = false;
         dictationButton.setAttribute("aria-disabled", "false");
         syncModelControls();
+        syncTyping();
         updateStatus(result.error || "La richiesta non è stata avviata.");
       }
       return result.ok;
@@ -1033,6 +1074,7 @@ export function mountAssistant(
       busy = false;
       dictationButton.setAttribute("aria-disabled", "false");
       syncModelControls();
+      syncTyping();
       updateStatus(error instanceof Error ? error.message : String(error));
       return false;
     }
@@ -1058,18 +1100,25 @@ export function mountAssistant(
     publishPreferences();
   }
 
+  function syncActionButton(): void {
+    const label = busy ? "Interrompi generazione" : "Invia messaggio";
+    if (actionButton.dataset.mode !== (busy ? "stop" : "send")) {
+      actionButton.dataset.mode = busy ? "stop" : "send";
+      actionButton.innerHTML = busy ? ICON_STOP : ICON_SEND;
+    }
+    actionButton.title = busy ? "Interrompi (Esc)" : label;
+    actionButton.setAttribute("aria-label", label);
+    actionButton.setAttribute("aria-disabled", String(!busy && (waitingForInput || !modelValue || !draft.trim())));
+  }
+
   function syncModelControls(): void {
+    syncActionButton();
     modelLabel.textContent = modelValue?.id ?? "Modello";
     modelHost.title = modelValue ? `${modelValue.provider} · ${modelValue.id}` : "Seleziona modello";
     modelHost.setAttribute("aria-disabled", String(!catalog || busy));
-    const activeIndex = Math.max(0, ASSISTANT_PEDAGOGICAL_MODES.findIndex((mode) => mode.value === contextSettings.pedagogicalMode));
-    const activeMode = ASSISTANT_PEDAGOGICAL_MODES[activeIndex]!;
-    const nextMode = ASSISTANT_PEDAGOGICAL_MODES[(activeIndex + 1) % ASSISTANT_PEDAGOGICAL_MODES.length]!;
-    for (const [value, icon] of modeIcons) icon.classList.toggle("is-active", value === activeMode.value);
-    modeHost.dataset.mode = activeMode.value;
-    modeTipTitle.textContent = `Modalità ${activeMode.label}`;
-    modeTipBody.textContent = MODE_DESCRIPTIONS[activeMode.value];
-    modeHost.setAttribute("aria-label", `Modalità ${activeMode.label}. Clicca per passare a ${nextMode.label}`);
+    const activeMode = ASSISTANT_PEDAGOGICAL_MODES.find((mode) => mode.value === contextSettings.pedagogicalMode);
+    modeLabel.textContent = activeMode?.label ?? "";
+    modeHost.title = `Modalità didattica: ${modeLabel.textContent}`;
     modeHost.setAttribute("aria-disabled", String(busy));
     thinkingLabel.textContent = thinkingValue ?? "off";
     const selected = catalog?.models.find((model) => model.provider === modelValue?.provider && model.id === modelValue?.id);
@@ -1086,7 +1135,7 @@ export function mountAssistant(
     pendingOutcome = null;
     unsubscribeContextEvents?.();
     clearTimeout(refreshTimer);
-    clearTimeout(modeTipTimer);
+    clearTimeout(clearArmTimer);
     fullscreenPortal?.dispose();
     widgetAc.abort();
     unsubscribe();
