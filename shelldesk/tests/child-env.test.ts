@@ -110,12 +110,12 @@ test("no ShellDesk child process receives host-only variables", { skip: process.
   ];
   for (const profile of profiles) {
     const now = "2026-01-01T00:00:00.000Z";
-    await handlers.get("cm-connect-temporary")!({ profile: { ...profile, createdAt: now, updatedAt: now } });
+    await handlers.get("cm-connect-temporary")!({ workspaceId: "w", profile: { ...profile, createdAt: now, updatedAt: now } });
     const created = await handlers.get("term-create-session")!({
-      connectionType: profile.type, profileId: profile.id, containerId: "box",
+      workspaceId: "w", connectionType: profile.type, profileId: profile.id, containerId: "box",
     });
     assert.equal((created as { ok: boolean }).ok, true, JSON.stringify(created));
-    const result = await executeTargetCommand(ctx.dataDirectory, "true", { containerId: "box" });
+    const result = await executeTargetCommand(ctx.dataDirectory, "true", { workspaceId: "w", containerId: "box" });
     assert.equal(result.ok, true, JSON.stringify(result));
   }
 

@@ -1,7 +1,10 @@
 import assert from "node:assert/strict";
+import { mkdtempSync, rmSync } from "node:fs";
+import { tmpdir } from "node:os";
+import { join } from "node:path";
 import { test, type TestContext } from "node:test";
 import type { PluginBackendContext } from "learnharness-plugin-api";
-import { registerConnectionManagerHandlers } from "../src/backend/connection-manager.ts";
+import { registerConnectionManagerHandlers, resetActiveConnectionsForTest, setActiveConnection } from "../src/backend/connection-manager.ts";
 import { registerTerminalManagerHandlers } from "../src/backend/terminal-manager.ts";
 import { createSessionFeed, pickSessions } from "../src/core/terminal-reattach.ts";
 import type { DockerProfile, SshProfile } from "../src/types/connection.ts";
@@ -106,11 +109,12 @@ async function backend(t: TestContext) {
       };
     },
   });
+  const dataDirectory = mkdtempSync(join(tmpdir(), "shelldesk-reattach-"));
   const handlers = new Map<string, (input: unknown) => any>();
   const emitted: Array<{ topic: string; data: any }> = [];
   const abort = new AbortController();
   const ctx = {
-    dataDirectory: "/nonexistent",
+    dataDirectory,
     signal: abort.signal,
     events: { emit: (topic: string, data: unknown) => emitted.push({ topic, data }) },
     handle(name: string, handler: (input: unknown) => unknown) {
@@ -118,16 +122,18 @@ async function backend(t: TestContext) {
       return () => handlers.delete(name);
     },
   } as unknown as PluginBackendContext;
+  resetActiveConnectionsForTest();
   registerConnectionManagerHandlers(ctx);
   registerTerminalManagerHandlers(ctx);
-  t.after(() => { abort.abort(); globals.require = originalRequire; });
+  t.after(() => { abort.abort(); globals.require = originalRequire; rmSync(dataDirectory, { recursive: true, force: true }); });
   const call = async (name: string, input?: unknown) => handlers.get(name)!(input);
   const { connection } = await call("cm-connect-temporary", {
-    profile: { type: "local", id: "", displayName: "Temp", shellPath: "/bin/sh", createdAt: "", updatedAt: "" },
+    workspaceId: "w", profile: { type: "local", id: "", displayName: "Temp", shellPath: "/bin/sh", createdAt: "", updatedAt: "" },
   });
   const { sessionId } = await call("term-create-session", {
     connectionType: "local", profileId: connection.profile.id, workspaceId: "w",
   });
+  for (const workspaceId of ["x", "y", "other", "slow", "b"]) setActiveConnection(connection, workspaceId);
   return { call, ptys, emitted, sessionId, connection, abort };
 }
 
@@ -137,7 +143,7 @@ test("a temporary connection's session can be found and replayed after the windo
   ptys[0]!.data("\ud83d");
   ptys[0]!.data("\ude00 €");
 
-  assert.equal((await call("cm-get-active")).profile.id, connection.profile.id);
+  assert.equal((await call("cm-get-active", { workspaceId: "w" })).profile.id, connection.profile.id);
   const { sessions } = await call("term-list-sessions");
   const picked = pickSessions(sessions, { workspaceId: "w", connection });
   assert.equal(picked.attach?.id, sessionId);
@@ -179,7 +185,7 @@ test("reopening while a session is being created yields that session, not a seco
   assert.notEqual((await call("term-create-session", create(connection.profile.id, "x"))).sessionId, first.sessionId);
 });
 
-test("disconnecting closes the connection's sessions in every workspace, also one still being created", async (t) => {
+test("deleting a profile closes its sessions in every workspace, also one still being created", async (t) => {
   const { call, ptys, connection } = await backend(t);
   await call("term-create-session", create(connection.profile.id, "other"));
   const slow = call("term-create-session", create(connection.profile.id, "slow"));
@@ -189,6 +195,22 @@ test("disconnecting closes the connection's sessions in every workspace, also on
   assert.deepEqual((await call("term-list-sessions")).sessions, []);
   // The next connection of the same profile works again.
   assert.equal((await call("term-create-session", create(connection.profile.id))).ok, true);
+});
+
+test("disconnecting one workspace keeps another workspace's sessions on the same profile", async (t) => {
+  const { call, ptys, connection } = await backend(t);
+  const slowB = call("term-create-session", create(connection.profile.id, "b"));
+  await call("term-close-connection", { profileId: connection.profile.id, workspaceId: "w" });
+  assert.equal((await slowB).ok, true, "a creation in another workspace is not cancelled");
+  const remaining = (await call("term-list-sessions")).sessions as TerminalSession[];
+  assert.deepEqual(remaining.map((s) => s.workspaceId), ["b"]);
+  assert.deepEqual(ptys.map((pty) => pty.killed), [true, false]);
+});
+
+test("closing a connection needs a safe workspace id when one is given", async (t) => {
+  const { call, ptys, connection } = await backend(t);
+  await assert.rejects(async () => call("term-close-connection", { profileId: connection.profile.id, workspaceId: "../x" }), /workspaceId/);
+  assert.equal(ptys[0]!.killed, false);
 });
 
 test("closing a connection leaves other connections alone", async (t) => {

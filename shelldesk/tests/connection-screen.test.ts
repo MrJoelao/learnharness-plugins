@@ -39,10 +39,11 @@ test("new Docker and SSH connections can start without saving a profile", async 
   assert.match(dockerDialog, /Connetti senza salvare/);
   assert.match(sshDialog, /Connetti senza salvare/);
   assert.match(backend, /cm-connect-temporary/);
-  assert.match(backend, /setActiveConnection\(conn\)/);
+  assert.match(backend, /setActiveConnection\(conn, /);
   const temporaryHandler = backend.match(/ctx\.handle\("cm-connect-temporary",[\s\S]*?\n    \}\)\n  \);/)?.[0] ?? "";
-  assert.doesNotMatch(temporaryHandler, /writeActive\(/);
-  assert.match(terminal, /getActiveConnection\(\)/);
+  assert.match(temporaryHandler, /setActiveConnection\(/);
+  assert.doesNotMatch(temporaryHandler, /persistActiveConnection\(/);
+  assert.match(terminal, /getActiveConnection\(workspaceId\)/);
 });
 
 test("container picker uses a bounded list of accessible buttons", async () => {

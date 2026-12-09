@@ -4,9 +4,9 @@ import type {
   PluginModelSpec,
   PluginModelValue,
 } from "learnharness-plugin-api";
-import type { ProjectedAgentSnapshot } from "../../core/agent-messages.ts";
+import type { ProjectedAgentSnapshot, ProjectedToolCall } from "../../core/agent-messages.ts";
 import { extractShellCommandSuggestions, validateInsertableCommand } from "../../core/assistant-actions.ts";
-import { buildAssistantPrompt } from "../../core/assistant-context.ts";
+import { buildAssistantPrompt, describeAssistantContext } from "../../core/assistant-context.ts";
 import {
   DEFAULT_ASSISTANT_CONTEXT_SETTINGS,
   type AssistantContextSettings,
@@ -26,6 +26,12 @@ interface TerminalContext {
   target: string;
   output: string;
 }
+
+const TOOL_STATUS_LABEL: Record<ProjectedToolCall["outcome"]["status"], string> = {
+  running: "in corso",
+  ok: "ok",
+  error: "errore",
+};
 
 interface AssistantEntry {
   role: "user" | "assistant";
@@ -183,7 +189,13 @@ export function mountAssistant(
   const composerFooter = document.createElement("div");
   composerFooter.className = "copilot-composer-footer lh-no-drag";
   composerFooter.append(modelHost, thinkingHost);
-  composerHost.append(composerSurface, composerFooter);
+  const contextPreview = document.createElement("details");
+  contextPreview.className = "slp-assistant-context lh-no-drag";
+  const contextSummary = document.createElement("summary");
+  const contextBody = document.createElement("div");
+  contextBody.className = "slp-assistant-context-body";
+  contextPreview.append(contextSummary, contextBody);
+  composerHost.append(contextPreview, composerSurface, composerFooter);
   root.append(status, messages, composerHost);
 
   fullscreenPortal = mountFullscreenPortal(root, "slp-assistant-fullscreen", signal, (isFullscreen) => {
@@ -332,7 +344,7 @@ export function mountAssistant(
     entry.element.remove();
   }
 
-  function createEntry(role: "user" | "assistant", text: string, toolsUsed?: string[]): AssistantEntry {
+  function createEntry(role: "user" | "assistant", text: string, toolCalls?: ProjectedToolCall[]): AssistantEntry {
     const entryEl = document.createElement("article");
     entryEl.className = `slp-assistant-message slp-assistant-message--${role}`;
     if (role === "user") {
@@ -359,26 +371,46 @@ export function mountAssistant(
       actionHost,
       terminalSessionId: lastTerminalSessionId ?? getTerminalCommandTarget()?.getSessionId() ?? null,
     };
-    syncToolsUsed(entry, toolsUsed ?? []);
+    syncToolCalls(entry, toolCalls ?? []);
     return entry;
   }
 
-  function syncToolsUsed(entry: AssistantEntry, toolsUsed: string[]): void {
+  function syncToolCalls(entry: AssistantEntry, toolCalls: ProjectedToolCall[]): void {
     if (!entry.toolsHost) return;
-    const key = toolsUsed.join(",");
+    const key = JSON.stringify(toolCalls);
     if (entry.toolsKey === key) return;
     entry.toolsKey = key;
-    entry.toolsHost.innerHTML = "";
-    if (toolsUsed.length === 0) {
-      entry.toolsHost.hidden = true;
-      return;
+    const open = new Set<string>();
+    for (const el of entry.toolsHost.querySelectorAll<HTMLDetailsElement>("details[open]")) {
+      if (el.dataset.toolId) open.add(el.dataset.toolId);
     }
-    entry.toolsHost.hidden = false;
-    for (const toolName of toolsUsed) {
-      const badge = document.createElement("span");
-      badge.className = "slp-assistant-tool-badge";
-      badge.textContent = formatToolLabel(toolName);
-      entry.toolsHost.appendChild(badge);
+    entry.toolsHost.replaceChildren();
+    entry.toolsHost.hidden = toolCalls.length === 0;
+    for (const call of toolCalls) {
+      const details = document.createElement("details");
+      details.className = "slp-assistant-tool";
+      details.dataset.toolId = call.id;
+      details.dataset.status = call.outcome.status;
+      details.open = open.has(call.id);
+      const summary = document.createElement("summary");
+      const name = document.createElement("span");
+      name.className = "slp-assistant-tool-name";
+      name.textContent = formatToolLabel(call.name);
+      const status = document.createElement("span");
+      status.className = "slp-assistant-tool-status";
+      status.textContent = TOOL_STATUS_LABEL[call.outcome.status];
+      const arg = document.createElement("span");
+      arg.className = "slp-assistant-tool-arg";
+      arg.textContent = call.args;
+      summary.append(name, status, arg);
+      details.appendChild(summary);
+      const body = document.createElement("pre");
+      body.className = "slp-assistant-tool-body";
+      body.textContent = call.outcome.status === "running"
+        ? call.args
+        : `${call.args}\n\n${call.outcome.output}`.trim();
+      details.appendChild(body);
+      entry.toolsHost.appendChild(details);
     }
   }
 
@@ -423,7 +455,7 @@ export function mountAssistant(
       const msg = nextMessages[i]!;
       let entry = renderedEntries[i];
       if (!entry) {
-        entry = createEntry(msg.role, msg.text, msg.toolsUsed);
+        entry = createEntry(msg.role, msg.text, msg.toolCalls);
         renderedEntries.push(entry);
       } else if (msg.role === "user") {
         if (entry.text !== msg.text) {
@@ -435,7 +467,7 @@ export function mountAssistant(
           entry.text = msg.text;
           entry.markdown?.update({ text: msg.text });
         }
-        syncToolsUsed(entry, msg.toolsUsed ?? []);
+        syncToolCalls(entry, msg.toolCalls ?? []);
       }
 
       if (msg.role === "assistant" && !busy && msg.text && entry.actionRenderedForText !== msg.text) {
@@ -508,6 +540,7 @@ export function mountAssistant(
               approved,
               requestId: crypto.randomUUID(),
               containerId: getTargetContainerId?.(),
+              workspaceId,
             },
           );
           if (result.ok && result.snapshot) {
@@ -580,6 +613,47 @@ export function mountAssistant(
 
   function setContextSettings(settings: AssistantContextSettings): void {
     contextSettings = settings;
+    refreshContextPreview();
+  }
+
+  let contextPreviewKey = "";
+  function refreshContextPreview(): void {
+    const { sources, notices } = describeAssistantContext(currentContextSelection());
+    const key = JSON.stringify([sources, notices]);
+    if (key === contextPreviewKey) return;
+    contextPreviewKey = key;
+    const kinds = sources.map((source) => (source.startsWith("PDF") ? "PDF" : "Terminale"));
+    contextSummary.textContent = kinds.length ? `Contesto attivo · ${kinds.join(", ")}` : "Nessun contesto";
+    const sections: HTMLElement[] = [];
+    for (const [items, className] of [[sources, "slp-assistant-context-sources"], [notices, "slp-assistant-context-notices"]] as const) {
+      if (!items.length) continue;
+      const list = document.createElement("ul");
+      list.className = className;
+      for (const item of items) {
+        const li = document.createElement("li");
+        li.textContent = item;
+        list.append(li);
+      }
+      sections.push(list);
+    }
+    contextBody.replaceChildren(...sections);
+    contextPreview.dataset.empty = String(sections.length === 0);
+  }
+
+  function currentContextSelection() {
+    const pdfContext = getPdfContext();
+    return {
+      includePdf: contextSettings.includePdf,
+      includeTerminal: contextSettings.includeTerminal,
+      pdf: pdfContext ? {
+        name: pdfContext.name,
+        visiblePages: pdfContext.visiblePages,
+        totalPages: pdfContext.totalPages,
+        text: pdfContext.visibleText,
+        hasText: pdfContext.visibleText ? true : null,
+      } : undefined,
+      terminal: getTerminalContext() ?? undefined,
+    };
   }
 
   function renderCommandActions(entry: AssistantEntry): void {
@@ -655,21 +729,12 @@ export function mountAssistant(
 
   function assembleContext(question: string) {
     const pdfContext = getPdfContext();
-    const terminalContext = getTerminalContext();
     const built = buildAssistantPrompt({
       question,
-      includePdf: contextSettings.includePdf,
-      includeTerminal: contextSettings.includeTerminal,
       systemPrompt: contextSettings.systemPrompt,
-      pdf: pdfContext ? {
-        name: pdfContext.name,
-        visiblePages: pdfContext.visiblePages,
-        totalPages: pdfContext.totalPages,
-        text: pdfContext.visibleText,
-        hasText: pdfContext.visibleText ? true : null,
-      } : undefined,
-      terminal: terminalContext ?? undefined,
+      ...currentContextSelection(),
     });
+    refreshContextPreview();
     return { built, pdfContext };
   }
 
@@ -767,6 +832,7 @@ export function mountAssistant(
   function dispose(): void {
     if (disposed) return;
     disposed = true;
+    window.clearInterval(contextPreviewTimer);
     fullscreenPortal?.dispose();
     widgetAc.abort();
     unsubscribe();
@@ -776,6 +842,10 @@ export function mountAssistant(
     for (const handle of pendingActionHandles) handle.dispose();
     root.remove();
   }
+
+  refreshContextPreview();
+  const contextPreviewTimer = window.setInterval(refreshContextPreview, 1000);
+  contextPreview.addEventListener("toggle", refreshContextPreview);
 
   signal.addEventListener("abort", dispose, { once: true });
   return { dispose, getPreferences, setContextSettings };

@@ -70,6 +70,8 @@ export interface CloseSessionInput {
 
 export interface CloseConnectionInput {
   profileId: string;
+  /** Close only this workspace's sessions; omitted when the profile itself is deleted. */
+  workspaceId?: string;
 }
 
 export interface GetSessionInput {

@@ -1599,20 +1599,53 @@
 
 .lh-root .slp-assistant-tools {
   display: flex;
-  flex-wrap: wrap;
+  flex-direction: column;
   gap: 4px;
   margin-bottom: 8px;
 }
 
-.lh-root .slp-assistant-tool-badge {
-  display: inline-flex;
-  align-items: center;
-  padding: 2px 8px;
+.lh-root .slp-assistant-tool {
   border: 1px solid var(--border);
   border-radius: var(--radius-sm);
   background: var(--background);
   color: var(--muted-foreground);
   font-size: var(--text-xs);
+}
+
+.lh-root .slp-assistant-tool > summary {
+  display: flex;
+  align-items: baseline;
+  gap: 8px;
+  padding: 4px 8px;
+  cursor: pointer;
+}
+
+.lh-root .slp-assistant-tool-name {
+  color: var(--foreground);
+  white-space: nowrap;
+}
+
+.lh-root .slp-assistant-tool[data-status="error"] .slp-assistant-tool-status {
+  color: var(--lh-error);
+}
+
+.lh-root .slp-assistant-tool-arg {
+  min-width: 0;
+  overflow: hidden;
+  font-family: var(--font-mono, monospace);
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+
+.lh-root .slp-assistant-tool-body {
+  margin: 0;
+  padding: 4px 8px;
+  border-top: 1px solid var(--border);
+  font-family: var(--font-mono, monospace);
+  white-space: pre-wrap;
+  overflow-wrap: anywhere;
+  max-height: 200px;
+  overflow: auto;
 }
 
 .lh-root .slp-assistant-pending-list {
@@ -2266,3 +2299,39 @@ html.lh-electron[data-lh-platform="darwin"] .lh-root .cm-status-bar {
     transition: none;
   }
 }
+
+.lh-root .slp-assistant-panel .slp-assistant-context {
+  margin-bottom: 4px;
+  color: var(--muted-foreground);
+  font-size: var(--text-xs);
+}
+
+.lh-root .slp-assistant-panel .slp-assistant-context > summary {
+  padding: 4px 0;
+  cursor: pointer;
+}
+
+.lh-root .slp-assistant-panel .slp-assistant-context[data-empty="true"] > summary {
+  cursor: default;
+  list-style: none;
+}
+
+.lh-root .slp-assistant-panel .slp-assistant-context-body {
+  display: flex;
+  flex-direction: column;
+  gap: 4px;
+  padding: 4px 8px 8px;
+  border: 1px solid var(--border);
+  border-radius: var(--radius-sm);
+  background: var(--background);
+}
+
+.lh-root .slp-assistant-panel .slp-assistant-context[data-empty="true"] .slp-assistant-context-body { display: none; }
+
+.lh-root .slp-assistant-panel .slp-assistant-context-body ul {
+  margin: 0;
+  padding-left: 16px;
+  overflow-wrap: anywhere;
+}
+
+.lh-root .slp-assistant-panel .slp-assistant-context-notices { color: var(--lh-warning, var(--muted-foreground)); }

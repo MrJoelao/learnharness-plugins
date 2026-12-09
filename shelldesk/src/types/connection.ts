@@ -132,10 +132,12 @@ export interface SetActiveInput {
   profileId: string;
   /** For SSH password auth: session-only, never stored. */
   password?: string;
+  workspaceId?: string;
 }
 
 export interface ConnectTemporaryInput {
   profile: ConnectionProfile;
+  workspaceId?: string;
   /** SSH password is session-only and must never be persisted. */
   password?: string;
 }

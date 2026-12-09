@@ -5,24 +5,27 @@ import type {
   PluginBackendContext,
   PluginModelSpec,
 } from "learnharness-plugin-api";
+import { randomUUID } from "node:crypto";
 import { mkdir, readFile, stat, writeFile } from "node:fs/promises";
 import { join } from "node:path";
 import { Type } from "typebox";
 import { projectAgentSnapshot } from "../core/agent-messages.ts";
 import {
+  allowedAssistantToolNames,
+  assistantMaxTurns,
   buildAssistantSystemInstructions,
   DEFAULT_ASSISTANT_CONTEXT_SETTINGS,
   parseAssistantContextSettings,
   type AssistantContextSettings,
 } from "../core/assistant-settings.ts";
+import { isSafeId } from "../core/safe-id.ts";
 import { getActiveConnection } from "./connection-manager.ts";
 import { executeTargetCommand } from "./target-exec.ts";
 
 const ASSISTANT_SETTINGS_FILE = "assistant-settings.json";
-const AGENT_DEFINITION_ID = "shelldesk-assistant";
+const AGENT_DEFINITION_PREFIX = "shelldesk-assistant:";
 const MAX_WEB_FETCH_CHARS = 12_000;
 const MAX_PDF_EXTRACT_CHARS = 16_000;
-const SAFE_ID_PATTERN = /^[a-zA-Z0-9_-]{1,128}$/;
 
 interface SessionRuntimeContext {
   workspaceId?: string;
@@ -53,6 +56,7 @@ interface AgentAnswerInput {
   approved?: unknown;
   requestId?: unknown;
   containerId?: unknown;
+  workspaceId?: unknown;
 }
 
 interface AgentSessionInput {
@@ -69,10 +73,6 @@ function isThinkingLevel(value: unknown): value is NonNullable<PluginModelSpec["
     || value === "xhigh"
     || value === "max"
   );
-}
-
-function isSafeId(value: unknown): value is string {
-  return typeof value === "string" && SAFE_ID_PATTERN.test(value);
 }
 
 function textResult(text: string, isError = false) {
@@ -95,9 +95,29 @@ async function readSavedAssistantSettings(dataDirectory: string): Promise<Assist
 export function registerAssistantHandlers(ctx: PluginBackendContext): () => void {
   const sessionContexts = new Map<string, SessionRuntimeContext>();
   const subscriptions = new Map<string, () => void>();
-  let activeSessionId: string | undefined;
-  let unregisterDefinition: (() => void) | null = null;
-  let registeredSignature = "";
+  /** One definition per session: re-registering it can only ever cancel that session's own run. */
+  const definitions = new Map<string, { signature: string; unregister: () => void }>();
+
+  const owners = new Map<string, string>();
+
+  function unregisterDefinition(definitionId: string): void {
+    definitions.get(definitionId)?.unregister();
+    definitions.delete(definitionId);
+  }
+
+  function releaseDefinition(definitionId: string): void {
+    unregisterDefinition(definitionId);
+    owners.delete(definitionId);
+  }
+
+  function sessionDefinitionId(sessionId: string): string | undefined {
+    try {
+      const { definitionId } = ctx.agents.get(sessionId);
+      return definitionId.startsWith(AGENT_DEFINITION_PREFIX) ? definitionId : undefined;
+    } catch {
+      return undefined;
+    }
+  }
 
   function subscribeSession(sessionId: string): void {
     if (subscriptions.has(sessionId)) return;
@@ -124,8 +144,6 @@ export function registerAssistantHandlers(ctx: PluginBackendContext): () => void
     settings: AssistantContextSettings,
     getRuntimeContext: () => SessionRuntimeContext | undefined,
   ): PluginAgentTool[] {
-    if (settings.permissionMode === "read_only") return [];
-
     const readPdfTool: PluginAgentTool = {
       name: "read_pdf",
       description:
@@ -280,8 +298,12 @@ export function registerAssistantHandlers(ctx: PluginBackendContext): () => void
               const command = typeof args.command === "string" ? args.command.trim() : "";
               if (!command) return textResult("Command cannot be empty.", true);
               const runtime = getRuntimeContext();
+              if (!runtime?.workspaceId) {
+                return textResult("Workspace non identificato: il comando non è stato eseguito.", true);
+              }
               const result = await executeTargetCommand(ctx.dataDirectory, command, {
-                containerId: runtime?.containerId,
+                containerId: runtime.containerId,
+                workspaceId: runtime.workspaceId,
                 signal,
               });
               const parts = [`Target: ${result.target ?? "unknown"}`, `Exit code: ${result.exitCode}`];
@@ -292,16 +314,17 @@ export function registerAssistantHandlers(ctx: PluginBackendContext): () => void
             },
           };
 
-    return [readPdfTool, webSearchTool, webFetchTool, execCommandTool];
+    const allowed = new Set(allowedAssistantToolNames(settings.permissionMode));
+    return [readPdfTool, webSearchTool, webFetchTool, execCommandTool].filter((tool) => allowed.has(tool.name));
   }
 
-  async function ensureDefinition(options?: {
+  async function ensureDefinition(options: {
+    definitionId: string;
+    sessionId?: string;
     model?: PluginModelSpec;
     settings?: AssistantContextSettings;
-    sessionId?: string;
-    force?: boolean;
   }): Promise<void> {
-    let model = options?.model;
+    let model = options.model;
     if (!model) {
       const catalog = await ctx.inference.catalog().catch(() => null);
       const fallback = catalog?.defaults?.model ?? catalog?.models[0];
@@ -310,50 +333,56 @@ export function registerAssistantHandlers(ctx: PluginBackendContext): () => void
         : { provider: "openai", id: "gpt-4o-mini" };
     }
 
-    const settings = options?.settings ?? (await readSavedAssistantSettings(ctx.dataDirectory));
-    const runtime = options?.sessionId ? sessionContexts.get(options.sessionId) : undefined;
-    const activeConn = getActiveConnection();
+    const settings = options.settings ?? (await readSavedAssistantSettings(ctx.dataDirectory));
+    if (options.sessionId) owners.set(options.definitionId, options.sessionId);
+    const getRuntimeContext = () => {
+      const owner = owners.get(options.definitionId);
+      return owner ? sessionContexts.get(owner) : undefined;
+    };
+    const runtime = getRuntimeContext();
     const webStatus = ctx.web.status();
 
     const instructions = buildAssistantSystemInstructions(settings.systemPrompt, settings.permissionMode, {
       hasPdf: Boolean(runtime?.activePdfTabId),
-      hasTarget: Boolean(activeConn),
+      hasTarget: Boolean(getActiveConnection(runtime?.workspaceId)),
       webEnabled: webStatus.available,
     });
 
-    const signature = JSON.stringify({
-      model,
-      permissionMode: settings.permissionMode,
-      instructions,
-    });
+    const signature = JSON.stringify({ model, permissionMode: settings.permissionMode, instructions });
+    const registered = definitions.get(options.definitionId);
+    if (registered?.signature === signature) return;
 
-    if (unregisterDefinition && !options?.force && signature === registeredSignature) {
-      return;
-    }
-
-    // Avoid tearing down an active run if a definition is already registered
-    if (options?.sessionId) {
+    // Replacing the definition cancels its active run.
+    if (registered && options.sessionId) {
       try {
-        const snap = ctx.agents.get(options.sessionId);
-        if (snap.status === "running") return;
+        if (ctx.agents.get(options.sessionId).status === "running") return;
       } catch {
         // Session may not exist yet
       }
     }
-
-    unregisterDefinition?.();
-    unregisterDefinition = null;
+    unregisterDefinition(options.definitionId);
 
     const definition: PluginAgentDefinition = {
-      id: AGENT_DEFINITION_ID,
+      id: options.definitionId,
       instructions,
       model,
-      tools: buildTools(settings, () => (activeSessionId ? sessionContexts.get(activeSessionId) : undefined)),
-      maxTurns: settings.permissionMode === "read_only" ? 1 : 12,
+      tools: buildTools(settings, getRuntimeContext),
+      maxTurns: assistantMaxTurns(settings.permissionMode),
     };
+    definitions.set(options.definitionId, { signature, unregister: ctx.agents.register(definition) });
+  }
 
-    unregisterDefinition = ctx.agents.register(definition);
-    registeredSignature = signature;
+  async function createSession(): Promise<PluginAgentSnapshot> {
+    const definitionId = `${AGENT_DEFINITION_PREFIX}${randomUUID()}`;
+    await ensureDefinition({ definitionId });
+    try {
+      const snapshot = ctx.agents.create(definitionId);
+      owners.set(definitionId, snapshot.id);
+      return snapshot;
+    } catch (error) {
+      releaseDefinition(definitionId);
+      throw error;
+    }
   }
 
   const handles = [
@@ -371,19 +400,19 @@ export function registerAssistantHandlers(ctx: PluginBackendContext): () => void
 
     ctx.handle("ai-agent-init", async (raw) => {
       const input = (raw ?? {}) as AgentInitInput;
-      await ensureDefinition();
       let snapshot: PluginAgentSnapshot | null = null;
       if (typeof input.sessionId === "string" && input.sessionId.trim()) {
         try {
-          snapshot = ctx.agents.get(input.sessionId);
+          const existing = ctx.agents.get(input.sessionId);
+          if (existing.definitionId.startsWith(AGENT_DEFINITION_PREFIX)) {
+            await ensureDefinition({ definitionId: existing.definitionId, sessionId: existing.id });
+            snapshot = existing;
+          }
         } catch {
           snapshot = null;
         }
       }
-      if (!snapshot) {
-        snapshot = ctx.agents.create(AGENT_DEFINITION_ID);
-      }
-      activeSessionId = snapshot.id;
+      snapshot ??= await createSession();
       subscribeSession(snapshot.id);
       return { ok: true, snapshot: projectAgentSnapshot(snapshot) };
     }),
@@ -403,7 +432,8 @@ export function registerAssistantHandlers(ctx: PluginBackendContext): () => void
         return { ok: false, error: "Il messaggio per l’assistente è vuoto o supera il limite consentito." };
       }
 
-      activeSessionId = input.sessionId;
+      const definitionId = sessionDefinitionId(input.sessionId);
+      if (!definitionId) return { ok: false, error: "Sessione assistente non valida." };
       sessionContexts.set(input.sessionId, {
         workspaceId: isSafeId(input.workspaceId) ? input.workspaceId : undefined,
         activePdfTabId: isSafeId(input.activePdfTabId) ? input.activePdfTabId : undefined,
@@ -417,7 +447,7 @@ export function registerAssistantHandlers(ctx: PluginBackendContext): () => void
         ...(isThinkingLevel(input.thinkingLevel) ? { thinkingLevel: input.thinkingLevel } : {}),
       };
 
-      await ensureDefinition({ model, sessionId: input.sessionId });
+      await ensureDefinition({ definitionId, sessionId: input.sessionId, model });
       subscribeSession(input.sessionId);
 
       try {
@@ -448,7 +478,6 @@ export function registerAssistantHandlers(ctx: PluginBackendContext): () => void
       } catch (error) {
         return { ok: false, error: error instanceof Error ? error.message : String(error) };
       }
-      activeSessionId = input.sessionId;
 
       const pendingItem = current.pending.find((item) => item.toolCallId === input.toolCallId);
       if (!pendingItem) {
@@ -462,11 +491,18 @@ export function registerAssistantHandlers(ctx: PluginBackendContext): () => void
         const args = (pendingItem.input ?? {}) as { command?: unknown };
         const command = typeof args.command === "string" ? args.command.trim() : "";
         const runtime = sessionContexts.get(input.sessionId);
+        const workspaceId = runtime?.workspaceId ?? (isSafeId(input.workspaceId) ? input.workspaceId : undefined);
+        if (!workspaceId) {
+          return { ok: false, error: "Workspace non identificato: il comando non è stato eseguito." };
+        }
         const containerId = typeof input.containerId === "string" && input.containerId.trim()
           ? input.containerId.trim()
           : runtime?.containerId;
 
-        const result = await executeTargetCommand(ctx.dataDirectory, command, { containerId });
+        const result = await executeTargetCommand(ctx.dataDirectory, command, {
+          containerId,
+          workspaceId,
+        });
         const parts = [`Approved by user. Target: ${result.target ?? "unknown"}`, `Exit code: ${result.exitCode}`];
         if (result.stdout) parts.push(`STDOUT:\n${result.stdout}`);
         if (result.stderr) parts.push(`STDERR:\n${result.stderr}`);
@@ -500,6 +536,7 @@ export function registerAssistantHandlers(ctx: PluginBackendContext): () => void
     ctx.handle("ai-agent-reset", async (raw) => {
       const input = (raw ?? {}) as AgentSessionInput;
       if (typeof input.sessionId === "string" && input.sessionId.trim()) {
+        const definitionId = sessionDefinitionId(input.sessionId);
         try {
           ctx.agents.abort(input.sessionId);
         } catch {
@@ -507,10 +544,9 @@ export function registerAssistantHandlers(ctx: PluginBackendContext): () => void
         }
         unsubscribeSession(input.sessionId);
         sessionContexts.delete(input.sessionId);
+        if (definitionId) releaseDefinition(definitionId);
       }
-      await ensureDefinition();
-      const snapshot = ctx.agents.create(AGENT_DEFINITION_ID);
-      activeSessionId = snapshot.id;
+      const snapshot = await createSession();
       subscribeSession(snapshot.id);
       return { ok: true, snapshot: projectAgentSnapshot(snapshot) };
     }),
@@ -520,8 +556,7 @@ export function registerAssistantHandlers(ctx: PluginBackendContext): () => void
     for (const unsub of subscriptions.values()) unsub();
     subscriptions.clear();
     sessionContexts.clear();
-    unregisterDefinition?.();
-    unregisterDefinition = null;
+    for (const definitionId of [...definitions.keys()]) releaseDefinition(definitionId);
     for (const unregister of handles) unregister();
   };
 }

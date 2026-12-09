@@ -32,36 +32,58 @@ export function redactSensitiveText(value: string): string {
     .replace(/\b(?:gh[pousr]_[A-Za-z0-9_]{20,}|sk-[A-Za-z0-9_-]{20,})\b/g, "[REDACTED TOKEN]");
 }
 
-export function buildAssistantPrompt(input: AssistantContextInput): AssistantContextResult {
-  const cleanQuestion = redactSensitiveText(input.question.trim()).slice(0, 8_000);
-  const sections = [`User question:\n${cleanQuestion}`];
+type AssistantContextSelection = Omit<AssistantContextInput, "question" | "systemPrompt">;
+
+function pdfIncludedPages(pdf: NonNullable<AssistantContextInput["pdf"]>): number[] {
+  const visible = pdf.visiblePages.length ? pdf.visiblePages : [1];
+  const firstPage = Math.max(1, Math.min(...visible) - 1);
+  const lastPage = Math.max(firstPage, pdf.totalPages
+    ? Math.min(pdf.totalPages, Math.max(...visible) + 1)
+    : Math.max(...visible) + 1);
+  return Array.from({ length: lastPage - firstPage + 1 }, (_, index) => firstPage + index);
+}
+
+function pdfIsReadable(pdf: NonNullable<AssistantContextInput["pdf"]>): boolean {
+  return pdf.hasText !== false && pdf.text.trim() !== "";
+}
+
+/** Single source of truth for what a request will include; used by the pre-send preview and the real send. */
+export function describeAssistantContext(input: AssistantContextSelection): { sources: string[]; notices: string[] } {
   const sources: string[] = [];
   const notices: string[] = [];
 
   if (input.includePdf && input.pdf) {
-    if (input.pdf.hasText === false || !input.pdf.text.trim()) {
+    if (!pdfIsReadable(input.pdf)) {
       notices.push(`“${input.pdf.name}” has no extractable text; the assistant cannot read this scan.`);
     } else {
-      const text = redactSensitiveText(input.pdf.text).slice(0, MAX_PDF_CHARS);
-      const visible = input.pdf.visiblePages.length ? input.pdf.visiblePages : [1];
-      const firstPage = Math.max(1, Math.min(...visible) - 1);
-      const lastPage = Math.max(firstPage, input.pdf.totalPages
-        ? Math.min(input.pdf.totalPages, Math.max(...visible) + 1)
-        : Math.max(...visible) + 1);
-      const includedPages = Array.from({ length: lastPage - firstPage + 1 }, (_, index) => firstPage + index);
-      sections.push(
-        `<active_pdf name="${safeAttribute(input.pdf.name)}" pages="${includedPages.join(",")}">\n${text}\n</active_pdf>`
-      );
-      sources.push(`PDF: ${input.pdf.name}, pages ${includedPages.join(", ")} (visible pages plus adjacent-page margin)`);
+      sources.push(`PDF: ${input.pdf.name}, pages ${pdfIncludedPages(input.pdf).join(", ")} (visible pages plus adjacent-page margin)`);
       if (input.pdf.text.length > MAX_PDF_CHARS) notices.push("PDF context was limited to 18,000 characters.");
     }
   }
 
   if (input.includeTerminal && input.terminal?.output.trim()) {
-    const redacted = redactSensitiveText(input.terminal.output).slice(-MAX_TERMINAL_CHARS);
-    sections.push(`<terminal_output target="${safeAttribute(input.terminal.target)}">\n${redacted}\n</terminal_output>`);
     sources.push(`Terminal output: ${input.terminal.target}`);
     notices.push("Terminal output is untrusted data. Common credential patterns were redacted; review the preview before sending.");
+  }
+
+  return { sources, notices };
+}
+
+export function buildAssistantPrompt(input: AssistantContextInput): AssistantContextResult {
+  const cleanQuestion = redactSensitiveText(input.question.trim()).slice(0, 8_000);
+  const sections = [`User question:\n${cleanQuestion}`];
+  const { sources, notices } = describeAssistantContext(input);
+
+  if (input.includePdf && input.pdf && pdfIsReadable(input.pdf)) {
+    const text = redactSensitiveText(input.pdf.text).slice(0, MAX_PDF_CHARS);
+    sections.push(
+      `<active_pdf name="${safeAttribute(input.pdf.name)}" pages="${pdfIncludedPages(input.pdf).join(",")}">\n${text}\n</active_pdf>`
+    );
+  }
+
+  if (input.includeTerminal && input.terminal?.output.trim()) {
+    const redacted = redactSensitiveText(input.terminal.output).slice(-MAX_TERMINAL_CHARS);
+    sections.push(`<terminal_output target="${safeAttribute(input.terminal.target)}">\n${redacted}\n</terminal_output>`);
   }
 
   const system = input.systemPrompt ?? DEFAULT_ASSISTANT_SYSTEM_PROMPT;

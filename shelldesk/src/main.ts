@@ -333,7 +333,8 @@ export function activate(ctx: PluginFrontendContext): () => void {
             workspaceArea,
             ctx,
             context.signal,
-            handleConnected
+            handleConnected,
+            context.workspace.id,
           );
         } else {
           // ---- Connected: PDF workbench + contextual assistant ----
@@ -454,9 +455,9 @@ export function activate(ctx: PluginFrontendContext): () => void {
         // Also kill sessions no panel is showing yet.
         void listSessions()
           .then((sessions) => closeSessions(pickSessions(sessions, { workspaceId: context.workspace.id }).close))
-          // The active connection is shared: other workspaces could not reach these sessions again.
-          .then(() => explicit && profileId ? ctx.call("term-close-connection", { profileId }).catch(() => undefined) : undefined)
-          .then(() => ctx.call("cm-disconnect"))
+          // Closes this workspace's sessions of the profile only; other workspaces keep theirs.
+          .then(() => explicit && profileId ? ctx.call("term-close-connection", { profileId, workspaceId: context.workspace.id }).catch(() => undefined) : undefined)
+          .then(() => ctx.call("cm-disconnect", { workspaceId: context.workspace.id }))
           .then(() => {
             activeConn = null;
             activeContainerId = undefined;
@@ -616,7 +617,7 @@ export function activate(ctx: PluginFrontendContext): () => void {
       }
 
       // Bootstrap: check for existing active connection
-      void ctx.call<ActiveConnection | null>("cm-get-active").then((conn) => {
+      void ctx.call<ActiveConnection | null>("cm-get-active", { workspaceId: context.workspace.id }).then((conn) => {
         if (context.signal.aborted) return;
         if (conn) activeConn = conn;
         renderMainContent();
@@ -706,7 +707,7 @@ function createSettingsRows(
       description: "Controlla quali strumenti può usare l’AI (lettura PDF, ricerca online, comandi sul terminale).",
       value: assistant.permissionMode,
       options: [
-        { value: "read_only", label: "Solo lettura (nessuno strumento)" },
+        { value: "read_only", label: "Solo lettura (nessun comando)" },
         { value: "confirm_commands", label: "Assistito (leggi PDF/web, conferma comandi)" },
         { value: "autonomous", label: "Libero arbitrio (autonomia completa)" },
       ],

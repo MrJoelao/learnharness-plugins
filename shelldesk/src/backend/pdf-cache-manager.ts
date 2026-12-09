@@ -1,14 +1,10 @@
 import type { PluginBackendContext } from "learnharness-plugin-api";
 import { appendFile, mkdir, readFile, rename, rm, stat, writeFile } from "node:fs/promises";
 import { join } from "node:path";
+import { isSafeId } from "../core/safe-id.ts";
 
 const CACHE_DIR_NAME = "pdf-cache";
-const SAFE_ID_PATTERN = /^[a-zA-Z0-9_-]{1,128}$/;
 const MAX_CACHED_PDF_BYTES = 100 * 1024 * 1024;
-
-function isSafeId(value: unknown): value is string {
-  return typeof value === "string" && SAFE_ID_PATTERN.test(value);
-}
 
 function getCacheRoot(dataDirectory: string): string {
   return join(dataDirectory, CACHE_DIR_NAME);
