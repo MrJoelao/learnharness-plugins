@@ -39,6 +39,8 @@ async function setup() {
     documents: { extractPdfText: async (path: string) => `TEXT:${path}` },
     agents: {
       register(def: PluginAgentDefinition) {
+        // Mirrors the host's identifier check in LearnHarness src/agent/plugin-agents.ts.
+        if (!/^[A-Za-z0-9_-]{1,128}$/.test(def.id)) throw new Error("Invalid definition id");
         if (definitions.has(def.id)) throw new Error(`duplicate ${def.id}`);
         definitions.set(def.id, def);
         return () => { unregistered.push(def.id); definitions.delete(def.id); };

@@ -38,7 +38,7 @@ import type { LearningService } from "./learning-manager.ts";
 import { executeTargetCommand } from "./target-exec.ts";
 
 const ASSISTANT_SETTINGS_FILE = "assistant-settings.json";
-const AGENT_DEFINITION_PREFIX = "shelldesk-assistant:";
+const AGENT_DEFINITION_PREFIX = "shelldesk-assistant-";
 const MAX_WEB_FETCH_CHARS = 12_000;
 const MAX_PDF_EXTRACT_CHARS = 16_000;
 
