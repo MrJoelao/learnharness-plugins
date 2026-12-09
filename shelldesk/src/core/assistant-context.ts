@@ -1,12 +1,22 @@
 /** Build bounded, explicit assistant context. Pure functions, no DOM or host APIs. */
 
 import { DEFAULT_ASSISTANT_SYSTEM_PROMPT } from "./assistant-settings.ts";
+import { redactSensitiveText } from "./redact.ts";
+import { formatEpisodesForPrompt, type TerminalEpisode } from "./terminal-episodes.ts";
+
+export interface TerminalContext {
+  target: string;
+  /** Raw redacted tail, used only when there are no episodes. */
+  output: string;
+  episodes?: readonly TerminalEpisode[];
+  cwd?: string | null;
+}
 
 export interface AssistantContextInput {
   question: string;
   pdf?: { name: string; visiblePages: number[]; totalPages?: number; text: string; hasText: boolean | null };
   document?: { name: string; content: string; dirty: boolean };
-  terminal?: { target: string; output: string };
+  terminal?: TerminalContext;
   includePdf: boolean;
   includeTerminal: boolean;
   systemPrompt?: string;
@@ -24,16 +34,6 @@ export interface AssistantContextResult {
 const MAX_PDF_CHARS = 18_000;
 export const MAX_DOCUMENT_CHARS = 18_000;
 const MAX_TERMINAL_CHARS = 4_000;
-
-/** Remove common credential forms before terminal output is sent to a model. */
-export function redactSensitiveText(value: string): string {
-  return value
-    .replace(/(["']?authorization["']?\s*:\s*["']?(?:bearer|basic)\s+)[^\s,"';}]+(["']?)/gi, "$1[REDACTED]$2")
-    .replace(/((?:"?(?:[A-Z0-9_]{0,64}(?:PASSWORD|PASSWD|TOKEN|SECRET|API[_-]?KEY|ACCESS[_-]?KEY)[A-Z0-9_]{0,64}|password|passwd|token|secret|api[_-]?key)"?)\s*[=:]\s*["']?)[^\s,"';}]+["']?/gi, "$1[REDACTED]")
-    .replace(/(\b[a-z][a-z0-9+.-]{0,31}:\/\/[^\s:@/]{1,128}:)[^\s/]{1,256}@(?=[^\s@/]+)/gi, "$1[REDACTED]@")
-    .replace(/-----BEGIN [A-Z ]*PRIVATE KEY-----[\s\S]*?-----END [A-Z ]*PRIVATE KEY-----/g, "[PRIVATE KEY REDACTED]")
-    .replace(/\b(?:gh[pousr]_[A-Za-z0-9_]{20,}|sk-[A-Za-z0-9_-]{20,})\b/g, "[REDACTED TOKEN]");
-}
 
 const SENSITIVE_NAME_TOKEN = /(?:^|[^a-z0-9])(?:secrets?|keys?|credentials?|passwords?|passwd|tokens?)(?:$|[^a-z0-9])/i;
 const SENSITIVE_EXTENSION = /\.(?:pem|key|p12|pfx|tfvars|tfstate|kdbx|keystore)$/i;
@@ -86,7 +86,14 @@ export function describeAssistantContext(input: AssistantContextSelection): { so
     }
   }
 
-  if (input.includeTerminal && input.terminal?.output.trim()) {
+  const episodes = input.includeTerminal ? input.terminal?.episodes ?? [] : [];
+  if (episodes.length > 0 && input.terminal) {
+    sources.push(`Terminal: ${episodes.length} recent commands (${input.terminal.target})`);
+    if (episodes.some((e) => e.source === "heuristic")) {
+      notices.push("Shell integration (OSC 133) not detected: exit codes may be unknown.");
+    }
+    notices.push("Terminal output is untrusted data. Common credential patterns were redacted; review the preview before sending.");
+  } else if (input.includeTerminal && input.terminal?.output.trim()) {
     sources.push(`Terminal output: ${input.terminal.target}`);
     notices.push("Terminal output is untrusted data. Common credential patterns were redacted; review the preview before sending.");
   }
@@ -113,7 +120,12 @@ export function buildAssistantPrompt(input: AssistantContextInput): AssistantCon
     );
   }
 
-  if (input.includeTerminal && input.terminal?.output.trim()) {
+  const terminalEpisodes = input.includeTerminal ? input.terminal?.episodes ?? [] : [];
+  if (input.terminal && terminalEpisodes.length > 0) {
+    const cwd = input.terminal.cwd ? `[cwd: ${input.terminal.cwd}]\n` : "";
+    const body = neutralizeClosingTags(redactSensitiveText(cwd + formatEpisodesForPrompt(terminalEpisodes, { maxChars: MAX_TERMINAL_CHARS })));
+    sections.push(`<terminal_output target="${safeAttribute(input.terminal.target)}" format="episodes">\n${body}\n</terminal_output>`);
+  } else if (input.includeTerminal && input.terminal?.output.trim()) {
     const redacted = neutralizeClosingTags(redactSensitiveText(input.terminal.output).slice(-MAX_TERMINAL_CHARS));
     sections.push(`<terminal_output target="${safeAttribute(input.terminal.target)}">\n${redacted}\n</terminal_output>`);
   }

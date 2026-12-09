@@ -1,4 +1,4 @@
-import { redactSensitiveText } from "./assistant-context.ts";
+import { redactSensitiveText } from "./redact.ts";
 
 export const MAX_TOOL_ARGS_CHARS = 200;
 export const MAX_TOOL_OUTPUT_CHARS = 600;

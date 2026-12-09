@@ -37,6 +37,8 @@ export interface AssistantContextSettings {
   includeTerminal: boolean;
   permissionMode: AssistantPermissionMode;
   pedagogicalMode: AssistantPedagogicalMode;
+  /** UI-only; unset until the user chooses, then it wins over `defaultProactiveHints`. */
+  proactiveHints?: boolean;
   systemPrompt: string;
 }
 
@@ -54,6 +56,14 @@ export function isAssistantPermissionMode(value: unknown): value is AssistantPer
 
 export function isAssistantPedagogicalMode(value: unknown): value is AssistantPedagogicalMode {
   return value === "socratic" || value === "scaffolding" || value === "copilot";
+}
+
+export function defaultProactiveHints(permissionMode: AssistantPermissionMode): boolean {
+  return permissionMode === "read_only" || permissionMode === "confirm_commands";
+}
+
+export function resolveProactiveHints(settings: Pick<AssistantContextSettings, "permissionMode" | "proactiveHints">): boolean {
+  return settings.proactiveHints ?? defaultProactiveHints(settings.permissionMode);
 }
 
 export function parseAssistantContextSettings(value: unknown): AssistantContextSettings | null {
@@ -76,6 +86,7 @@ export function parseAssistantContextSettings(value: unknown): AssistantContextS
     pedagogicalMode: isAssistantPedagogicalMode(settings.pedagogicalMode)
       ? settings.pedagogicalMode
       : DEFAULT_ASSISTANT_CONTEXT_SETTINGS.pedagogicalMode,
+    ...(typeof settings.proactiveHints === "boolean" ? { proactiveHints: settings.proactiveHints } : {}),
     systemPrompt,
   };
 }

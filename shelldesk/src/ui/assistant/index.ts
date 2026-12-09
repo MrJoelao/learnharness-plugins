@@ -6,14 +6,16 @@ import type {
 } from "learnharness-plugin-api";
 import type { ProjectedAgentSnapshot, ProjectedToolCall } from "../../core/agent-messages.ts";
 import { extractShellCommandSuggestions, validateInsertableCommand } from "../../core/assistant-actions.ts";
-import { buildAssistantPrompt, describeAssistantContext } from "../../core/assistant-context.ts";
+import { buildAssistantPrompt, describeAssistantContext, type TerminalContext } from "../../core/assistant-context.ts";
 import {
   ASSISTANT_PEDAGOGICAL_MODES,
   DEFAULT_ASSISTANT_CONTEXT_SETTINGS,
+  resolveProactiveHints,
   type AssistantContextSettings,
   type AssistantPedagogicalMode,
   type AssistantPermissionMode,
 } from "../../core/assistant-settings.ts";
+import { createTerminalObserver, formatStuckHint, type StuckSignal } from "../../core/terminal-observer.ts";
 import type { ActiveDocumentContext } from "../../types/pdf.ts";
 import type { SessionId } from "../../types/terminal.ts";
 import { confirmAction } from "../confirm-action.ts";
@@ -22,11 +24,6 @@ import { mountFullscreenPortal } from "../fullscreen-portal.ts";
 interface TerminalCommandTarget {
   getSessionId(): SessionId | null;
   insertText(text: string, expectedSessionId: SessionId): { ok: boolean; error?: string };
-}
-
-interface TerminalContext {
-  target: string;
-  output: string;
 }
 
 const TOOL_STATUS_LABEL: Record<ProjectedToolCall["outcome"]["status"], string> = {
@@ -54,6 +51,7 @@ export interface AssistantPreferences {
   includeTerminal: boolean;
   permissionMode: AssistantPermissionMode;
   pedagogicalMode: AssistantPedagogicalMode;
+  proactiveHints?: boolean;
   systemPrompt: string;
   agentSessionId?: string;
 }
@@ -164,6 +162,7 @@ export function mountAssistant(
     includeTerminal: initialPreferences?.includeTerminal ?? DEFAULT_ASSISTANT_CONTEXT_SETTINGS.includeTerminal,
     permissionMode: initialPreferences?.permissionMode ?? DEFAULT_ASSISTANT_CONTEXT_SETTINGS.permissionMode,
     pedagogicalMode: initialPreferences?.pedagogicalMode ?? DEFAULT_ASSISTANT_CONTEXT_SETTINGS.pedagogicalMode,
+    ...(initialPreferences?.proactiveHints === undefined ? {} : { proactiveHints: initialPreferences.proactiveHints }),
     systemPrompt: initialPreferences?.systemPrompt ?? DEFAULT_ASSISTANT_CONTEXT_SETTINGS.systemPrompt,
   };
 
@@ -211,7 +210,20 @@ export function mountAssistant(
   const contextBody = document.createElement("div");
   contextBody.className = "slp-assistant-context-body";
   contextPreview.append(contextSummary, contextBody);
-  composerHost.append(contextPreview, composerSurface, composerFooter);
+  const hintPill = document.createElement("div");
+  hintPill.className = "lh-pill slp-assistant-hint lh-no-drag";
+  hintPill.hidden = true;
+  hintPill.setAttribute("role", "status");
+  const hintSend = document.createElement("button");
+  hintSend.type = "button";
+  hintSend.className = "slp-assistant-hint-label";
+  const hintClose = document.createElement("button");
+  hintClose.type = "button";
+  hintClose.className = "slp-assistant-hint-close";
+  hintClose.setAttribute("aria-label", "Nascondi suggerimento");
+  hintClose.textContent = "×";
+  hintPill.append(hintSend, hintClose);
+  composerHost.append(hintPill, contextPreview, composerSurface, composerFooter);
   root.append(status, messages, composerHost);
 
   fullscreenPortal = mountFullscreenPortal(root, "slp-assistant-fullscreen", signal, (isFullscreen) => {
@@ -645,6 +657,7 @@ export function mountAssistant(
       includeTerminal: contextSettings.includeTerminal,
       permissionMode: contextSettings.permissionMode,
       pedagogicalMode: contextSettings.pedagogicalMode,
+      ...(contextSettings.proactiveHints === undefined ? {} : { proactiveHints: contextSettings.proactiveHints }),
       systemPrompt: contextSettings.systemPrompt,
       agentSessionId,
     };
@@ -654,6 +667,7 @@ export function mountAssistant(
     contextSettings = settings;
     syncModelControls();
     refreshContextPreview();
+    refreshHint();
   }
 
   let contextPreviewKey = "";
@@ -788,25 +802,28 @@ export function mountAssistant(
     composerInput.style.overflowY = composerInput.scrollHeight > 160 ? "auto" : "hidden";
   }
 
-  async function send(): Promise<void> {
-    if (busy || waitingForInput || !agentSessionId) return;
+  /** Resolves true only when the message was dispatched to the agent. */
+  async function send(override?: string): Promise<boolean> {
+    if (busy || waitingForInput || !agentSessionId) return false;
     if (dictationActive) {
       try {
         await dictationHandle.finish();
       } catch (error) {
         updateStatus(error instanceof Error ? error.message : "Dettatura non disponibile.");
-        return;
+        return false;
       }
     }
-    const question = draft.trim();
-    if (!question || !modelValue) return;
+    const question = (override ?? draft).trim();
+    if (!question || !modelValue) return false;
 
     const { built, pdfContext } = assembleContext(question);
     lastTerminalSessionId = getTerminalCommandTarget()?.getSessionId() ?? null;
     busy = true;
-    draft = "";
-    composerInput.value = "";
-    autoGrowComposer();
+    if (override === undefined) {
+      draft = "";
+      composerInput.value = "";
+      autoGrowComposer();
+    }
     dictationButton.setAttribute("aria-disabled", "true");
     syncModelControls();
     updateStatus("Generazione in corso…");
@@ -831,11 +848,13 @@ export function mountAssistant(
         syncModelControls();
         updateStatus(result.error || "La richiesta non è stata avviata.");
       }
+      return result.ok;
     } catch (error) {
       busy = false;
       dictationButton.setAttribute("aria-disabled", "false");
       syncModelControls();
       updateStatus(error instanceof Error ? error.message : String(error));
+      return false;
     }
   }
 
@@ -890,8 +909,50 @@ export function mountAssistant(
     root.remove();
   }
 
-  refreshContextPreview();
-  const contextPreviewTimer = window.setInterval(refreshContextPreview, 1000);
+  const observer = createTerminalObserver();
+  let activeSignal: StuckSignal | null = null;
+
+  function setHint(signal: StuckSignal | null): void {
+    activeSignal = signal;
+    hintPill.hidden = signal === null;
+    hintSend.textContent = signal ? formatStuckHint(signal).label : "";
+  }
+
+  function refreshHint(): void {
+    const episodes = getTerminalContext()?.episodes;
+    if (activeSignal) {
+      const latestFinished = episodes?.findLast((ep) => ep.endedAt !== null);
+      const recovered = latestFinished?.exitCode === 0;
+      const { episodeId } = activeSignal;
+      const episodeGone = !episodes?.some((ep) => ep.id === episodeId);
+      if (!resolveProactiveHints(contextSettings) || !episodes || recovered || episodeGone) setHint(null);
+      return;
+    }
+    if (!resolveProactiveHints(contextSettings) || !episodes) return;
+    setHint(observer.evaluate(episodes, Date.now()));
+  }
+
+  hintSend.addEventListener("click", () => {
+    if (!activeSignal || busy || waitingForInput) return;
+    const { key } = activeSignal;
+    const { prompt } = formatStuckHint(activeSignal);
+    void send(prompt).then((sent) => {
+      if (!sent) return;
+      observer.dismiss(key, Date.now());
+      setHint(null);
+    });
+  }, { signal });
+  hintClose.addEventListener("click", () => {
+    if (activeSignal) observer.dismiss(activeSignal.key, Date.now());
+    setHint(null);
+  }, { signal });
+
+  const refreshPanel = () => {
+    refreshContextPreview();
+    refreshHint();
+  };
+  refreshPanel();
+  const contextPreviewTimer = window.setInterval(refreshPanel, 1000);
   contextPreview.addEventListener("toggle", refreshContextPreview);
 
   signal.addEventListener("abort", dispose, { once: true });

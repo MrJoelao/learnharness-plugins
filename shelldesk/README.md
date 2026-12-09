@@ -21,6 +21,21 @@ Consulta [Configurazione](docs/CONFIGURAZIONE.md), [Risoluzione problemi](docs/T
 
 Nascondere o ridurre il pannello terminale non chiude la shell, e nemmeno uscire dalla workspace o chiudere la finestra: riaprendola ritrovi la stessa sessione con l'output recente. La terminano **Disconnect** e l'eliminazione del profilo (Disconnect solo nella workspace corrente; l'eliminazione del profilo in tutte le workspace), la riapertura dopo aver modificato host, porta, utente, endpoint o contesto del profilo, la chiusura di LearnHarness (su Windows e Linux chiudere l'ultima finestra chiude l'app) e la disattivazione del plugin. Una sessione SSH che non risponde per circa 90 secondi, per esempio dopo lo standby, viene segnalata come terminata.
 
+## Intelligenza contestuale e proattività leggera
+
+- **Episodi del terminale.** Il pannello terminale tiene, per ogni sessione, gli ultimi 25 comandi come episodi strutturati: comando, directory, codice di uscita, orari e un estratto dell'output (fino a 2.000 caratteri) con le credenziali oscurate. Con «Includi l’output recente del terminale» attivo, l'AI riceve questi episodi (al massimo 4.000 caratteri, i più recenti prima di tutto) invece della coda grezza; se non ci sono episodi si torna alla coda grezza.
+- **Integrazione shell.** Gli episodi sono precisi quando la shell emette le sequenze OSC 133 (o OSC 633 di VS Code); OSC 7 fornisce la directory corrente. Senza OSC 133 ShellDesk ricostruisce i comandi dai tasti premuti: i codici di uscita restano sconosciuti e l'anteprima lo segnala. Ciò che digiti dopo un prompt di password o passphrase non viene registrato come comando. Esempio minimo per bash ≥ 4.4 in `~/.bashrc` sul target:
+
+  ```bash
+  PS1='\[\e]133;A\a\]'"$PS1"'\[\e]133;B\a\]'
+  PS0='\[\e]133;C\a\]'
+  PROMPT_COMMAND='printf "\e]133;D;%s\a" "$?"'"${PROMPT_COMMAND:+;$PROMPT_COMMAND}"
+  ```
+
+- **Suggerimenti proattivi.** Se nel terminale lo stesso problema si ripete (3 comandi falliti di fila, lo stesso comando fallito due volte senza un successo in mezzo, o lo stesso errore noto come `Permission denied` o `command not found` in più comandi recenti), sopra il composer compare una pillola «Chiedi un indizio». Il rilevamento è locale e deterministico, non chiama l'AI e guarda solo gli ultimi 5 minuti. Il messaggio parte solo cliccando la pillola e segue la modalità didattica attiva; × la nasconde, e lo stesso segnale non ricompare per 10 minuti. La pillola sparisce da sola quando un comando torna a riuscire. L'opzione «Suggerimenti proattivi» è attiva per impostazione iniziale in «Solo lettura» e «Assistito», spenta in «Libero arbitrio»; una scelta esplicita prevale sempre.
+- **Contesto dell'ambiente.** Al primo invio per workspace, profilo e container, il backend esegue sul target uno script fisso di sola lettura (`uname`, `/etc/os-release`, `$SHELL`, presenza di `ss`, `ip`, `curl`, `docker`, `git`, `python3`, `node`, `ssh`) e aggiunge un riepilogo breve alle istruzioni dell'assistente. L'invio aspetta al massimo 2,5 secondi, poi prosegue senza. Un risultato riuscito resta in cache finché il backend è attivo; un errore viene ritentato dopo 60 secondi.
+- **Output lunghi.** Se l'output di `exec_command` supera 8.000 caratteri, viene oscurato e riassunto da un modello economico (slot «cheap» di LearnHarness) con errori chiave, righe rilevanti e coda finale; senza modello economico o con un risultato non valido viene troncato al centro. Lo stesso slot, se presente, struttura anche il riepilogo dell'ambiente; altrimenti lo fa un parser locale.
+
 ## Dati e sicurezza
 
 - Le password SSH vengono richieste interattivamente nel terminale e non vengono salvate. Le chiavi private restano nei percorsi locali e il plugin non ne legge né copia il contenuto.
@@ -45,6 +60,9 @@ Nascondere o ridurre il pannello terminale non chiude la shell, e nemmeno uscire
 - Le modifiche non salvate restano in memoria; chiudendo una scheda viene chiesta conferma. Salva prima di lasciare la workspace: il plugin non può bloccare in modo affidabile la navigazione interna dell'host. I file testuali vanno selezionati di nuovo dopo un riavvio.
 - La selezione di testo nel viewer PDF non è esposta all'assistente. Il file di testo attivo entra nel contesto solo all'invio: non esiste uno strumento `read_active_document`.
 - Il backend legge le impostazioni globali dell'assistente: la modalità didattica o di permesso salvata in una workspace si applica quando viene scritta nelle impostazioni globali, per esempio riselezionandola.
+- Senza OSC 133 il testo dei comandi è ricostruito dai tasti: con cronologia, completamento con Tab o modifiche a metà riga può essere impreciso, e i suggerimenti si basano solo sugli errori ricorrenti nell'output.
+- La pillola dei suggerimenti si aggiorna circa una volta al secondo. L'interfaccia di pillola e anteprima non ha test automatici.
+- La sonda dell'ambiente non riceve il segnale di annullamento: annullare una risposta non la interrompe, ma l'invio non la aspetta oltre 2,5 secondi.
 - La conversazione AI non viene ripristinata dopo uscita dalla workspace o riavvio backend; le sessioni PTY non sopravvivono a un riavvio del backend.
 - I blocchi shell nelle risposte non hanno un pulsante “Esegui”: si copiano o inseriscono senza invio. Solo l'assistente può eseguire comandi, tramite `exec_command` e secondo la modalità di permesso.
 

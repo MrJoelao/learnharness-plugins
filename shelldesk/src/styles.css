@@ -2361,6 +2361,49 @@ html.lh-electron[data-lh-platform="darwin"] .lh-root .cm-status-bar {
   cursor: pointer;
 }
 
+.lh-root .slp-assistant-panel .slp-assistant-hint {
+  display: flex;
+  align-items: center;
+  gap: 4px;
+  max-width: 100%;
+  margin-bottom: 8px;
+  border: 1px solid var(--border);
+  background: var(--muted);
+  color: var(--foreground);
+  font-size: var(--text-xs);
+}
+
+.lh-root .slp-assistant-panel .slp-assistant-hint[hidden] { display: none; }
+
+.lh-root .slp-assistant-panel .slp-assistant-hint button {
+  border: 0;
+  background: transparent;
+  color: inherit;
+  font: inherit;
+  cursor: pointer;
+}
+
+.lh-root .slp-assistant-panel .slp-assistant-hint-label {
+  min-width: 0;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+  padding: 0;
+}
+
+.lh-root .slp-assistant-panel .slp-assistant-hint-close {
+  flex: none;
+  width: 24px;
+  height: 24px;
+  padding: 0;
+  line-height: 1;
+}
+
+.lh-root .slp-assistant-panel .slp-assistant-hint button:focus-visible {
+  outline: 2px solid var(--primary);
+  outline-offset: -2px;
+}
+
 .lh-root .slp-assistant-panel .slp-assistant-context[data-empty="true"] > summary {
   cursor: default;
   list-style: none;

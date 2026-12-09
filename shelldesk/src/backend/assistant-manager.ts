@@ -18,7 +18,12 @@ import {
   parseAssistantContextSettings,
   type AssistantContextSettings,
 } from "../core/assistant-settings.ts";
+import { redactSensitiveText } from "../core/redact.ts";
+import { createEnvironmentCache, ENV_PROBE_COMMAND, formatEnvironmentSnapshot, parseEnvironmentProbe, withTimeout, wrapEnvironmentSnapshot } from "../core/environment-snapshot.ts";
+import { condenseOutput, needsSummary } from "../core/output-summary.ts";
 import { isSafeId } from "../core/safe-id.ts";
+import { createSingleFlight } from "../core/single-flight.ts";
+import { createAssistantWorkers } from "./assistant-workers.ts";
 import { getActiveConnection } from "./connection-manager.ts";
 import { executeTargetCommand } from "./target-exec.ts";
 
@@ -92,6 +97,8 @@ async function readSavedAssistantSettings(dataDirectory: string): Promise<Assist
   }
 }
 
+const ENVIRONMENT_WAIT_MS = 2500;
+
 export function registerAssistantHandlers(ctx: PluginBackendContext): () => void {
   const sessionContexts = new Map<string, SessionRuntimeContext>();
   const subscriptions = new Map<string, () => void>();
@@ -99,6 +106,44 @@ export function registerAssistantHandlers(ctx: PluginBackendContext): () => void
   const definitions = new Map<string, { signature: string; unregister: () => void }>();
 
   const owners = new Map<string, string>();
+  const workers = createAssistantWorkers(ctx);
+  /** Last snapshot injected per definition, so a re-init does not drop it and re-register. */
+  const definitionEnvironments = new Map<string, string | null>();
+  /** Formatted snapshot per (workspace, profile, container); a failed probe is cached briefly, then retried. */
+  const environmentSnapshots = createEnvironmentCache();
+  const probeOnce = createSingleFlight<string, string | null>();
+
+  async function condenseExecOutput(body: string, signal?: AbortSignal): Promise<string> {
+    if (!needsSummary(body)) return body;
+    return condenseOutput(body, await workers.summarizeLog(redactSensitiveText(body), signal));
+  }
+
+  async function environmentSnapshotFor(runtime: SessionRuntimeContext | undefined, signal?: AbortSignal): Promise<string | null> {
+    const active = getActiveConnection(runtime?.workspaceId);
+    if (!runtime?.workspaceId || !active) return null;
+    const key = JSON.stringify([runtime.workspaceId, active.profile.id, runtime.containerId ?? null]);
+    const cached = environmentSnapshots.get(key);
+    if (cached !== undefined) return cached;
+    return probeOnce(key, async () => {
+      let formatted: string | null = null;
+      try {
+        const result = await executeTargetCommand(ctx.dataDirectory, ENV_PROBE_COMMAND, {
+          containerId: runtime.containerId,
+          workspaceId: runtime.workspaceId,
+          signal,
+        });
+        if (result.stdout) {
+          const redacted = redactSensitiveText(result.stdout);
+          const snapshot = (await workers.synthesizeEnvironment(redacted, signal)) ?? parseEnvironmentProbe(redacted);
+          formatted = formatEnvironmentSnapshot(snapshot) || null;
+        }
+      } catch (error) {
+        console.debug("[shelldesk] environment probe failed", error);
+      }
+      environmentSnapshots.set(key, formatted);
+      return formatted;
+    });
+  }
 
   function unregisterDefinition(definitionId: string): void {
     definitions.get(definitionId)?.unregister();
@@ -107,6 +152,7 @@ export function registerAssistantHandlers(ctx: PluginBackendContext): () => void
 
   function releaseDefinition(definitionId: string): void {
     unregisterDefinition(definitionId);
+    definitionEnvironments.delete(definitionId);
     owners.delete(definitionId);
   }
 
@@ -306,10 +352,15 @@ export function registerAssistantHandlers(ctx: PluginBackendContext): () => void
                 workspaceId: runtime.workspaceId,
                 signal,
               });
-              const parts = [`Target: ${result.target ?? "unknown"}`, `Exit code: ${result.exitCode}`];
-              if (result.stdout) parts.push(`STDOUT:\n${result.stdout}`);
-              if (result.stderr) parts.push(`STDERR:\n${result.stderr}`);
-              if (result.error && !result.ok) parts.push(`Error: ${result.error}`);
+              const output: string[] = [];
+              if (result.stdout) output.push(`STDOUT:\n${result.stdout}`);
+              if (result.stderr) output.push(`STDERR:\n${result.stderr}`);
+              if (result.error && !result.ok) output.push(`Error: ${result.error}`);
+              const parts = [
+                `Target: ${result.target ?? "unknown"}`,
+                `Exit code: ${result.exitCode}`,
+                await condenseExecOutput(output.join("\n\n"), signal),
+              ].filter(Boolean);
               return textResult(parts.join("\n\n"), !result.ok && result.exitCode === -1);
             },
           };
@@ -323,6 +374,7 @@ export function registerAssistantHandlers(ctx: PluginBackendContext): () => void
     sessionId?: string;
     model?: PluginModelSpec;
     settings?: AssistantContextSettings;
+    environment?: string | null;
   }): Promise<void> {
     let model = options.model;
     if (!model) {
@@ -347,8 +399,13 @@ export function registerAssistantHandlers(ctx: PluginBackendContext): () => void
       hasTarget: Boolean(getActiveConnection(runtime?.workspaceId)),
       webEnabled: webStatus.available,
     });
+    if (options.environment !== undefined) definitionEnvironments.set(options.definitionId, options.environment);
+    const environment = definitionEnvironments.get(options.definitionId);
+    const instructionsWithEnvironment = environment
+      ? `${instructions}\n${wrapEnvironmentSnapshot(environment)}`
+      : instructions;
 
-    const signature = JSON.stringify({ model, permissionMode: settings.permissionMode, pedagogicalMode: settings.pedagogicalMode, instructions });
+    const signature = JSON.stringify({ model, permissionMode: settings.permissionMode, pedagogicalMode: settings.pedagogicalMode, instructions: instructionsWithEnvironment });
     const registered = definitions.get(options.definitionId);
     if (registered?.signature === signature) return;
 
@@ -364,7 +421,7 @@ export function registerAssistantHandlers(ctx: PluginBackendContext): () => void
 
     const definition: PluginAgentDefinition = {
       id: options.definitionId,
-      instructions,
+      instructions: instructionsWithEnvironment,
       model,
       tools: buildTools(settings, getRuntimeContext),
       maxTurns: assistantMaxTurns(settings.permissionMode),
@@ -447,7 +504,8 @@ export function registerAssistantHandlers(ctx: PluginBackendContext): () => void
         ...(isThinkingLevel(input.thinkingLevel) ? { thinkingLevel: input.thinkingLevel } : {}),
       };
 
-      await ensureDefinition({ definitionId, sessionId: input.sessionId, model });
+      const environment = await withTimeout(environmentSnapshotFor(sessionContexts.get(input.sessionId)), ENVIRONMENT_WAIT_MS, undefined).catch(() => null);
+      await ensureDefinition({ definitionId, sessionId: input.sessionId, model, environment });
       subscribeSession(input.sessionId);
 
       try {
@@ -503,11 +561,15 @@ export function registerAssistantHandlers(ctx: PluginBackendContext): () => void
           containerId,
           workspaceId,
         });
-        const parts = [`Approved by user. Target: ${result.target ?? "unknown"}`, `Exit code: ${result.exitCode}`];
-        if (result.stdout) parts.push(`STDOUT:\n${result.stdout}`);
-        if (result.stderr) parts.push(`STDERR:\n${result.stderr}`);
-        if (result.error && !result.ok) parts.push(`Error: ${result.error}`);
-        answerText = parts.join("\n\n");
+        const output: string[] = [];
+        if (result.stdout) output.push(`STDOUT:\n${result.stdout}`);
+        if (result.stderr) output.push(`STDERR:\n${result.stderr}`);
+        if (result.error && !result.ok) output.push(`Error: ${result.error}`);
+        answerText = [
+          `Approved by user. Target: ${result.target ?? "unknown"}`,
+          `Exit code: ${result.exitCode}`,
+          await condenseExecOutput(output.join("\n\n")),
+        ].filter(Boolean).join("\n\n");
       }
 
       try {
@@ -558,5 +620,7 @@ export function registerAssistantHandlers(ctx: PluginBackendContext): () => void
     sessionContexts.clear();
     for (const definitionId of [...definitions.keys()]) releaseDefinition(definitionId);
     for (const unregister of handles) unregister();
+    workers.dispose();
+    environmentSnapshots.clear();
   };
 }

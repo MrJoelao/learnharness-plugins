@@ -2,7 +2,7 @@ import { execFile } from "node:child_process";
 import { rm } from "node:fs/promises";
 import { homedir } from "node:os";
 import { promisify } from "node:util";
-import { redactSensitiveText } from "../core/assistant-context.ts";
+import { redactSensitiveText } from "../core/redact.ts";
 import { buildDockerEndpointArgs, DOCKER_CLI_NOT_FOUND, HOST_KEY_CHANGED, optionLikeError, sshOptionLikeError } from "../core/connection-logic.ts";
 import { forgetHostKey, hostVerificationArgs, verifiedHostKey, writeKnownHosts } from "./host-keys.ts";
 import { buildLocalExecInvocation, buildLocalShellEnv, resolveLocalWorkingDirectory, sanitizeChildEnv } from "./local-shell.ts";

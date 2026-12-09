@@ -5,6 +5,8 @@ import {
   assistantMaxTurns,
   buildAssistantSystemInstructions,
   DEFAULT_ASSISTANT_CONTEXT_SETTINGS,
+  defaultProactiveHints,
+  resolveProactiveHints,
   parseAssistantContextSettings,
 } from "../src/core/assistant-settings.ts";
 
@@ -114,4 +116,26 @@ test("system instructions include only the active pedagogical mode, guardrail on
     }
     assert.equal(guardrail.test(text), mode !== "copilot", `guardrail in ${mode}`);
   }
+});
+
+test("defaultProactiveHints is on only for supervised permission modes", () => {
+  assert.equal(defaultProactiveHints("read_only"), true);
+  assert.equal(defaultProactiveHints("confirm_commands"), true);
+  assert.equal(defaultProactiveHints("autonomous"), false);
+});
+
+test("proactiveHints stays unset until chosen and an explicit value wins over the default", () => {
+  const base = { includePdf: true, includeTerminal: false, permissionMode: "read_only" };
+  const unset = parseAssistantContextSettings(base);
+  assert.equal(unset !== null && "proactiveHints" in unset, false);
+  assert.equal(unset && resolveProactiveHints(unset), true);
+  const off = parseAssistantContextSettings({ ...base, proactiveHints: false });
+  assert.equal(off?.proactiveHints, false);
+  assert.equal(off && resolveProactiveHints(off), false);
+  const on = parseAssistantContextSettings({ ...base, permissionMode: "autonomous", proactiveHints: true });
+  assert.equal(on && resolveProactiveHints(on), true);
+  const autonomous = parseAssistantContextSettings({ ...base, permissionMode: "autonomous" });
+  assert.equal(autonomous && resolveProactiveHints(autonomous), false);
+  const invalid = parseAssistantContextSettings({ ...base, proactiveHints: "yes" });
+  assert.equal(invalid !== null && "proactiveHints" in invalid, false);
 });

@@ -17,6 +17,7 @@ import {
   isAssistantPermissionMode,
   isAssistantPedagogicalMode,
   parseAssistantContextSettings,
+  resolveProactiveHints,
 } from "./core/assistant-settings.ts";
 import type { AssistantContextSettings } from "./core/assistant-settings.ts";
 import { DEFAULT_TERMINAL_PANEL_SETTINGS, parseTerminalPanelSettings } from "./core/terminal-panel-settings.ts";
@@ -394,7 +395,7 @@ export function activate(ctx: PluginFrontendContext): () => void {
                   : activeConn.type === "local"
                     ? `Locale · ${profile.displayName}`
                     : `SSH · ${(profile as { username: string; host: string }).username}@${(profile as { host: string }).host}`;
-                return { target, output: terminalPanel.getRecentOutput() };
+                return { target, output: terminalPanel.getRecentOutput(), episodes: terminalPanel.getRecentEpisodes(), cwd: terminalPanel.getCwd() };
               },
               () => terminalPanel,
               assistantPreferences,
@@ -703,6 +704,14 @@ function createSettingsRows(
       onChange: (value) => saveAssistant({ ...assistant, includeTerminal: value }),
     },
     {
+      key: "proactiveHints",
+      type: "toggle",
+      label: "Suggerimenti proattivi",
+      description: "Mostra un invito a chiedere un indizio quando nel terminale lo stesso errore si ripete. Non invia nulla finché non lo scegli tu.",
+      value: resolveProactiveHints(assistant),
+      onChange: (value) => saveAssistant({ ...assistant, proactiveHints: value }),
+    },
+    {
       key: "assistantPermissionMode",
       type: "dropdown",
       label: "Permessi dell’assistente AI",
@@ -868,6 +877,7 @@ function parseWorkspaceState(value: unknown): ShellDeskWorkspaceState | undefine
     pedagogicalMode: isAssistantPedagogicalMode(rawPrefs?.pedagogicalMode)
       ? rawPrefs.pedagogicalMode
       : DEFAULT_ASSISTANT_CONTEXT_SETTINGS.pedagogicalMode,
+    ...(typeof rawPrefs?.proactiveHints === "boolean" ? { proactiveHints: rawPrefs.proactiveHints } : {}),
     systemPrompt: typeof rawPrefs?.systemPrompt === "string" && rawPrefs.systemPrompt.length <= 5_000
       ? rawPrefs.systemPrompt
       : DEFAULT_ASSISTANT_CONTEXT_SETTINGS.systemPrompt,
