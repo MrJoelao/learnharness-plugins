@@ -24,6 +24,12 @@ export interface TerminalObserver {
 }
 
 export function formatStuckHint(signal: StuckSignal): { label: string; prompt: string } {
+  if (signal.kind === "repeated-failure" && !signal.command) {
+    return {
+      label: "Diversi comandi falliti di fila · Chiedi un indizio",
+      prompt: "Sono bloccato: diversi comandi di fila stanno fallendo. Dammi un indizio.",
+    };
+  }
   if (signal.command) {
     return {
       label: `Errore ricorrente su \`${signal.command}\` · Chiedi un indizio`,
@@ -53,24 +59,27 @@ const DEFAULT_COOLDOWN_MS = 10 * 60_000;
 const MIN_REPEATS = 2;
 
 const normalizeCommand = (command: string | null): string | null => command?.trim() || null;
-const isFailure = (ep: TerminalEpisode): boolean => ep.exitCode !== null && ep.exitCode !== 0;
+const INTERRUPT_EXIT_CODES = new Set([130, 148]);
+const EXIT_1_IS_ANSWER = new Set(["grep", "egrep", "fgrep", "rg", "test", "[", "diff", "cmp"]);
+
+/** Non-zero exit that signals a real problem: not Ctrl+C/Ctrl+Z, nor exit 1 from "no match"/"false" commands. */
+export function isMeaningfulFailure(ep: TerminalEpisode): boolean {
+  if (ep.exitCode === null || ep.exitCode === 0 || INTERRUPT_EXIT_CODES.has(ep.exitCode)) return false;
+  if (ep.exitCode !== 1) return true;
+  const words = (normalizeCommand(ep.command) ?? "").split(/\s+/);
+  const first = words[0] === "sudo" ? words[1] : words[0];
+  return !EXIT_1_IS_ANSWER.has(first ?? "");
+}
 const mentions = (ep: TerminalEpisode, pattern: string): boolean =>
   ep.outputExcerpt.toLowerCase().includes(pattern.toLowerCase());
 
 /** `recent` is finished, in-window episodes in chronological order. */
 function detectRepeatedFailure(recent: readonly TerminalEpisode[], threshold: number): StuckSignal | null {
-  const streak = recent.slice(-threshold);
-  const last = streak.at(-1);
-  if (last && streak.length === threshold && streak.every(isFailure)) {
-    const command = normalizeCommand(last.command);
-    return { kind: "repeated-failure", command, pattern: null, episodeId: last.id, key: `repeated-failure:${command ?? "unknown"}` };
-  }
-
   const counts = new Map<string, number>();
   let repeated: TerminalEpisode | undefined;
   for (const ep of recent) {
     if (ep.exitCode === 0) counts.clear();
-    else if (isFailure(ep)) {
+    else if (isMeaningfulFailure(ep)) {
       const failed = normalizeCommand(ep.command);
       if (failed === null) continue;
       const n = (counts.get(failed) ?? 0) + 1;
@@ -78,9 +87,17 @@ function detectRepeatedFailure(recent: readonly TerminalEpisode[], threshold: nu
       if (n >= MIN_REPEATS) repeated = ep;
     }
   }
-  if (!repeated) return null;
-  const command = normalizeCommand(repeated.command);
-  return { kind: "repeated-failure", command, pattern: null, episodeId: repeated.id, key: `repeated-failure:${command ?? "unknown"}` };
+  if (repeated) {
+    const command = normalizeCommand(repeated.command);
+    return { kind: "repeated-failure", command, pattern: null, episodeId: repeated.id, key: `repeated-failure:${command}` };
+  }
+
+  const streak = recent.slice(-threshold);
+  const last = streak.at(-1);
+  if (last && streak.length === threshold && streak.every(isMeaningfulFailure)) {
+    return { kind: "repeated-failure", command: null, pattern: null, episodeId: last.id, key: "repeated-failure:streak" };
+  }
+  return null;
 }
 
 function detectErrorPattern(recent: readonly TerminalEpisode[]): StuckSignal | null {

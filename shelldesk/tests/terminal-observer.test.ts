@@ -19,7 +19,7 @@ function running(id: string, command: string | null, outputExcerpt = ""): Termin
   return { id, command, cwd: null, exitCode: null, startedAt: NOW - 10, endedAt: null, outputExcerpt, source: "heuristic" };
 }
 
-test("consecutive failures of the threshold trigger a repeated-failure signal", () => {
+test("a streak of different failing commands yields an unnamed streak signal", () => {
   const obs = createTerminalObserver();
   const eps = [
     done("1", "make a", 1, NOW - 300),
@@ -29,11 +29,38 @@ test("consecutive failures of the threshold trigger a repeated-failure signal", 
   const sig = obs.evaluate(eps, NOW);
   assert.deepEqual(sig, {
     kind: "repeated-failure",
-    command: "make c",
+    command: null,
     pattern: null,
     episodeId: "3",
-    key: "repeated-failure:make c",
+    key: "repeated-failure:streak",
   });
+  obs.dismiss("repeated-failure:streak", NOW);
+  assert.equal(obs.evaluate([...eps, done("4", "make d", 1, NOW + 50)], NOW + 100), null);
+});
+
+test("the same command failing twice yields a named signal with a stable key", () => {
+  const sig = createTerminalObserver().evaluate([done("1", "make", 2, NOW - 200), done("2", "make", 2, NOW - 100)], NOW);
+  assert.equal(sig?.command, "make");
+  assert.equal(sig?.key, "repeated-failure:make");
+});
+
+test("grep/test no-match exit 1 is not a failure", () => {
+  const eps = [
+    done("1", "grep foo file", 1, NOW - 300),
+    done("2", "sudo grep foo file", 1, NOW - 200),
+    done("3", "test -f x", 1, NOW - 100),
+  ];
+  assert.equal(createTerminalObserver().evaluate(eps, NOW), null);
+});
+
+test("grep with a real error exit code still counts", () => {
+  const eps = [done("1", "grep foo nofile", 2, NOW - 200), done("2", "grep foo nofile", 2, NOW - 100)];
+  assert.equal(createTerminalObserver().evaluate(eps, NOW)?.key, "repeated-failure:grep foo nofile");
+});
+
+test("Ctrl+C (130) and Ctrl+Z (148) are not failures", () => {
+  const eps = [done("1", "sleep 9", 130, NOW - 300), done("2", "sleep 9", 130, NOW - 200), done("3", "sleep 9", 148, NOW - 100)];
+  assert.equal(createTerminalObserver().evaluate(eps, NOW), null);
 });
 
 test("two failures of different commands do not trigger", () => {
@@ -113,9 +140,9 @@ test("cooldown suppresses a repeated signal until cooldownMs has passed", () => 
     done("2", "b", 1, NOW - 200),
     done("3", "c", 1, NOW - 100),
   ];
-  assert.equal(obs.evaluate(eps, NOW)?.key, "repeated-failure:c");
+  assert.equal(obs.evaluate(eps, NOW)?.key, "repeated-failure:streak");
   assert.equal(obs.evaluate(eps, NOW + 999), null);
-  assert.equal(obs.evaluate(eps, NOW + 1_000)?.key, "repeated-failure:c");
+  assert.equal(obs.evaluate(eps, NOW + 1_000)?.key, "repeated-failure:streak");
 });
 
 test("dismiss suppresses the key for cooldownMs", () => {
@@ -140,6 +167,9 @@ test("formatStuckHint builds a label and prompt for a command and for a bare pat
   const cmd = formatStuckHint({ kind: "repeated-failure", command: "npm test", pattern: null, episodeId: "1", key: "k" });
   assert.equal(cmd.label, "Errore ricorrente su `npm test` · Chiedi un indizio");
   assert.equal(cmd.prompt, "Sono bloccato: il comando `npm test` continua a fallire. Dammi un indizio.");
+  const streak = formatStuckHint({ kind: "repeated-failure", command: null, pattern: null, episodeId: "1", key: "repeated-failure:streak" });
+  assert.equal(streak.label, "Diversi comandi falliti di fila · Chiedi un indizio");
+  assert.equal(streak.prompt, "Sono bloccato: diversi comandi di fila stanno fallendo. Dammi un indizio.");
   const pat = formatStuckHint({ kind: "error-pattern", command: null, pattern: "Permission denied", episodeId: "2", key: "k2" });
   assert.equal(pat.label, "Errore ricorrente: Permission denied · Chiedi un indizio");
   assert.match(pat.prompt, /Permission denied/);
