@@ -27,6 +27,13 @@ import { TOPIC_TERM_DATA, TOPIC_TERM_STATUS } from "../../types/terminal.ts";
 import { createSessionFeed } from "../../core/terminal-reattach.ts";
 import { canHandleEscape, nextEscapePanelState } from "../../core/terminal-panel-state.ts";
 import {
+  getTerminalDockOrigin,
+  nearestTerminalDock,
+  terminalPanelSize,
+  terminalPillSize,
+  type TerminalDock,
+} from "../../core/terminal-dock.ts";
+import {
   clearTopLeftObstruction,
   getTerminalBubblePosition,
   nearestTerminalBubbleCorner,
@@ -134,6 +141,9 @@ export function mountTerminalPanel(
   const syncWorkspaceLayout = (): void => {
     syncWorkspaceBounds();
     if (!isDraggingBubble) updateBubblePosition();
+    if ((panelState === "pill" && !isDraggingPill) || (panelState === "expanded" && !isDragging)) {
+      pinToDock(false);
+    }
   };
   syncWorkspaceBounds();
   const workspaceObserver = new ResizeObserver(syncWorkspaceLayout);
@@ -144,6 +154,11 @@ export function mountTerminalPanel(
   let isDragging = false;
   let dragOffsetX = 0;
   let dragOffsetY = 0;
+  let dock: TerminalDock = "bottom-center";
+  let pillPointerId: number | null = null;
+  let pillPointerStart: TerminalBubblePoint = { x: 0, y: 0 };
+  let isDraggingPill = false;
+  let pillClickSuppressed = false;
   let bubbleCorner: TerminalBubbleCorner = "bottom-left";
   let isDraggingBubble = false;
   let bubblePointerId: number | null = null;
@@ -556,6 +571,13 @@ export function mountTerminalPanel(
 
   function applyPanelState(next: PanelState): void {
     const enteringFullscreen = next === "fullscreen" && panelState === "expanded";
+    if (enteringFullscreen) {
+      const from = panel.getBoundingClientRect();
+      panel.style.setProperty("--slp-fs-left", `${from.left}px`);
+      panel.style.setProperty("--slp-fs-top", `${from.top}px`);
+      panel.style.setProperty("--slp-fs-width", `${from.width}px`);
+      panel.style.setProperty("--slp-fs-height", `${from.height}px`);
+    }
     panelState = next;
     if (!enteringFullscreen || reducedMotion) cancelFullscreenAnimation();
     if (enteringFullscreen && !reducedMotion) {
@@ -568,11 +590,44 @@ export function mountTerminalPanel(
     }
     // A dragged position only applies to the floating window; other states use
     // their own CSS anchors, which inline styles would override.
+    const docked = next === "pill" || next === "expanded" ? dockOrigin(next) : null;
     if (next !== "expanded") clearDraggedPosition();
     panel.setAttribute("data-state", next);
+    if (docked) pinToDock(true, docked);
     updateToolbarButtons();
     xtermContainer.style.display = next === "pill" ? "none" : "flex";
     scheduleFit(next);
+  }
+
+  function dockSize(state: PanelState): { width: number; height: number } {
+    const bounds = workspaceRoot.getBoundingClientRect();
+    return state === "expanded" ? terminalPanelSize(bounds) : terminalPillSize(bounds);
+  }
+
+  /**
+   * Top-left of the pill or expanded window at the current dock. Read it
+   * before changing `data-state`: measuring afterwards would flush styles
+   * mid-change and start the transition from the wrong box.
+   */
+  function dockOrigin(state: PanelState): { x: number; y: number } {
+    return getTerminalDockOrigin(dock, workspaceRoot.getBoundingClientRect(), dockSize(state));
+  }
+
+  /**
+   * Places the pill or the expanded window with fixed coordinates, so both
+   * share the dock's edges and morph into each other.
+   */
+  function pinToDock(animate: boolean, origin = dockOrigin(panelState)): void {
+    if (!animate) panel.style.transition = "none";
+    panel.style.transform = "none";
+    panel.style.right = "auto";
+    panel.style.bottom = "auto";
+    panel.style.left = `${origin.x}px`;
+    panel.style.top = `${origin.y}px`;
+    if (!animate) {
+      void panel.offsetWidth;
+      panel.style.removeProperty("transition");
+    }
   }
 
   function clearDraggedPosition(): void {
@@ -588,12 +643,16 @@ export function mountTerminalPanel(
     bubbleButton.disabled = true;
     xtermContainer.style.display = "none";
     const panelBounds = panel.getBoundingClientRect();
+    // Re-express the current box as a centre point without animating, so the
+    // shrink toward the bubble starts exactly where the window is.
+    panel.style.transition = "none";
     panel.style.left = `${panelBounds.left + panelBounds.width / 2}px`;
     panel.style.top = `${panelBounds.top + panelBounds.height / 2}px`;
     panel.style.right = "auto";
     panel.style.bottom = "auto";
     panel.style.transform = "translate(-50%, -50%)";
     void panel.offsetWidth;
+    panel.style.removeProperty("transition");
     panel.setAttribute("data-state", "minimizing");
     void panel.offsetWidth;
     panel.style.removeProperty("left");
@@ -628,7 +687,9 @@ export function mountTerminalPanel(
       updateToolbarButtons();
       if (next !== "pill" && next !== "minimized") fitAndSync();
     });
+    const docked = next === "pill" || next === "expanded" ? dockOrigin(next) : null;
     panel.setAttribute("data-state", next);
+    if (docked) pinToDock(true, docked);
   }
 
   function scheduleFit(state: PanelState): void {
@@ -737,6 +798,10 @@ export function mountTerminalPanel(
   /* Button handlers                                                    */
   /* ---------------------------------------------------------------- */
   toolbar.addEventListener("click", (e) => {
+    if (pillClickSuppressed) {
+      pillClickSuppressed = false;
+      return;
+    }
     // Clicking the toolbar pill expands it
     if (panelState === "pill" || panelState === "minimized") {
       setState("expanded");
@@ -758,6 +823,85 @@ export function mountTerminalPanel(
     e.stopPropagation();
     setState("minimized");
   });
+
+  /* ---------------------------------------------------------------- */
+  /* Drag the pill between its five docks                               */
+  /* ---------------------------------------------------------------- */
+  let pillHoldTimer: ReturnType<typeof setTimeout> | null = null;
+  let pillPressReady = false;
+
+  function resetPillPress(): void {
+    if (pillHoldTimer !== null) clearTimeout(pillHoldTimer);
+    pillHoldTimer = null;
+    pillPressReady = false;
+    pillPointerId = null;
+    panel.classList.remove("is-press-ready");
+  }
+
+  toolbar.addEventListener("pointerdown", (event) => {
+    if (panelState !== "pill" || panelTransitioning || event.button !== 0) return;
+    pillPointerId = event.pointerId;
+    pillPointerStart = { x: event.clientX, y: event.clientY };
+    isDraggingPill = false;
+    pillPressReady = false;
+    pillClickSuppressed = false;
+    toolbar.setPointerCapture(event.pointerId);
+    pillHoldTimer = setTimeout(() => {
+      pillPressReady = true;
+      pillHoldTimer = null;
+      panel.classList.add("is-press-ready");
+    }, 180);
+  });
+
+  toolbar.addEventListener("pointermove", (event) => {
+    if (event.pointerId !== pillPointerId) return;
+    const moved = Math.hypot(event.clientX - pillPointerStart.x, event.clientY - pillPointerStart.y);
+    if (!pillPressReady) {
+      if (moved > 8) {
+        if (pillHoldTimer !== null) clearTimeout(pillHoldTimer);
+        pillHoldTimer = null;
+        pillClickSuppressed = true;
+      }
+      return;
+    }
+    if (!isDraggingPill) {
+      if (moved <= 8) return;
+      isDraggingPill = true;
+      const rect = panel.getBoundingClientRect();
+      dragOffsetX = pillPointerStart.x - rect.left;
+      dragOffsetY = pillPointerStart.y - rect.top;
+      panel.style.transition = "none";
+      panel.classList.add("is-dragging");
+    }
+    const x = Math.min(Math.max(0, event.clientX - dragOffsetX), Math.max(0, window.innerWidth - panel.offsetWidth));
+    const y = Math.min(Math.max(0, event.clientY - dragOffsetY), Math.max(0, window.innerHeight - panel.offsetHeight));
+    panel.style.transform = "none";
+    panel.style.right = "auto";
+    panel.style.bottom = "auto";
+    panel.style.left = `${x}px`;
+    panel.style.top = `${y}px`;
+    event.preventDefault();
+  });
+
+  const endPillDrag = (event: PointerEvent): void => {
+    if (event.pointerId !== pillPointerId) return;
+    const wasDragging = isDraggingPill;
+    isDraggingPill = false;
+    resetPillPress();
+    if (!wasDragging) return;
+    pillClickSuppressed = true;
+    panel.classList.remove("is-dragging");
+    const rect = panel.getBoundingClientRect();
+    dock = nearestTerminalDock(
+      { x: rect.left + rect.width / 2, y: rect.top + rect.height / 2 },
+      workspaceRoot.getBoundingClientRect(),
+      dockSize("pill"),
+    );
+    panel.style.removeProperty("transition");
+    pinToDock(true);
+  };
+  toolbar.addEventListener("pointerup", endPillDrag);
+  toolbar.addEventListener("pointercancel", endPillDrag);
 
   /* ---------------------------------------------------------------- */
   /* Drag to reposition (expanded state only)                           */
@@ -800,7 +944,14 @@ export function mountTerminalPanel(
     () => {
       if (!isDragging) return;
       isDragging = false;
+      const rect = panel.getBoundingClientRect();
+      dock = nearestTerminalDock(
+        { x: rect.left + rect.width / 2, y: rect.top + rect.height / 2 },
+        workspaceRoot.getBoundingClientRect(),
+        dockSize("expanded"),
+      );
       panel.style.transition = "";
+      pinToDock(true);
     },
     { signal }
   );
@@ -876,6 +1027,7 @@ export function mountTerminalPanel(
   updateToolbarButtons();
 
   // Start collapsed as a pill; xterm initializes asynchronously.
+  pinToDock(false);
   setState("pill");
   void initXterm();
 

@@ -128,9 +128,18 @@
     opacity 0.18s ease;
 
   /* Pill state: compact bar */
-  width: 280px;
+  width: min(280px, calc(var(--slp-workspace-width, 100vw) - 48px));
   height: 44px;
   cursor: pointer;
+}
+
+.lh-root .slp-terminal-panel.is-dragging {
+  cursor: grabbing;
+}
+
+.lh-root .slp-terminal-panel[data-state="pill"].is-press-ready {
+  scale: 0.97;
+  border-color: color-mix(in srgb, var(--foreground) 25%, var(--border));
 }
 
 /* Expanded state: floating window */
@@ -270,11 +279,11 @@
 /* Fullscreen: fills the workspace */
 .lh-root .slp-terminal-panel[data-state="fullscreen"] {
   position: fixed;
-  top: auto;
-  left: var(--slp-workspace-center-x, 50vw);
+  top: var(--slp-workspace-top, 0px);
+  left: var(--slp-workspace-left, 0px);
   right: auto;
-  bottom: calc(100dvh - var(--slp-workspace-top, 0px) - var(--slp-workspace-height, 100dvh));
-  transform: translateX(-50%);
+  bottom: auto;
+  transform: none;
   width: var(--slp-workspace-width, 100vw);
   height: var(--slp-workspace-height, 100dvh);
   border-radius: 0;
@@ -282,20 +291,19 @@
   cursor: default;
 }
 
+/* Opens from wherever the docked window currently sits. */
 @keyframes slp-fullscreen-open {
   from {
-    bottom: 24px;
-    left: var(--slp-workspace-center-x, 50vw);
-    transform: translateX(-50%);
-    width: min(640px, calc(var(--slp-workspace-width, 100vw) - 48px));
-    height: min(400px, calc(var(--slp-workspace-height, 100dvh) - 48px));
+    top: var(--slp-fs-top);
+    left: var(--slp-fs-left);
+    width: var(--slp-fs-width);
+    height: var(--slp-fs-height);
     border-radius: var(--slp-panel-radius);
     box-shadow: var(--slp-panel-shadow);
   }
   to {
-    bottom: calc(100dvh - var(--slp-workspace-top, 0px) - var(--slp-workspace-height, 100dvh));
-    left: var(--slp-workspace-center-x, 50vw);
-    transform: translateX(-50%);
+    top: var(--slp-workspace-top, 0px);
+    left: var(--slp-workspace-left, 0px);
     width: var(--slp-workspace-width, 100vw);
     height: var(--slp-workspace-height, 100dvh);
     border-radius: 0;
