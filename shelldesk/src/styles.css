@@ -2599,6 +2599,7 @@ html.lh-electron[data-lh-platform="darwin"] .lh-root .cm-status-bar {
 
 /* Streaming: typing indicator, stop/send, copy, armed clear, SR-only status */
 .lh-root .slp-assistant-message--assistant { position: relative; }
+.lh-root .slp-assistant-message--assistant:has(> .slp-assistant-copy:not([hidden])) { padding-bottom: 40px; }
 
 .lh-root .slp-assistant-typing {
   display: inline-flex;
@@ -2634,10 +2635,11 @@ html.lh-electron[data-lh-platform="darwin"] .lh-root .cm-status-bar {
   flex: 0 0 32px;
   align-items: center;
   justify-content: center;
+  box-sizing: border-box;
   width: 32px;
   height: 32px;
   padding: 0;
-  border: 0;
+  border: 1px solid transparent;
   border-radius: 9999px;
   background: var(--primary);
   color: var(--primary-foreground);
@@ -2648,12 +2650,15 @@ html.lh-electron[data-lh-platform="darwin"] .lh-root .cm-status-bar {
 
 .lh-root .slp-assistant-send:active:not([aria-disabled="true"]) { scale: 0.95; }
 .lh-root .slp-assistant-send[aria-disabled="true"] { opacity: 0.35; cursor: default; }
-.lh-root .slp-assistant-send:focus-visible { outline: none; opacity: 0.85; }
+.lh-root .slp-assistant-send:focus-visible {
+  outline: none;
+  border-color: color-mix(in srgb, var(--background) 60%, var(--primary));
+}
 
 .lh-root .slp-assistant-copy {
   position: absolute;
   right: 8px;
-  bottom: -12px;
+  bottom: 8px;
   display: inline-flex;
   align-items: center;
   justify-content: center;
@@ -2685,6 +2690,7 @@ html.lh-electron[data-lh-platform="darwin"] .lh-root .cm-status-bar {
 }
 
 .lh-root .slp-assistant-clear-confirm {
+  --pill: 32px;
   margin-right: 4px;
   border: 1px solid color-mix(in srgb, var(--lh-error) 50%, var(--border));
   background: transparent;

@@ -14,6 +14,7 @@ import { mountAssistant } from "./ui/assistant/index.ts";
 import { confirmAction } from "./ui/confirm-action.ts";
 import type { AssistantPreferences } from "./ui/assistant/index.ts";
 import {
+  ASSISTANT_PEDAGOGICAL_MODES,
   DEFAULT_ASSISTANT_CONTEXT_SETTINGS,
   isAssistantPermissionMode,
   isAssistantThinkingLevel,
@@ -768,14 +769,6 @@ function createSettingsRows(
       onChange: (value) => saveAssistant({ ...assistant, includeTerminal: value }),
     },
     {
-      key: "includeLearning",
-      type: "toggle",
-      label: "Includi il profilo di studio",
-      description: "Aggiunge all’assistente lo storico delle verifiche pratiche di questo workspace, così può adattare le spiegazioni.",
-      value: assistant.includeLearning !== false,
-      onChange: (value) => saveAssistant({ ...assistant, includeLearning: value }),
-    },
-    {
       key: "proactiveHints",
       type: "toggle",
       label: "Suggerimenti proattivi",
@@ -800,6 +793,15 @@ function createSettingsRows(
       }),
     },
     {
+      key: "pedagogicalMode",
+      type: "dropdown",
+      label: "Modalità didattica predefinita",
+      description: "Usata nei workspace che non ne hanno scelta una dal composer.",
+      value: assistant.pedagogicalMode,
+      options: ASSISTANT_PEDAGOGICAL_MODES.map((mode) => ({ value: mode.value, label: mode.label })),
+      onChange: (value) => saveAssistant({ ...assistant, pedagogicalMode: normalizeAssistantPedagogicalMode(value) }),
+    },
+    {
       key: "terminalAutoHideSeconds",
       type: "number",
       label: "Autoscomparsa della pillola terminale",
@@ -821,6 +823,14 @@ function createSettingsRows(
         { value: "collapse", label: "Invia e riduci a pillola" },
       ],
       onChange: (value) => saveTerminal({ ...terminal, escapeBehavior: value as TerminalPanelSettings["escapeBehavior"] }),
+    },
+    {
+      key: "includeLearning",
+      type: "toggle",
+      label: "Includi il profilo di studio",
+      description: "Aggiunge all’assistente lo storico delle verifiche pratiche di questo workspace, così può adattare le spiegazioni.",
+      value: assistant.includeLearning !== false,
+      onChange: (value) => saveAssistant({ ...assistant, includeLearning: value }),
     },
   ];
 }
