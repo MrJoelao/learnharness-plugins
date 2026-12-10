@@ -141,7 +141,7 @@ export function mountTerminalPanel(
   const syncWorkspaceLayout = (): void => {
     syncWorkspaceBounds();
     if (!isDraggingBubble) updateBubblePosition();
-    if ((panelState === "pill" && !isDraggingPill) || (panelState === "expanded" && !isDragging)) {
+    if ((panelState === "pill" && !isDraggingPill) || (panelState === "expanded" && !isDragging && !expandedMoved)) {
       pinToDock(false);
     }
   };
@@ -152,6 +152,7 @@ export function mountTerminalPanel(
 
   // Drag handle (panel is draggable when expanded)
   let isDragging = false;
+  let expandedMoved = false;
   let dragOffsetX = 0;
   let dragOffsetY = 0;
   let dock: TerminalDock = "bottom-center";
@@ -632,6 +633,7 @@ export function mountTerminalPanel(
 
   function clearDraggedPosition(): void {
     isDragging = false;
+    expandedMoved = false;
     for (const prop of ["left", "top", "right", "bottom", "transform", "transition"]) panel.style.removeProperty(prop);
   }
 
@@ -944,14 +946,8 @@ export function mountTerminalPanel(
     () => {
       if (!isDragging) return;
       isDragging = false;
-      const rect = panel.getBoundingClientRect();
-      dock = nearestTerminalDock(
-        { x: rect.left + rect.width / 2, y: rect.top + rect.height / 2 },
-        workspaceRoot.getBoundingClientRect(),
-        dockSize("expanded"),
-      );
+      expandedMoved = true;
       panel.style.transition = "";
-      pinToDock(true);
     },
     { signal }
   );
