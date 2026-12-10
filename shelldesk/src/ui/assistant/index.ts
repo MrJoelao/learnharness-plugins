@@ -11,6 +11,7 @@ import { assistantContextChipLabel, buildAssistantPrompt, describeAssistantConte
 import {
   ASSISTANT_PEDAGOGICAL_MODES,
   DEFAULT_ASSISTANT_CONTEXT_SETTINGS,
+  resolvePedagogicalMode,
   resolveProactiveHints,
   type AssistantContextSettings,
   type AssistantPedagogicalMode,
@@ -67,7 +68,8 @@ export interface AssistantPreferences {
   includePdf: boolean;
   includeTerminal: boolean;
   permissionMode: AssistantPermissionMode;
-  pedagogicalMode: AssistantPedagogicalMode;
+  /** Set only once the user picks a mode in this workspace; otherwise the global default applies. */
+  pedagogicalMode?: AssistantPedagogicalMode;
   proactiveHints?: boolean;
   includeLearning?: boolean;
   systemPrompt: string;
@@ -99,7 +101,8 @@ export interface MountAssistantOptions {
   onClose?: () => void;
   workspaceId?: string;
   getTargetContainerId?: () => string | undefined;
-  onContextSettingsChange?: (settings: AssistantContextSettings) => void;
+  /** Global default mode, used until the workspace chooses its own. */
+  defaultPedagogicalMode?: AssistantPedagogicalMode;
   /** Subscribe to tab, page and terminal-episode changes; replaces polling. Returns unsubscribe. */
   subscribeContextEvents?: (listener: () => void) => () => void;
   /** Current stuck-hint reason, or null when there is none. */
@@ -117,7 +120,7 @@ export function mountAssistant(
 ): { dispose(): void; getPreferences(): AssistantPreferences; setContextSettings(settings: AssistantContextSettings): void } {
   const {
     initialPreferences, onPreferencesChange, onClose, workspaceId, getTargetContainerId,
-    onContextSettingsChange, subscribeContextEvents, onHintChange,
+    defaultPedagogicalMode, subscribeContextEvents, onHintChange,
   } = options;
   const root = document.createElement("section");
   root.className = "slp-assistant-panel";
@@ -202,11 +205,12 @@ export function mountAssistant(
   contextLabel.className = "copilot-chip-label";
   contextHost.append(contextLabel, createChipChevron());
 
+  let workspaceMode: AssistantPedagogicalMode | undefined = initialPreferences?.pedagogicalMode;
   let contextSettings: AssistantContextSettings = {
     includePdf: initialPreferences?.includePdf ?? DEFAULT_ASSISTANT_CONTEXT_SETTINGS.includePdf,
     includeTerminal: initialPreferences?.includeTerminal ?? DEFAULT_ASSISTANT_CONTEXT_SETTINGS.includeTerminal,
     permissionMode: initialPreferences?.permissionMode ?? DEFAULT_ASSISTANT_CONTEXT_SETTINGS.permissionMode,
-    pedagogicalMode: initialPreferences?.pedagogicalMode ?? DEFAULT_ASSISTANT_CONTEXT_SETTINGS.pedagogicalMode,
+    pedagogicalMode: resolvePedagogicalMode(initialPreferences?.pedagogicalMode, defaultPedagogicalMode ?? DEFAULT_ASSISTANT_CONTEXT_SETTINGS.pedagogicalMode),
     ...(initialPreferences?.proactiveHints === undefined ? {} : { proactiveHints: initialPreferences.proactiveHints }),
     ...(initialPreferences?.includeLearning === undefined ? {} : { includeLearning: initialPreferences.includeLearning }),
     systemPrompt: initialPreferences?.systemPrompt ?? DEFAULT_ASSISTANT_CONTEXT_SETTINGS.systemPrompt,
@@ -427,10 +431,10 @@ export function mountAssistant(
         key: mode.value,
         label: mode.label,
         onSelect: () => {
+          workspaceMode = mode.value;
           contextSettings = { ...contextSettings, pedagogicalMode: mode.value };
           syncModelControls();
           publishPreferences();
-          onContextSettingsChange?.(contextSettings);
         },
       })),
     }, { signal: widgetSignal });
@@ -864,7 +868,7 @@ export function mountAssistant(
       includePdf: contextSettings.includePdf,
       includeTerminal: contextSettings.includeTerminal,
       permissionMode: contextSettings.permissionMode,
-      pedagogicalMode: contextSettings.pedagogicalMode,
+      ...(workspaceMode === undefined ? {} : { pedagogicalMode: workspaceMode }),
       ...(contextSettings.proactiveHints === undefined ? {} : { proactiveHints: contextSettings.proactiveHints }),
       ...(contextSettings.includeLearning === undefined ? {} : { includeLearning: contextSettings.includeLearning }),
       systemPrompt: contextSettings.systemPrompt,
@@ -873,7 +877,7 @@ export function mountAssistant(
   }
 
   function setContextSettings(settings: AssistantContextSettings): void {
-    contextSettings = settings;
+    contextSettings = { ...settings, pedagogicalMode: resolvePedagogicalMode(workspaceMode, settings.pedagogicalMode) };
     syncModelControls();
     refreshLearning(0);
     refreshContextPreview();
@@ -1099,6 +1103,7 @@ export function mountAssistant(
         activePdfTabId: pdfContext?.tabId,
         activePdfName: pdfContext?.name,
         containerId: getTargetContainerId?.(),
+        pedagogicalMode: contextSettings.pedagogicalMode,
       });
       if (result.ok && result.snapshot) {
         applySnapshot(result.snapshot);

@@ -64,6 +64,12 @@ export function normalizeAssistantPedagogicalMode(value: unknown): AssistantPeda
   return DEFAULT_ASSISTANT_CONTEXT_SETTINGS.pedagogicalMode;
 }
 
+/** Effective mode: the workspace's own choice when it holds a known mode, otherwise the global default. */
+export function resolvePedagogicalMode(workspaceChoice: unknown, globalDefault: AssistantPedagogicalMode): AssistantPedagogicalMode {
+  const known = workspaceChoice === "socratic" || workspaceChoice === "copilot" || workspaceChoice === "scaffolding";
+  return known ? normalizeAssistantPedagogicalMode(workspaceChoice) : globalDefault;
+}
+
 export function defaultProactiveHints(permissionMode: AssistantPermissionMode): boolean {
   return permissionMode === "read_only" || permissionMode === "confirm_commands";
 }

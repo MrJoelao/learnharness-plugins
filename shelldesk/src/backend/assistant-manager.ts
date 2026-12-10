@@ -16,6 +16,7 @@ import {
   buildAssistantSystemInstructions,
   DEFAULT_ASSISTANT_CONTEXT_SETTINGS,
   parseAssistantContextSettings,
+  resolvePedagogicalMode,
   type AssistantContextSettings,
 } from "../core/assistant-settings.ts";
 import { redactSensitiveText } from "../core/redact.ts";
@@ -63,6 +64,7 @@ interface AgentSendInput {
   activePdfTabId?: unknown;
   activePdfName?: unknown;
   containerId?: unknown;
+  pedagogicalMode?: unknown;
 }
 
 interface AgentAnswerInput {
@@ -492,6 +494,7 @@ export function registerAssistantHandlers(ctx: PluginBackendContext, { workers }
     sessionId?: string;
     model?: PluginModelSpec;
     settings?: AssistantContextSettings;
+    pedagogicalMode?: unknown;
     environment?: string | null;
   }): Promise<void> {
     let model = options.model;
@@ -503,7 +506,8 @@ export function registerAssistantHandlers(ctx: PluginBackendContext, { workers }
         : { provider: "openai", id: "gpt-4o-mini" };
     }
 
-    const settings = options.settings ?? (await readSavedAssistantSettings(ctx.dataDirectory));
+    const savedSettings = options.settings ?? (await readSavedAssistantSettings(ctx.dataDirectory));
+    const settings = { ...savedSettings, pedagogicalMode: resolvePedagogicalMode(options.pedagogicalMode, savedSettings.pedagogicalMode) };
     if (options.sessionId) owners.set(options.definitionId, options.sessionId);
     const getSessionId = () => owners.get(options.definitionId);
     const getRuntimeContext = () => {
@@ -624,7 +628,7 @@ export function registerAssistantHandlers(ctx: PluginBackendContext, { workers }
       };
 
       const environment = await withTimeout(environmentSnapshotFor(sessionContexts.get(input.sessionId)), ENVIRONMENT_WAIT_MS, undefined).catch(() => null);
-      await ensureDefinition({ definitionId, sessionId: input.sessionId, model, environment });
+      await ensureDefinition({ definitionId, sessionId: input.sessionId, model, environment, pedagogicalMode: input.pedagogicalMode });
       subscribeSession(input.sessionId);
 
       try {

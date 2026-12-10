@@ -9,6 +9,7 @@ import {
   defaultProactiveHints,
   normalizeAssistantPedagogicalMode,
   resolveProactiveHints,
+  resolvePedagogicalMode,
   parseAssistantContextSettings,
 } from "../src/core/assistant-settings.ts";
 
@@ -169,4 +170,13 @@ test("proactiveHints stays unset until chosen and an explicit value wins over th
 test("includeLearning is kept only when boolean", () => {
   assert.equal(parseAssistantContextSettings({ includePdf: true, includeTerminal: false, includeLearning: false })?.includeLearning, false);
   assert.equal(Object.hasOwn(parseAssistantContextSettings({ includePdf: true, includeTerminal: false, includeLearning: "no" }) ?? {}, "includeLearning"), false);
+});
+
+test("resolvePedagogicalMode prefers the workspace choice and falls back to the global default", () => {
+  assert.equal(resolvePedagogicalMode(undefined, "copilot"), "copilot");
+  assert.equal(resolvePedagogicalMode("socratic", "copilot"), "socratic");
+  assert.equal(resolvePedagogicalMode("copilot", "socratic"), "copilot");
+  assert.equal(resolvePedagogicalMode("scaffolding", "copilot"), "socratic");
+  assert.equal(resolvePedagogicalMode("bogus", "copilot"), "copilot");
+  assert.equal(resolvePedagogicalMode(null, "socratic"), "socratic");
 });

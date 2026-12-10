@@ -240,7 +240,7 @@ export function activate(ctx: PluginFrontendContext): () => void {
       const contextListeners = new Set<() => void>();
       let unsubscribeEpisodes: (() => void) | null = null;
       const notifyContextListeners = () => { for (const listener of [...contextListeners]) listener(); };
-      let assistantPreferences: AssistantPreferences = { ...DEFAULT_ASSISTANT_CONTEXT_SETTINGS };
+      let assistantPreferences: AssistantPreferences = { ...DEFAULT_ASSISTANT_CONTEXT_SETTINGS, pedagogicalMode: undefined };
       let lastPdfState: PdfWorkspaceSavedState = { tabs: [], activeName: null };
       let pdfUnsubscribe: (() => void) | null = null;
       let pdfContainerRef: HTMLElement | null = null;
@@ -251,7 +251,7 @@ export function activate(ctx: PluginFrontendContext): () => void {
       let savedWorkspaceState: ShellDeskWorkspaceState | undefined;
       let workspaceStateReady = false;
       const settingsListener = (settings: AssistantContextSettings) => {
-        assistantPreferences = { ...assistantPreferences, ...settings };
+        assistantPreferences = { ...assistantPreferences, ...settings, pedagogicalMode: assistantPreferences.pedagogicalMode };
         assistantHandle?.setContextSettings(settings);
         persistWorkspaceState();
       };
@@ -419,13 +419,13 @@ export function activate(ctx: PluginFrontendContext): () => void {
                 savedWorkspaceState.assistantWidth,
                 Math.max(280, contentLayout.clientWidth - 80),
               );
-              assistantPreferences = { ...savedWorkspaceState.assistant, ...assistantContextSettings };
+              assistantPreferences = { ...savedWorkspaceState.assistant, ...assistantContextSettings, pedagogicalMode: savedWorkspaceState.assistant.pedagogicalMode };
               assistantOpen = savedWorkspaceState.assistantOpen;
               lastPdfState = savedWorkspaceState.pdf;
               assistantContainer.style.flexBasis = `${assistantWidth}px`;
               syncAssistantVisibility();
               await mountedPdf.restoreState(savedWorkspaceState.pdf);
-            } else assistantPreferences = { ...assistantPreferences, ...assistantContextSettings };
+            } else assistantPreferences = { ...assistantPreferences, ...assistantContextSettings, pedagogicalMode: assistantPreferences.pedagogicalMode };
             assistantHintLabel = null;
             syncAssistantVisibility();
             assistantHandle = mountAssistant(
@@ -453,7 +453,7 @@ export function activate(ctx: PluginFrontendContext): () => void {
                 onClose: () => setAssistantOpen(false),
                 workspaceId: context.workspace.id,
                 getTargetContainerId: () => activeContainerId,
-                onContextSettingsChange: (settings) => { void saveAssistantSettings(settings).catch(() => undefined); },
+                defaultPedagogicalMode: assistantContextSettings.pedagogicalMode,
                 subscribeContextEvents: (listener) => {
                   contextListeners.add(listener);
                   return () => contextListeners.delete(listener);
@@ -947,7 +947,7 @@ function parseWorkspaceState(value: unknown): ShellDeskWorkspaceState | undefine
     permissionMode: isAssistantPermissionMode(rawPrefs?.permissionMode)
       ? rawPrefs.permissionMode
       : DEFAULT_ASSISTANT_CONTEXT_SETTINGS.permissionMode,
-    pedagogicalMode: normalizeAssistantPedagogicalMode(rawPrefs?.pedagogicalMode),
+    ...(rawPrefs?.pedagogicalMode === undefined ? {} : { pedagogicalMode: normalizeAssistantPedagogicalMode(rawPrefs.pedagogicalMode) }),
     ...(typeof rawPrefs?.proactiveHints === "boolean" ? { proactiveHints: rawPrefs.proactiveHints } : {}),
     ...(typeof rawPrefs?.includeLearning === "boolean" ? { includeLearning: rawPrefs.includeLearning } : {}),
     systemPrompt: typeof rawPrefs?.systemPrompt === "string" && rawPrefs.systemPrompt.length <= 5_000

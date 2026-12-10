@@ -4,6 +4,7 @@ import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { test } from "node:test";
 import type { PluginAgentDefinition, PluginAgentSnapshot, PluginBackendContext } from "learnharness-plugin-api";
+import { buildAssistantSystemInstructions } from "../src/core/assistant-settings.ts";
 import { registerAssistantHandlers } from "../src/backend/assistant-manager.ts";
 import { resetActiveConnectionsForTest, setActiveConnection } from "../src/backend/connection-manager.ts";
 import type { ActiveConnection } from "../src/types/connection.ts";
@@ -242,4 +243,19 @@ test("a lab check proposed while the session is reset is not persisted", async (
   assert.match(text, /reset/);
   const listed = (await s.call("lab-check-list", { sessionId: id })) as { checks: unknown[] };
   assert.deepEqual(listed.checks, []);
+});
+
+test("ai-agent-send applies a per-request pedagogical mode over the global default", async () => {
+  const s = await setup();
+  const a = await initSession(s);
+  const b = await initSession(s);
+  await s.send(a, { workspaceId: "wsA", pedagogicalMode: "copilot" });
+  await s.send(b, { workspaceId: "wsB", pedagogicalMode: "bogus" });
+  const instructionsA = s.definitions.get(s.sessions.get(a)!.definitionId)!.instructions;
+  const instructionsB = s.definitions.get(s.sessions.get(b)!.definitionId)!.instructions;
+  const copilot = buildAssistantSystemInstructions("p", "read_only", "copilot", { hasPdf: false, hasTarget: false, webEnabled: false });
+  const socratic = buildAssistantSystemInstructions("p", "read_only", "socratic", { hasPdf: false, hasTarget: false, webEnabled: false });
+  const diff = (x: string, y: string) => x.split("\n").filter((line) => !y.split("\n").includes(line));
+  for (const line of diff(copilot, socratic)) assert.ok(instructionsA.includes(line) && !instructionsB.includes(line));
+  for (const line of diff(socratic, copilot)) assert.ok(instructionsB.includes(line) && !instructionsA.includes(line));
 });
