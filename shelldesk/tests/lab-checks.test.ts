@@ -180,3 +180,14 @@ test("stdout-matches accepts patterns without quantified groups", () => {
     assert.ok(parseLabCheck({ ...base, assertions: [{ kind: "stdout-matches", pattern }] }), pattern);
   }
 });
+
+test("runner bounds polynomial regex backtracking and still matches normal patterns", async () => {
+  const run = (pattern: string, stdout: string) =>
+    runLabCheck(check({ assertions: [{ kind: "stdout-matches", pattern }] }), { dataDirectory: "/d" }, async () => ({ ok: true, exitCode: 0, stdout, stderr: "" }));
+  const started = performance.now();
+  const hostile = await run("a*a*a*b", "a".repeat(12_000) + "!");
+  assert.ok(performance.now() - started < 500);
+  assert.equal(hostile.kind, "failed");
+  assert.equal(hostile.kind === "failed" && hostile.reason, "assertion");
+  assert.equal((await run("^listen \\d+", "listen 8080\n")).kind, "passed");
+});

@@ -346,14 +346,20 @@ export function classifyReadOnlyCommand(command: string): { kind: "read-only" } 
   return { kind: "read-only" };
 }
 
-function assertionHolds(assertion: LabAssertion, result: LabCheckResult): boolean {
+/** Runs a vetted pattern against text. The backend swaps in a time-bounded implementation. */
+export type RegexMatcher = (pattern: RegExp, text: string) => boolean;
+
+const directMatch: RegexMatcher = (pattern, text) => pattern.test(text);
+
+function assertionHolds(assertion: LabAssertion, result: LabCheckResult, matches: RegexMatcher): boolean {
   switch (assertion.kind) {
     case "stdout-contains":
       return result.stdout.includes(assertion.text);
     case "stdout-equals":
       return result.stdout.trim() === assertion.text.trim();
     case "stdout-matches":
-      return safePattern(assertion.pattern)?.test(result.stdout.slice(0, MAX_MATCH_INPUT)) ?? false;
+      const pattern = safePattern(assertion.pattern);
+      return pattern !== null && matches(pattern, result.stdout.slice(0, MAX_MATCH_INPUT));
     case "stderr-empty":
       return result.stderr.trim() === "";
   }
@@ -373,7 +379,7 @@ function missingTool(stderr: string): string | null {
   return null;
 }
 
-export function evaluateLabCheck(check: LabCheck, result: LabCheckResult): LabCheckOutcome {
+export function evaluateLabCheck(check: LabCheck, result: LabCheckResult, matches: RegexMatcher = directMatch): LabCheckOutcome {
   if (result.exitCode < 0) return { kind: "error", message: "The verification command could not be run on the target." };
   if ((result.exitCode === 126 || result.exitCode === 127) && result.exitCode !== check.expectedExitCode) {
     return { kind: "unavailable", tool: missingTool(result.stderr) };
@@ -381,7 +387,7 @@ export function evaluateLabCheck(check: LabCheck, result: LabCheckResult): LabCh
   if (result.exitCode !== check.expectedExitCode) {
     return { kind: "failed", reason: "exit-code", hint: check.hint, observedExitCode: result.exitCode };
   }
-  const broken = check.assertions.find((assertion) => !assertionHolds(assertion, result));
+  const broken = check.assertions.find((assertion) => !assertionHolds(assertion, result, matches));
   if (broken) {
     return { kind: "failed", reason: "assertion", assertion: broken.kind, hint: check.hint, observedExitCode: result.exitCode };
   }

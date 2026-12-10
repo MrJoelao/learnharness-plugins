@@ -1,9 +1,20 @@
+import { runInNewContext } from "node:vm";
 import { redactSensitiveText } from "../core/redact.ts";
-import { classifyReadOnlyCommand, evaluateLabCheck, type LabCheck, type LabCheckOutcome } from "../core/lab-checks.ts";
+import { classifyReadOnlyCommand, evaluateLabCheck, type LabCheck, type LabCheckOutcome, type RegexMatcher } from "../core/lab-checks.ts";
 import { executeTargetCommand, type TargetCommandResult } from "./target-exec.ts";
 
 export const LAB_CHECK_TIMEOUT_MS = 10_000;
 const MAX_ERROR_CHARS = 500;
+const REGEX_TIMEOUT_MS = 50;
+
+/** Backtracking the structural filter missed (e.g. `a*a*a*b`) must not freeze the event loop: a timeout means "does not match". */
+const boundedMatch: RegexMatcher = (pattern, text) => {
+  try {
+    return runInNewContext("re.test(s)", { re: pattern, s: text }, { timeout: REGEX_TIMEOUT_MS }) === true;
+  } catch {
+    return false;
+  }
+};
 
 export interface LabCheckTarget {
   dataDirectory: string;
@@ -38,5 +49,5 @@ export async function runLabCheck(
     exitCode: result.exitCode,
     stdout: redactSensitiveText(result.stdout),
     stderr: redactSensitiveText(result.stderr),
-  });
+  }, boundedMatch);
 }
