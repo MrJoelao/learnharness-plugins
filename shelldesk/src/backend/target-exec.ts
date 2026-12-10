@@ -2,10 +2,11 @@ import { execFile } from "node:child_process";
 import { rm } from "node:fs/promises";
 import { homedir } from "node:os";
 import { promisify } from "node:util";
-import { redactSensitiveText } from "../core/assistant-context.ts";
+import { redactSensitiveText } from "../core/redact.ts";
 import { buildDockerEndpointArgs, DOCKER_CLI_NOT_FOUND, HOST_KEY_CHANGED, optionLikeError, sshOptionLikeError } from "../core/connection-logic.ts";
 import { forgetHostKey, hostVerificationArgs, verifiedHostKey, writeKnownHosts } from "./host-keys.ts";
 import { buildLocalExecInvocation, buildLocalShellEnv, resolveLocalWorkingDirectory, sanitizeChildEnv } from "./local-shell.ts";
+import { connectionKey, controlArgs, masterControlPath } from "./ssh-multiplex.ts";
 import { batchSshEnv, sshConfigArgs, sshConfigOrEmpty, sshOverrideArgs, sshPortArgs, type SshTarget } from "./ssh-config.ts";
 import type { ConnectionProfile } from "../types/connection.ts";
 import { getActiveConnection } from "./connection-manager.ts";
@@ -41,13 +42,17 @@ export function buildSshTransportArgs(
     config?: Map<string, string>;
     /** The caller appends a command to an interactive session; the others always have one. */
     remoteCommand?: boolean;
+    /** Control socket shared with the terminal, which is its master. */
+    controlPath?: string;
   },
 ): string[] {
   const args = [
     ...sshConfigArgs(),
     ...(options.interactive ? ["-tt"] : ["-T"]),
     ...sshPortArgs(profile.port),
+    // Also pins the direct connection a batch command makes when no master is listening.
     ...hostVerificationArgs(knownHostsPath),
+    ...controlArgs(options.controlPath, options.interactive),
     ...sshOverrideArgs(options.config ?? new Map(), { remoteCommand: !options.interactive || !!options.remoteCommand }),
   ];
   // A terminal can answer password and key passphrase prompts; batch mode would refuse them.
@@ -124,14 +129,14 @@ function truncateAndRedact(value: string): string {
 export async function executeTargetCommand(
   dataDirectory: string,
   command: string,
-  options?: { containerId?: string; timeoutMs?: number; signal?: AbortSignal },
+  options?: { containerId?: string; workspaceId?: string; timeoutMs?: number; signal?: AbortSignal; login?: boolean },
 ): Promise<TargetCommandResult> {
   const trimmed = command.trim();
   if (!trimmed) {
     return { ok: false, exitCode: -1, stdout: "", stderr: "", error: "Command cannot be empty." };
   }
 
-  const active = getActiveConnection();
+  const active = getActiveConnection(options?.workspaceId);
   if (!active) {
     return { ok: false, exitCode: -1, stdout: "", stderr: "", error: "No active Docker or SSH connection." };
   }
@@ -165,7 +170,7 @@ export async function executeTargetCommand(
       return { ok: false, exitCode: -1, stdout: "", stderr: "", error: error instanceof Error ? error.message : String(error) };
     }
 
-    const args = [...endpointArgs, "exec", containerId, "sh", "-lc", trimmed];
+    const args = [...endpointArgs, "exec", containerId, "sh", options?.login === false ? "-c" : "-lc", trimmed];
     return runChild("docker", args, `Docker · ${containerId}`, timeoutMs, options?.signal);
   }
 
@@ -219,7 +224,9 @@ export async function executeTargetCommand(
       ? `${cdCommand(active.profile.initialDirectory)} && ${trimmed}`
       : trimmed;
     const config = await sshConfigOrEmpty(active.profile);
-    const args = [...buildSshTransportArgs(active.profile, knownHosts.path, { interactive: false, config }), remoteCommand];
+    // A logged-in terminal of this connection lets password profiles run commands too.
+    const controlPath = masterControlPath(connectionKey(options?.workspaceId, active.profile));
+    const args = [...buildSshTransportArgs(active.profile, knownHosts.path, { interactive: false, config, controlPath }), remoteCommand];
     const result = await runChild(
       "ssh",
       args,
@@ -229,13 +236,16 @@ export async function executeTargetCommand(
       batchSshEnv(),
     );
     forgetRejectedHostKey(active.profile, result.stderr);
-    if (!result.ok && active.profile.authMethod === "password" && /permission denied|publickey|password/i.test(result.stderr)) {
-      return {
-        ...result,
-        error: "Non-interactive command execution requires SSH key or ssh-agent authentication.",
-      };
-    }
-    return result;
+    // ssh reserves 255 for its own failures: the command did not run on the target.
+    if (result.exitCode !== 255) return result;
+    const passwordRefused = active.profile.authMethod === "password" && /permission denied|publickey|password/i.test(result.stderr);
+    return {
+      ...result,
+      exitCode: -1,
+      error: passwordRefused
+        ? "With password authentication, commands run only while the SSH terminal of this connection is open and logged in. Open the terminal and log in, or use an SSH key or ssh-agent."
+        : `SSH could not reach the target: ${result.stderr.trim().split("\n").at(-1) || result.error}`,
+    };
   } finally {
     await rm(knownHosts.directory, { recursive: true, force: true }).catch(() => undefined);
   }

@@ -64,6 +64,7 @@ Every margin, padding, height, and gap must be a multiple of 4px:
 - Gaps: 4px, 8px, 12px, 16px, 20px, 24px.
 - Padding: 8px, 12px, 16px, 24px.
 - 🚫 **Never invent odd pixel values** (`padding: 13px; margin-top: 7px;`).
+- Exception: pill paddings are optical and fractional (see Radii Ladder).
 
 ### 2. The Modular Type Scale
 Never invent random `font-size` pixel values. Use the declared ladder:
@@ -83,6 +84,7 @@ Never invent random `font-size` pixel values. Use the declared ladder:
 - **`--radius` / `--radius-md: 8px`**: Buttons, inputs, suggestion chips, dropdown items.
 - **`--radius-lg: 12px`**: Cards, telemetry containers, copilot pill, dialogs.
 - **`--radius-xl: 16px`**: Major outer rounded frames.
+- **Pills (radius = half the height)**: mandatory rule. Before writing or reviewing any fully rounded element that holds text (pill, chip, badge, pill segmented control), read and follow [`docs/pill-buttons.md`](docs/pill-buttons.md) and use `.lh-pill` from `shared/plugin-base.css`. Never use equal hand-picked padding.
 
 ### 5. Semantic Color Palette
 **Never use hardcoded hex values** in plugin code:
@@ -118,7 +120,8 @@ Before committing any UI code, verify:
 - [ ] **No gradient text**: Text is solid `var(--foreground)` or `var(--primary)`.
 - [ ] **No glowing drop shadows**: No `box-shadow: 0 0 25px rgba(...)`.
 - [ ] **No decorative sparkles or emojis in buttons**: No `✨ Copilot`, `🚀 Run`. Use clean Lucide icons.
-- [ ] **No arbitrary border-radii**: Use 4px, 8px, or 12px.
+- [ ] **No arbitrary border-radii**: Use 4px, 8px, or 12px, or a pill that follows `docs/pill-buttons.md`.
+- [ ] **Pills are optically balanced**: `.lh-pill`, checked with icon at the start, at the end and without icon.
 - [ ] **No redundant titles**: The host TopBar already shows the workspace title. Do not repeat it in `.lh-toolbar`.
 - [ ] **No hardcoded dark/light colors**: Always verify the plugin looks balanced in both dark and light modes by using CSS variables.
 

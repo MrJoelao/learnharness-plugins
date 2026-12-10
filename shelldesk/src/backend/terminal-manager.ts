@@ -17,6 +17,7 @@
  *  - Plugin deactivation kills all remaining sessions.
  */
 
+import { isSafeId } from "../core/safe-id.ts";
 import { execFile } from "node:child_process";
 import { randomUUID } from "node:crypto";
 import type { PluginBackendContext } from "learnharness-plugin-api";
@@ -51,12 +52,15 @@ import {
   resolveLocalShell,
   resolveLocalWorkingDirectory,
   sanitizeChildEnv,
+  bashRcfile,
+  usesBashRcfile,
 } from "./local-shell.ts";
 import { sshConfigOrEmpty } from "./ssh-config.ts";
+import { connectionKey, openControlSocket } from "./ssh-multiplex.ts";
 import { chmodSync, rmSync } from "node:fs";
-import { readFile } from "node:fs/promises";
+import { mkdtemp, readFile, writeFile } from "node:fs/promises";
 import { join } from "node:path";
-import { homedir } from "node:os";
+import { homedir, tmpdir } from "node:os";
 import { promisify } from "node:util";
 
 /* ------------------------------------------------------------------ */
@@ -95,16 +99,24 @@ export function backendWorkingDirectory(): string {
   return homedir();
 }
 
-/** Use Bash history when the container has Bash; preserve sh-only images. */
-function dockerExecArgs(containerId: string): string[] {
+/**
+ * Use Bash history when the container has Bash; preserve sh-only images. Bash reads the exit-code
+ * hook from a heredoc on fd 3 so nothing is written into the container; without /dev/fd it starts unhooked.
+ */
+export function dockerExecArgs(containerId: string): string[] {
   const shellBootstrap = [
     // Containers often set no locale; an image that sets its own keeps it. A glibc image
     // without C.UTF-8 would warn on every command, so leave it alone there.
     `[ -n "$LANG" ] || { command -v locale >/dev/null 2>&1 && ! locale -a 2>/dev/null | grep -qiE '^C\\.utf-?8$'; } || export LANG=C.UTF-8`,
-    "if command -v bash >/dev/null 2>&1; then exec bash -i; fi",
+    "if command -v bash >/dev/null 2>&1; then",
+    "if [ -e /dev/fd/0 ]; then exec bash --rcfile /dev/fd/3 -i 3<<'SHELLDESK_RC'",
+    `exec 3<&-\n${bashRcfile("interactive")}SHELLDESK_RC`,
+    "fi",
+    "exec bash -i",
+    "fi",
     "printf '\\r\\nShellDesk: Bash is not installed; arrow-key command history is unavailable in this container.\\r\\n'",
     "exec sh -i",
-  ].join("; ");
+  ].join("\n");
   return ["exec", "-it", containerId, "sh", "-c", shellBootstrap];
 }
 
@@ -126,11 +138,12 @@ function sshArgs(profile: {
   authMethod: "key" | "password";
   keyPath?: string;
   initialDirectory?: string;
-}, knownHostsPath: string, config: Map<string, string>, keepAlive: string[]): string[] {
+}, knownHostsPath: string, config: Map<string, string>, keepAlive: string[], controlPath: string | undefined): string[] {
   const args = buildSshTransportArgs(profile, knownHostsPath, {
     interactive: true,
     keepAlive,
     config,
+    controlPath,
     remoteCommand: !!profile.initialDirectory,
   });
   if (profile.initialDirectory) {
@@ -184,6 +197,7 @@ interface PtyCommand {
 async function prepareCommand(
   profile: ConnectionProfile,
   containerId: string | undefined,
+  workspaceId: string | undefined,
 ): Promise<PtyCommand | { error: string }> {
   if (profile.type === "docker") {
     if (!containerId) return { error: "containerId is required for Docker sessions." };
@@ -200,21 +214,33 @@ async function prepareCommand(
   }
   if (profile.type === "local") {
     const shell = resolveLocalShell(profile.shellPath);
-    return {
-      file: shell,
-      args: buildLocalPtyArgs(shell),
-      name: "xterm-256color",
-      cwd: resolveLocalWorkingDirectory(profile.workingDirectory),
-    };
+    const local = { file: shell, name: "xterm-256color", cwd: resolveLocalWorkingDirectory(profile.workingDirectory) };
+    if (!usesBashRcfile(shell)) return { ...local, args: buildLocalPtyArgs(shell) };
+    const directory = await mkdtemp(join(tmpdir(), "shelldesk-rc-"));
+    const cleanup = () => rmSync(directory, { recursive: true, force: true });
+    const rcfile = join(directory, "bashrc");
+    try {
+      await writeFile(rcfile, bashRcfile("login"), { mode: 0o600 });
+    } catch (error) {
+      cleanup();
+      throw error;
+    }
+    return { ...local, args: buildLocalPtyArgs(shell, process.platform, rcfile), cleanup };
   }
   const knownHosts = await createVerifiedKnownHosts(profile);
   const config = await sshConfigOrEmpty(profile);
+  const keepAlive = await sshKeepAliveArgs(profile, config);
+  // Sharing is an extra: without it batch commands connect on their own, as before.
+  const socket = await openControlSocket(connectionKey(workspaceId, profile)).catch(() => undefined);
   return {
     file: "ssh",
-    args: sshArgs(profile, knownHosts.path, config, await sshKeepAliveArgs(profile, config)),
+    args: sshArgs(profile, knownHosts.path, config, keepAlive, socket?.path),
     name: "xterm-color",
     cwd: backendWorkingDirectory(),
-    cleanup: () => rmSync(knownHosts.directory, { recursive: true, force: true }),
+    cleanup: () => {
+      socket?.close();
+      rmSync(knownHosts.directory, { recursive: true, force: true });
+    },
   };
 }
 
@@ -259,6 +285,9 @@ export function registerTerminalManagerHandlers(
   let disposed = false;
   // Bumped when a connection is closed, so creations still running for it spawn nothing.
   const closedConnections = new Map<string, number>();
+  const closeKey = (profileId: string, workspaceId?: string) => JSON.stringify([profileId, workspaceId ?? null]);
+  const closeGeneration = (profileId: string, workspaceId?: string) =>
+    (closedConnections.get(closeKey(profileId)) ?? 0) + (closedConnections.get(closeKey(profileId, workspaceId)) ?? 0);
   const createOnce = createSingleFlight<string, CreateSessionResult>();
 
   async function createSession(
@@ -277,7 +306,7 @@ export function registerTerminalManagerHandlers(
     };
 
     try {
-      const command = await prepareCommand(profile, containerId);
+      const command = await prepareCommand(profile, containerId, workspaceId);
       if ("error" in command) return { ok: false, error: command.error };
       cleanup = command.cleanup ?? cleanup;
       // Preparing can be slow: a session spawned now would have nobody to end it.
@@ -362,10 +391,10 @@ export function registerTerminalManagerHandlers(
   unregFns.push(
     ctx.handle("term-create-session", async (input: unknown): Promise<CreateSessionResult> => {
       const { connectionType, profileId, workspaceId, containerId } = input as CreateSessionInput;
-      const generation = closedConnections.get(profileId) ?? 0;
-      const cancelled = () => disposed || (closedConnections.get(profileId) ?? 0) !== generation;
+      const generation = closeGeneration(profileId, workspaceId);
+      const cancelled = () => disposed || closeGeneration(profileId, workspaceId) !== generation;
 
-      const activeConnection = getActiveConnection();
+      const activeConnection = getActiveConnection(workspaceId);
       const profile = activeConnection?.profile.id === profileId
         ? activeConnection.profile
         : await readProfile(ctx.dataDirectory, profileId);
@@ -439,13 +468,16 @@ export function registerTerminalManagerHandlers(
   );
 
   /* -- term-close-connection --------------------------------------- */
-  // Disconnect or profile removal: no workspace can reach these sessions again.
+  // Disconnect: only that workspace's sessions. No workspaceId: the profile was deleted, so no workspace can reach them.
   unregFns.push(
     ctx.handle("term-close-connection", (input: unknown) => {
-      const { profileId } = input as CloseConnectionInput;
-      closedConnections.set(profileId, (closedConnections.get(profileId) ?? 0) + 1);
+      const { profileId, workspaceId } = input as CloseConnectionInput;
+      if (workspaceId !== undefined && !isSafeId(workspaceId)) throw new Error("Invalid workspaceId.");
+      const key = closeKey(profileId, workspaceId);
+      closedConnections.set(key, (closedConnections.get(key) ?? 0) + 1);
       for (const live of [...sessions.values()]) {
-        if (live.meta.profile.id === profileId) closeSession(live);
+        if (live.meta.profile.id !== profileId) continue;
+        if (workspaceId === undefined || live.meta.workspaceId === workspaceId) closeSession(live);
       }
       return { ok: true };
     })

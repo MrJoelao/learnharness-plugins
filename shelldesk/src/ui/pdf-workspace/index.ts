@@ -38,6 +38,7 @@ import {
 } from "../../core/local-documents.ts";
 import type {
   ActivePdfContext,
+  ActiveTextContext,
   PdfTabMeta,
   PdfTabId,
   PdfTabState,
@@ -174,7 +175,7 @@ export function mountPdfWorkspace(
   openBtn.className = "slp-pdf-open-btn lh-no-drag";
   openBtn.setAttribute("aria-label", "Apri file");
   openBtn.title = "Apri file";
-  openBtn.innerHTML = `<svg width="14" height="14" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><path d="M14 2H6a2 2 0 0 0-2 2v16a2 2 0 0 0 2 2h12a2 2 0 0 0 2-2V8z"/><polyline points="14 2 14 8 20 8"/><line x1="12" y1="11" x2="12" y2="17"/><line x1="9" y1="14" x2="15" y2="14"/></svg>`;
+  openBtn.innerHTML = `<svg width="14" height="14" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M14 2H6a2 2 0 0 0-2 2v16a2 2 0 0 0 2 2h12a2 2 0 0 0 2-2V8z"/><polyline points="14 2 14 8 20 8"/><line x1="12" y1="11" x2="12" y2="17"/><line x1="9" y1="14" x2="15" y2="14"/></svg>`;
   tabBar.appendChild(openBtn);
   if (tabBarAction) tabBar.appendChild(tabBarAction);
 
@@ -268,7 +269,7 @@ export function mountPdfWorkspace(
     '<svg width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M8 3H5a2 2 0 0 0-2 2v3m13-5h3a2 2 0 0 1 2 2v3M3 16v3a2 2 0 0 0 2 2h3m13-5v3a2 2 0 0 1-2 2h-3"/></svg>',
     "Apri PDF a tutto schermo",
   );
-  fullscreenBtn.disabled = true;
+  fullscreenBtn.setAttribute("aria-disabled", "true");
 
   /* Search */
   const searchInput = document.createElement("input");
@@ -292,7 +293,10 @@ export function mountPdfWorkspace(
     }
   });
   const toggleFullscreen = () => fullscreenPortal.setFullscreen(!fullscreenPortal.isFullscreen());
-  fullscreenBtn.addEventListener("click", toggleFullscreen, { signal });
+  fullscreenBtn.addEventListener("click", () => {
+    if (fullscreenBtn.getAttribute("aria-disabled") === "true") return;
+    toggleFullscreen();
+  }, { signal });
   textFullscreenBtn.addEventListener("click", toggleFullscreen, { signal });
 
   /* ------------------------------------------------------------------ */
@@ -599,6 +603,7 @@ export function mountPdfWorkspace(
             state.visiblePages.delete(pageNum);
           }
         }
+        emit({ type: "visible-pages-changed", tabId: state.id });
       },
       { root: canvasArea, threshold: 0.1 }
     );
@@ -1195,17 +1200,17 @@ export function mountPdfWorkspace(
       zoomSelect.appendChild(customOpt);
       zoomSelect.value = zVal;
     }
-    prevBtn.disabled = state.currentPage <= 1;
-    nextBtn.disabled = !state.totalPages || state.currentPage >= state.totalPages;
-    fullscreenBtn.disabled = false;
+    prevBtn.setAttribute("aria-disabled", String(state.currentPage <= 1));
+    nextBtn.setAttribute("aria-disabled", String(!state.totalPages || state.currentPage >= state.totalPages));
+    fullscreenBtn.setAttribute("aria-disabled", "false");
   }
 
   function syncToolbarEmpty() {
     pageInput.value = "1";
     ofLabel.textContent = "/ —";
-    prevBtn.disabled = true;
-    nextBtn.disabled = true;
-    fullscreenBtn.disabled = true;
+    prevBtn.setAttribute("aria-disabled", "true");
+    nextBtn.setAttribute("aria-disabled", "true");
+    fullscreenBtn.setAttribute("aria-disabled", "true");
   }
 
   function captureScrollAnchor(
@@ -1313,6 +1318,7 @@ export function mountPdfWorkspace(
   }
 
   prevBtn.addEventListener("click", () => {
+    if (prevBtn.getAttribute("aria-disabled") === "true") return;
     const tab = activeTabId ? tabs.get(activeTabId) : null;
     if (!tab || !tab.state.totalPages) return;
     tab.state.currentPage = clampPage(tab.state.currentPage - 1, tab.state.totalPages);
@@ -1322,6 +1328,7 @@ export function mountPdfWorkspace(
   });
 
   nextBtn.addEventListener("click", () => {
+    if (nextBtn.getAttribute("aria-disabled") === "true") return;
     const tab = activeTabId ? tabs.get(activeTabId) : null;
     if (!tab || !tab.state.totalPages) return;
     tab.state.currentPage = clampPage(tab.state.currentPage + 1, tab.state.totalPages);
@@ -1464,13 +1471,25 @@ export function mountPdfWorkspace(
       if (textTabs.has(id)) void closeTextTab(id);
       else closeTab(id);
     },
-    getActiveContext() {
+    getActiveContext(options) {
+      const textTab = activeTextTabId ? textTabs.get(activeTextTabId) : null;
+      if (textTab) {
+        const ctx: ActiveTextContext = {
+          kind: "text",
+          tabId: textTab.id,
+          name: textTab.name,
+          content: options?.light ? "" : textTab.editor?.getValue() ?? textTab.value,
+          dirty: textTab.dirty,
+        };
+        return ctx;
+      }
       if (!activeTabId) return null;
       const tab = tabs.get(activeTabId);
       if (!tab) return null;
       const { state } = tab;
       const visiblePages = [...state.visiblePages];
       const ctx: ActivePdfContext = {
+        kind: "pdf",
         tabId: state.id,
         name: state.name,
         currentPage: state.currentPage,

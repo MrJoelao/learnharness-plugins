@@ -13,7 +13,8 @@
 
 import { execFile } from "node:child_process";
 import { promisify } from "node:util";
-import { readFile, writeFile, mkdir, rm, unlink } from "node:fs/promises";
+import { randomUUID } from "node:crypto";
+import { readFile, writeFile, mkdir, rm, unlink, rename } from "node:fs/promises";
 import { homedir } from "node:os";
 import { join } from "node:path";
 import type { PluginBackendContext } from "learnharness-plugin-api";
@@ -44,6 +45,8 @@ import {
   HOST_KEY_CHANGED,
 } from "../core/connection-logic.ts";
 import { checkHostKey, hostVerificationArgs, writeKnownHosts } from "./host-keys.ts";
+import { controlArgs } from "./ssh-multiplex.ts";
+import { isSafeId } from "../core/safe-id.ts";
 import { sanitizeChildEnv } from "./local-shell.ts";
 import { batchSshEnv, sshConfigArgs, sshConfigOrEmpty, sshOverrideArgs, sshPortArgs } from "./ssh-config.ts";
 
@@ -82,36 +85,87 @@ async function writeProfiles(
   );
 }
 
-async function readActive(
-  dataDir: string
-): Promise<ActiveConnection | null> {
+interface ActiveFile {
+  workspaces: Record<string, ActiveConnection>;
+}
+
+function parseActiveConnection(raw: unknown): ActiveConnection | null {
+  if (typeof raw !== "object" || raw === null) return null;
+  const r = raw as Record<string, unknown>;
+  const profile = deserialiseProfile(r["profile"]);
+  if (!profile || r["type"] !== profile.type) return null;
+  const meta: Record<string, string> = {};
+  if (typeof r["meta"] === "object" && r["meta"] !== null) {
+    for (const [key, value] of Object.entries(r["meta"])) if (typeof value === "string") meta[key] = value;
+  }
+  return {
+    type: profile.type,
+    profile,
+    connectedAt: typeof r["connectedAt"] === "string" ? r["connectedAt"] : "",
+    meta,
+  };
+}
+
+/** Accepts `{ version: 2, workspaces }`; any other shape (the legacy single-connection file) is dropped. */
+export function parseActiveFile(raw: unknown): ActiveFile {
+  const file: ActiveFile = { workspaces: {} };
+  if (typeof raw !== "object" || raw === null) return file;
+  const r = raw as Record<string, unknown>;
+  if (r["version"] !== 2) return file;
+  if (typeof r["workspaces"] === "object" && r["workspaces"] !== null) {
+    for (const [workspaceId, entry] of Object.entries(r["workspaces"])) {
+      const active = parseActiveConnection(entry);
+      if (active) file.workspaces[workspaceId] = active;
+    }
+  }
+  return file;
+}
+
+async function readActive(dataDir: string): Promise<ActiveFile> {
   try {
-    const raw = await readFile(join(dataDir, ACTIVE_FILE), "utf8");
-    const parsed: unknown = JSON.parse(raw);
-    if (typeof parsed !== "object" || parsed === null) return null;
-    return parsed as ActiveConnection;
+    return parseActiveFile(JSON.parse(await readFile(join(dataDir, ACTIVE_FILE), "utf8")));
   } catch {
-    return null;
+    return { workspaces: {} };
   }
 }
 
-async function writeActive(
-  dataDir: string,
-  conn: ActiveConnection | null
-): Promise<void> {
+let writeChain: Promise<void> = Promise.resolve();
+
+/** Writes the persisted connections; writes are serialised so the last in-memory state wins. */
+function writeActive(dataDir: string): Promise<void> {
+  const next = writeChain.then(() => writeActiveNow(dataDir));
+  writeChain = next.catch(() => undefined);
+  return next;
+}
+
+async function writeActiveNow(dataDir: string): Promise<void> {
+  const file: ActiveFile = { workspaces: {} };
+  for (const [workspaceId, conn] of _persistedConnections) file.workspaces[workspaceId] = conn;
   await mkdir(dataDir, { recursive: true });
-  if (conn === null) {
+  if (Object.keys(file.workspaces).length === 0) {
     try {
       await unlink(join(dataDir, ACTIVE_FILE));
     } catch {
       /* ignore if not found */
     }
-  } else {
-    await writeFile(
-      join(dataDir, ACTIVE_FILE),
-      JSON.stringify(conn, null, 2),
-      "utf8"
-    );
+    return;
+  }
+  const target = join(dataDir, ACTIVE_FILE);
+  const tmp = `${target}.${randomUUID()}.tmp`;
+  try {
+    await writeFile(tmp, JSON.stringify({ version: 2, ...file }, null, 2), "utf8");
+    await rename(tmp, target);
+  } catch (error) {
+    await rm(tmp, { force: true });
+    throw error;
+  }
+}
+
+/** Puts each saved connection back under its own workspace. */
+export async function restoreActiveConnections(dataDir: string): Promise<void> {
+  const file = await readActive(dataDir);
+  for (const [workspaceId, conn] of Object.entries(file.workspaces)) {
+    if (!_activeConnections.has(workspaceId)) persistActiveConnection(conn, workspaceId);
   }
 }
 
@@ -201,6 +255,7 @@ async function testSshConnection(
       "-o", "BatchMode=yes",
       "-o", "ConnectTimeout=8",
       ...hostVerificationArgs(knownHosts.path),
+      ...controlArgs(undefined, false),
       ...sshOverrideArgs(await sshConfigOrEmpty(input), { remoteCommand: true }),
       // The test only logs in: no agent or X11 forwarding, tunnels or LocalCommand.
       "-a", "-x",
@@ -271,29 +326,42 @@ function throwIfHostKeyUnverified(result: TestSshResult): void {
 /* Active connection state (in-process cache)                           */
 /* ------------------------------------------------------------------ */
 
-let _activeConnection: ActiveConnection | null = null;
-const _activeListeners = new Set<(conn: ActiveConnection | null) => void>();
+/** `null` entry = that workspace disconnected; a workspace never inherits another's connection. */
+const _activeConnections = new Map<string, ActiveConnection | null>();
 
-function setActiveConnection(conn: ActiveConnection | null): void {
-  _activeConnection = conn;
-  for (const listener of _activeListeners) {
-    try {
-      listener(conn);
-    } catch {
-      /* isolate listener errors */
-    }
-  }
+/** Subset of the in-memory connections that `cm-set-active` made durable; temporary ones never enter it. */
+const _persistedConnections = new Map<string, ActiveConnection>();
+
+export function setActiveConnection(conn: ActiveConnection | null, workspaceId: string): void {
+  _activeConnections.set(workspaceId, conn);
+  _persistedConnections.delete(workspaceId);
 }
 
-export function getActiveConnection(): ActiveConnection | null {
-  return _activeConnection;
+function persistActiveConnection(conn: ActiveConnection, workspaceId: string): void {
+  setActiveConnection(conn, workspaceId);
+  _persistedConnections.set(workspaceId, conn);
 }
 
-export function onActiveConnectionChange(
-  listener: (conn: ActiveConnection | null) => void
-): () => void {
-  _activeListeners.add(listener);
-  return () => _activeListeners.delete(listener);
+export function resetActiveConnectionsForTest(): void {
+  _activeConnections.clear();
+  _persistedConnections.clear();
+}
+
+export function getActiveConnection(workspaceId: string | undefined): ActiveConnection | null {
+  return workspaceId === undefined ? null : _activeConnections.get(workspaceId) ?? null;
+}
+
+function workspaceIdOf(input: unknown): string | undefined {
+  const value = (input as { workspaceId?: unknown } | null | undefined)?.workspaceId;
+  if (typeof value !== "string" || !value.trim()) return undefined;
+  if (!isSafeId(value)) throw new Error("Workspace non valido.");
+  return value;
+}
+
+function requireWorkspaceId(input: unknown): string {
+  const workspaceId = workspaceIdOf(input);
+  if (!workspaceId) throw new Error("Workspace richiesto.");
+  return workspaceId;
 }
 
 /* ------------------------------------------------------------------ */
@@ -308,9 +376,8 @@ export function registerConnectionManagerHandlers(
   const unregFns: Array<() => void> = [];
 
   // Restore active connection on boot (best-effort).
-  void readActive(dataDirectory).then((conn) => {
-    if (conn) setActiveConnection(conn);
-  });
+  // Every write waits for it, so an early write cannot erase saved connections it has not read yet.
+  writeChain = writeChain.then(() => restoreActiveConnections(dataDirectory)).catch(() => undefined);
 
   /* -- cm-list-profiles -------------------------------------------- */
   unregFns.push(
@@ -370,10 +437,13 @@ export function registerConnectionManagerHandlers(
       await writeProfiles(dataDirectory, filtered);
 
       // Clear active if it was the deleted profile
-      if (_activeConnection?.profile.id === id) {
-        setActiveConnection(null);
-        await writeActive(dataDirectory, null);
+      let cleared = false;
+      for (const [workspaceId, active] of _activeConnections) {
+        if (active?.profile.id !== id) continue;
+        setActiveConnection(null, workspaceId);
+        cleared = true;
       }
+      if (cleared) await writeActive(dataDirectory);
 
       return { ok: true };
     })
@@ -402,8 +472,8 @@ export function registerConnectionManagerHandlers(
 
   /* -- cm-get-active ------------------------------------------------ */
   unregFns.push(
-    ctx.handle("cm-get-active", async () => {
-      return _activeConnection;
+    ctx.handle("cm-get-active", async (input: unknown) => {
+      return getActiveConnection(workspaceIdOf(input));
     })
   );
 
@@ -458,8 +528,8 @@ export function registerConnectionManagerHandlers(
         meta: {},
       };
 
-      setActiveConnection(conn);
-      await writeActive(dataDirectory, conn);
+      persistActiveConnection(conn, requireWorkspaceId(input));
+      await writeActive(dataDirectory);
 
       return { ok: true, connection: conn };
     })
@@ -508,16 +578,17 @@ export function registerConnectionManagerHandlers(
         connectedAt: new Date().toISOString(),
         meta: {},
       };
-      setActiveConnection(connection);
+      setActiveConnection(connection, requireWorkspaceId(input));
+      await writeActive(dataDirectory);
       return { ok: true, connection };
     })
   );
 
   /* -- cm-disconnect ------------------------------------------------ */
   unregFns.push(
-    ctx.handle("cm-disconnect", async () => {
-      setActiveConnection(null);
-      await writeActive(dataDirectory, null);
+    ctx.handle("cm-disconnect", async (input: unknown) => {
+      setActiveConnection(null, requireWorkspaceId(input));
+      await writeActive(dataDirectory);
       return { ok: true };
     })
   );

@@ -87,11 +87,11 @@ for (const { name, input, prefix } of cases) {
     const { ctx, call, calls, ptyArgs } = await setup(t, "");
     const target = profile(input);
 
-    await call("cm-connect-temporary", { profile: target });
+    await call("cm-connect-temporary", { workspaceId: "w", profile: target });
     await call("cm-list-docker-containers", { endpoint: target.endpoint, contextName: target.contextName });
-    const session = await call("term-create-session", { connectionType: "docker", profileId: "d", containerId: "box" });
+    const session = await call("term-create-session", { workspaceId: "w", connectionType: "docker", profileId: "d", containerId: "box" });
     assert.equal(session.ok, true, session.error);
-    const exec = await executeTargetCommand(ctx.dataDirectory, "true", { containerId: "box" });
+    const exec = await executeTargetCommand(ctx.dataDirectory, "true", { workspaceId: "w", containerId: "box" });
     assert.equal(exec.ok, true, exec.error);
 
     const targeted = (await calls()).filter((line) => / (ps|exec) /.test(` ${line} `));
@@ -116,7 +116,7 @@ for (const host of ["tcp://example.invalid:2375", "http://example.invalid:2375",
   test(`DOCKER_HOST without TLS is refused on every path: ${host}`, { skip }, async (t) => {
     const { ctx, call, calls, ptyArgs } = await setup(t, "");
     // Connect while allowed, then check the paths of an already active profile.
-    await call("cm-connect-temporary", { profile: profile() });
+    await call("cm-connect-temporary", { workspaceId: "w", profile: profile() });
     const before = await calls();
     process.env.DOCKER_HOST = host;
     process.env.DOCKER_TLS_VERIFY = "";
@@ -125,9 +125,9 @@ for (const host of ["tcp://example.invalid:2375", "http://example.invalid:2375",
     for (const operation of ["cm-test-docker", "cm-list-docker-containers"]) {
       assert.match((await call(operation, { endpoint: DEFAULT_ENDPOINT })).error!, refused);
     }
-    await assert.rejects(call("cm-connect-temporary", { profile: profile() }), refused);
-    assert.match((await call("term-create-session", { connectionType: "docker", profileId: "d", containerId: "box" })).error!, refused);
-    assert.match((await executeTargetCommand(ctx.dataDirectory, "true", { containerId: "box" })).error!, refused);
+    await assert.rejects(call("cm-connect-temporary", { workspaceId: "w", profile: profile() }), refused);
+    assert.match((await call("term-create-session", { workspaceId: "w", connectionType: "docker", profileId: "d", containerId: "box" })).error!, refused);
+    assert.match((await executeTargetCommand(ctx.dataDirectory, "true", { workspaceId: "w", containerId: "box" })).error!, refused);
     assert.equal(ptyArgs.length, 0);
     assert.deepEqual((await calls()).filter((line) => line !== "--version"), before);
   });
@@ -160,12 +160,12 @@ test("a missing docker CLI is reported as such everywhere", { skip }, async (t) 
   // Reach an active docker target without a CLI: restore it for the connection check only.
   const root = process.env.PATH!;
   await writeFile(join(root, "docker"), "#!/bin/sh\n", { mode: 0o755 });
-  await call("cm-connect-temporary", { profile: profile() });
+  await call("cm-connect-temporary", { workspaceId: "w", profile: profile() });
   await rm(join(root, "docker"));
 
-  const session = await call("term-create-session", { connectionType: "docker", profileId: "d", containerId: "box" });
+  const session = await call("term-create-session", { workspaceId: "w", connectionType: "docker", profileId: "d", containerId: "box" });
   assert.deepEqual(session, { ok: false, error: CLI_NOT_FOUND });
-  const exec = await executeTargetCommand(ctx.dataDirectory, "true", { containerId: "box" });
+  const exec = await executeTargetCommand(ctx.dataDirectory, "true", { workspaceId: "w", containerId: "box" });
   assert.equal(exec.error, CLI_NOT_FOUND);
 });
 

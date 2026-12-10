@@ -87,6 +87,7 @@ LearnHarness uses CSS variables that dynamically adapt to the active theme (Dark
    - Gaps: 8px, 12px, 16px, 24px.
    - Padding: 8px, 12px, 16px, 24px.
    - No one-off odd pixel nudges (`mt-[13px]`, `p-[17px]`).
+   - Exception: pill paddings are optical and fractional. Every fully rounded text element must follow [Pill buttons](./pill-buttons.md) and use `.lh-pill`.
 5. **Declared Modular Type Scale**:
    - `11px` (`--text-xs`, line-height 1.4): Minimum legibility floor. Used for mono numbers, memory addresses, telemetry hints, and badges. Never use < 11px!
    - `12.5px` (`--text-sm`, line-height 1.4): Secondary labels, button text, toolbar controls.

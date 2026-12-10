@@ -6,12 +6,6 @@
 /** Unique stable ID for a PDF tab within this workspace session. */
 export type PdfTabId = string & { readonly _brand: "PdfTabId" };
 
-/** Per-page extracted text (may be empty for scanned PDFs). */
-export interface PdfPageText {
-  page: number;        // 1-based
-  text: string;
-}
-
 /** State tracked for one open PDF tab. */
 export interface PdfTabState {
   readonly id: PdfTabId;
@@ -48,6 +42,7 @@ export interface PdfWorkspaceSavedState {
 
 /** Active-document summary exposed to other modules (e.g., AI context builder). */
 export interface ActivePdfContext {
+  kind: "pdf";
   tabId: PdfTabId;
   name: string;
   currentPage: number;
@@ -57,12 +52,24 @@ export interface ActivePdfContext {
   visibleText: string;
 }
 
+/** Active CodeMirror text document; content is the live editor value, not yet truncated or redacted. */
+export interface ActiveTextContext {
+  kind: "text";
+  tabId: PdfTabId;
+  name: string;
+  content: string;
+  dirty: boolean;
+}
+
+export type ActiveDocumentContext = ActivePdfContext | ActiveTextContext;
+
 /** Events emitted by the PDF workspace. */
 export type PdfWorkspaceEvent =
   | { type: "tab-opened"; tabId: PdfTabId; name: string }
   | { type: "tab-closed"; tabId: PdfTabId }
   | { type: "tab-activated"; tabId: PdfTabId }
   | { type: "page-changed"; tabId: PdfTabId; page: number }
+  | { type: "visible-pages-changed"; tabId: PdfTabId }
   | { type: "zoom-changed"; tabId: PdfTabId; zoom: number };
 
 /** Handle returned by mountPdfWorkspace. */
@@ -71,8 +78,8 @@ export interface PdfWorkspaceHandle {
   openFile(file: File): Promise<void>;
   /** Close a tab by ID. */
   closeTab(id: PdfTabId): void;
-  /** Get context about the currently active PDF for AI use. */
-  getActiveContext(): ActivePdfContext | null;
+  /** Get context about the currently active document (PDF or text) for AI use. */
+  getActiveContext(options?: { light?: boolean }): ActiveDocumentContext | null;
   /** Restore cached PDFs and their saved page/zoom state. */
   restoreState(state: PdfWorkspaceSavedState): Promise<void>;
   /** Enable or disable local caching of open PDF bytes. */

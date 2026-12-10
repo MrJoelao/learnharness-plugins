@@ -71,7 +71,7 @@ test("SSH values that look like options are rejected on every path", { skip }, a
   for (const field of ["host", "username", "keyPath"] as const) {
     const profile = { ...ssh, [field]: "-oProxyCommand=evil" };
     await assert.rejects(fake.call("cm-save-profile", { profile }), rejected);
-    await assert.rejects(fake.call("cm-connect-temporary", { profile }), rejected);
+    await assert.rejects(fake.call("cm-connect-temporary", { workspaceId: "w", profile }), rejected);
     assert.match((await fake.call("cm-test-ssh", profile)).error!, rejected);
     await assert.rejects(createVerifiedKnownHosts(profile), rejected);
 
@@ -83,7 +83,7 @@ test("SSH values that look like options are rejected on every path", { skip }, a
       handlers.set(name, handler);
       return () => {};
     } } as unknown as PluginBackendContext);
-    await assert.rejects(handlers.get("cm-set-active")!({ profileId: "s" }) as Promise<unknown>, rejected);
+    await assert.rejects(handlers.get("cm-set-active")!({ workspaceId: "w", profileId: "s" }) as Promise<unknown>, rejected);
   }
   assert.equal(await fake.ran(), false);
 });
@@ -92,14 +92,14 @@ test("Docker context names and container ids that look like options are rejected
   const fake = await setup(t);
   const profile = { ...docker, contextName: " --host=tcp://evil" };
   await assert.rejects(fake.call("cm-save-profile", { profile }), rejected);
-  await assert.rejects(fake.call("cm-connect-temporary", { profile }), rejected);
+  await assert.rejects(fake.call("cm-connect-temporary", { workspaceId: "w", profile }), rejected);
   assert.match((await fake.call("cm-test-docker", profile)).error!, rejected);
   assert.match((await fake.call("cm-list-docker-containers", profile)).error!, rejected);
   assert.equal(await fake.ran(), false);
 
-  await fake.call("cm-connect-temporary", { profile: docker });
-  const session = await fake.call("term-create-session", { connectionType: "docker", profileId: "d", containerId: "--privileged" });
+  await fake.call("cm-connect-temporary", { workspaceId: "w", profile: docker });
+  const session = await fake.call("term-create-session", { workspaceId: "w", connectionType: "docker", profileId: "d", containerId: "--privileged" });
   assert.match(session.error!, rejected);
-  assert.match((await executeTargetCommand(fake.ctx.dataDirectory, "true", { containerId: "--privileged" })).error!, rejected);
+  assert.match((await executeTargetCommand(fake.ctx.dataDirectory, "true", { workspaceId: "w", containerId: "--privileged" })).error!, rejected);
   assert.deepEqual(fake.spawned, []);
 });

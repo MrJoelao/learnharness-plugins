@@ -15,6 +15,7 @@
 
 import type { PluginFrontendContext, PluginNotification } from "learnharness-plugin-api";
 import type { ActiveConnection } from "../../types/connection.ts";
+import { createTerminalEpisodeStore, type TerminalEpisode } from "../../core/terminal-episodes.ts";
 import type {
   SessionId,
   PanelState,
@@ -45,11 +46,11 @@ type FitAddon = import("@xterm/addon-fit").FitAddon;
 /* Icons                                                                */
 /* ------------------------------------------------------------------ */
 
-const ICON_MINIMIZE = `<svg width="12" height="12" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><line x1="5" y1="12" x2="19" y2="12"/></svg>`;
-const ICON_EXPAND = `<svg width="12" height="12" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><rect x="3" y="3" width="18" height="18" rx="2"/></svg>`;
-const ICON_RESTORE = `<svg width="12" height="12" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><rect x="6" y="6" width="12" height="12" rx="1"/><path d="M4 12V4h8"/></svg>`;
-const ICON_CLOSE = `<svg width="12" height="12" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><line x1="18" y1="6" x2="6" y2="18"/><line x1="6" y1="6" x2="18" y2="18"/></svg>`;
-const ICON_TERMINAL = `<svg width="14" height="14" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><polyline points="4 17 10 11 4 5"/><line x1="12" y1="19" x2="20" y2="19"/></svg>`;
+const ICON_MINIMIZE = `<svg width="12" height="12" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><line x1="5" y1="12" x2="19" y2="12"/></svg>`;
+const ICON_EXPAND = `<svg width="12" height="12" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><rect x="3" y="3" width="18" height="18" rx="2"/></svg>`;
+const ICON_RESTORE = `<svg width="12" height="12" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><rect x="6" y="6" width="12" height="12" rx="1"/><path d="M4 12V4h8"/></svg>`;
+const ICON_CLOSE = `<svg width="12" height="12" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><line x1="18" y1="6" x2="6" y2="18"/><line x1="6" y1="6" x2="18" y2="18"/></svg>`;
+const ICON_TERMINAL = `<svg width="14" height="14" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><polyline points="4 17 10 11 4 5"/><line x1="12" y1="19" x2="20" y2="19"/></svg>`;
 
 /* ------------------------------------------------------------------ */
 /* Floating panel component                                             */
@@ -60,6 +61,12 @@ export interface TerminalPanelHandle {
   open(): void;
   /** Return bounded recent output without exposing the unsubmitted input buffer. */
   getRecentOutput(): string;
+  /** Structured command episodes of the active session. */
+  getRecentEpisodes(): readonly TerminalEpisode[];
+  /** Fires (coalesced) when a command starts or finishes or the session changes. */
+  onEpisodesChange(listener: () => void): () => void;
+  /** Last working directory reported by the shell, if any. */
+  getCwd(): string | null;
   /** Insert one line only into the exact session captured by the caller. */
   getSessionId(): SessionId | null;
   /** Apply persisted terminal preferences without remounting the panel. */
@@ -348,6 +355,8 @@ export function mountTerminalPanel(
 
     term.onData((data: string) => {
       if (!terminalHasFocus || !sessionId || disposed) return;
+      episodes.get(sessionId).ingestInput(data);
+      checkEpisodes();
       if (data !== "\u001b") {
         void ctx.call("term-input", { sessionId, data });
         return;
@@ -388,6 +397,7 @@ export function mountTerminalPanel(
         }
         if (attached.ok && attached.session) {
           sessionId = existingSessionId;
+          checkEpisodes();
           updateStatus(attached.session.status);
           updateTargetLabel();
           // Replay at the size the output was written for; the panel's own size follows.
@@ -424,6 +434,7 @@ export function mountTerminalPanel(
         return;
       }
       sessionId = result.sessionId;
+      checkEpisodes();
       updateTargetLabel();
       feed.bind(sessionId, 0);
       fitIfVisible();
@@ -447,14 +458,35 @@ export function mountTerminalPanel(
   /* ---------------------------------------------------------------- */
   /* Streaming: backend → xterm via plugin-message                     */
   /* ---------------------------------------------------------------- */
+  const episodes = createTerminalEpisodeStore();
+  const episodeListeners = new Set<() => void>();
+  let episodesStamp = "";
+  let episodesNotifyQueued = false;
+  function checkEpisodes(): void {
+    const stamp = sessionId ? `${sessionId}:${episodes.get(sessionId).version()}` : "";
+    if (stamp === episodesStamp) return;
+    episodesStamp = stamp;
+    if (episodesNotifyQueued) return;
+    episodesNotifyQueued = true;
+    queueMicrotask(() => {
+      episodesNotifyQueued = false;
+      for (const listener of [...episodeListeners]) listener();
+    });
+  }
   const feed = createSessionFeed<PluginNotification>((event) => {
     if (event.topic === TOPIC_TERM_DATA) {
       const payload = event.data as TermDataPayload;
+      let text: string;
       try {
-        xtermInstance?.write(decodeBase64Utf8(payload.data));
+        text = decodeBase64Utf8(payload.data);
       } catch {
-        xtermInstance?.write(payload.data);
+        text = payload.data;
       }
+      if (payload.sessionId === sessionId) {
+        episodes.get(payload.sessionId).ingestOutput(text);
+        checkEpisodes();
+      }
+      xtermInstance?.write(text);
     } else {
       const payload = event.data as TermStatusPayload;
       updateStatus(payload.status);
@@ -464,7 +496,9 @@ export function mountTerminalPanel(
             ? `\r\n\x1b[31mSession error: ${payload.errorMessage ?? "unknown"}\x1b[0m`
             : `\r\n\x1b[90m[Session closed]\x1b[0m`;
         xtermInstance?.writeln(msg);
+        episodes.delete(payload.sessionId);
         sessionId = null;
+        checkEpisodes();
       }
     }
   });
@@ -672,6 +706,7 @@ export function mountTerminalPanel(
         btnExpand.style.display = "";
         btnClose.style.display = "";
         btnExpand.title = "Expand to fullscreen";
+        btnExpand.setAttribute("aria-label", "Expand to fullscreen");
         btnExpand.innerHTML = ICON_EXPAND;
         break;
       case "minimized":
@@ -684,6 +719,7 @@ export function mountTerminalPanel(
         btnExpand.style.display = "";
         btnClose.style.display = "";
         btnExpand.title = "Exit fullscreen";
+        btnExpand.setAttribute("aria-label", "Exit fullscreen");
         btnExpand.innerHTML = ICON_RESTORE;
         break;
     }
@@ -804,8 +840,11 @@ export function mountTerminalPanel(
 
     if (sessionId) {
       if (closeSession) closeBackendSession(sessionId);
+      episodes.delete(sessionId);
       sessionId = null;
+      checkEpisodes();
     }
+    episodeListeners.clear();
 
     xtermInstance?.dispose();
     xtermInstance = null;
@@ -839,6 +878,16 @@ export function mountTerminalPanel(
       }
       return lines.join("\n").trim().slice(-4_000);
     },
+    getRecentEpisodes() {
+      return sessionId ? episodes.get(sessionId).episodes() : [];
+    },
+    onEpisodesChange(listener) {
+      episodeListeners.add(listener);
+      return () => episodeListeners.delete(listener);
+    },
+    getCwd() {
+      return sessionId ? episodes.get(sessionId).currentCwd() : null;
+    },
     getSessionId() {
       return !disposed && sessionStatus === "ready" ? sessionId : null;
     },
@@ -867,6 +916,7 @@ function makeIconBtn(iconHtml: string, title: string): HTMLButtonElement {
   btn.type = "button";
   btn.className = "slp-tp-btn lh-no-drag";
   btn.title = title;
+  btn.setAttribute("aria-label", title);
   btn.innerHTML = iconHtml;
   return btn;
 }

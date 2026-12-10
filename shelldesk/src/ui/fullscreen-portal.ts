@@ -19,7 +19,6 @@ export function mountFullscreenPortal(
   let portal: HTMLElement | null = null;
   let placeholder: Comment | null = null;
   let homeParent: HTMLElement | null = null;
-  let boundsObserver: ResizeObserver | null = null;
   let animationEnd: ((event: AnimationEvent) => void) | null = null;
   let animationTimer: ReturnType<typeof setTimeout> | null = null;
   let disposed = false;
@@ -31,30 +30,6 @@ export function mountFullscreenPortal(
     animationEnd = null;
     if (animationTimer !== null) clearTimeout(animationTimer);
     animationTimer = null;
-  };
-
-  const stopBoundsTracking = (): void => {
-    boundsObserver?.disconnect();
-    boundsObserver = null;
-    window.removeEventListener("resize", syncPortalBounds);
-    window.removeEventListener("scroll", syncPortalBounds, true);
-  };
-
-  function syncPortalBounds(): void {
-    if (!portal) return;
-    const rect = boundsElement.getBoundingClientRect();
-    portal.style.top = `${rect.top}px`;
-    portal.style.left = `${rect.left}px`;
-    portal.style.width = `${rect.width}px`;
-    portal.style.height = `${rect.height}px`;
-  }
-
-  const startBoundsTracking = (): void => {
-    syncPortalBounds();
-    boundsObserver = new ResizeObserver(syncPortalBounds);
-    boundsObserver.observe(boundsElement);
-    window.addEventListener("resize", syncPortalBounds);
-    window.addEventListener("scroll", syncPortalBounds, true);
   };
 
   const setRectVariable = (name: string, value: number): void => {
@@ -78,7 +53,6 @@ export function mountFullscreenPortal(
 
   const restoreTarget = (): void => {
     stopAnimationWatch();
-    stopBoundsTracking();
     target.classList.remove(fullscreenClass, "slp-entering-fullscreen", "slp-exiting-fullscreen");
     if (placeholder?.parentNode) {
       placeholder.parentNode.insertBefore(target, placeholder);
@@ -125,10 +99,9 @@ export function mountFullscreenPortal(
       placeholder = document.createComment("shelldesk-fullscreen-placeholder");
       target.parentNode?.insertBefore(placeholder, target);
       portal = document.createElement("div");
-      portal.className = "lh-root slp-fullscreen-portal";
-      document.body.appendChild(portal);
+      portal.className = "slp-fullscreen-layer";
+      boundsElement.appendChild(portal);
       portal.appendChild(target);
-      startBoundsTracking();
 
       setRectVariable("--slp-fullscreen-start-top", targetRect.top - boundsRect.top);
       setRectVariable("--slp-fullscreen-start-left", targetRect.left - boundsRect.left);
@@ -153,7 +126,6 @@ export function mountFullscreenPortal(
     }
 
     finishOpenAnimation();
-    syncPortalBounds();
     const boundsRect = boundsElement.getBoundingClientRect();
     const endRect = homeParent.getBoundingClientRect();
     setRectVariable("--slp-fullscreen-end-top", endRect.top - boundsRect.top);
@@ -166,7 +138,7 @@ export function mountFullscreenPortal(
   };
 
   const onKeyDown = (event: KeyboardEvent): void => {
-    if (event.key !== "Escape" || !fullscreen || closing) return;
+    if (event.key !== "Escape" || event.defaultPrevented || event.isComposing || !fullscreen || closing) return;
     event.preventDefault();
     setFullscreen(false);
   };
