@@ -39,7 +39,15 @@ test("assistant drawer can close from its header and reopen beside the PDF actio
   assert.match(styles, /\.lh-root \.slp-assistant-message\s*\{[^}]*font-size:\s*var\(--text-sm, 12\.5px\);[^}]*line-height:\s*1\.5;/s);
   assert.match(styles, /\.lh-root \.slp-assistant-markdown \.lh-prose\s*\{[^}]*font-size:\s*var\(--text-sm, 12\.5px\);[^}]*line-height:\s*1\.5;/s);
   assert.match(styles, /\.lh-root \.slp-assistant-panel \.copilot-composer-chip\s*\{[^}]*font-family:\s*var\(--font-mono, monospace\);[^}]*font-size:\s*var\(--text-xs, 11px\);/s);
-  assert.match(styles, /\.lh-root \.slp-assistant-panel \.copilot-btn-model \.copilot-chip-label,\s*\.lh-root \.slp-assistant-panel \.copilot-btn-thinking \.copilot-chip-label\s*\{[^}]*font-family:\s*var\(--font-mono, monospace\);[^}]*font-size:\s*var\(--text-xs, 11px\);/s);
+  assert.match(styles, /\.lh-root \.slp-assistant-panel \.copilot-btn-model \.copilot-chip-label,\s*\.lh-root \.slp-assistant-panel \.copilot-btn-thinking \.copilot-chip-label,\s*\.lh-root \.slp-assistant-panel \.copilot-btn-context \.copilot-chip-label\s*\{[^}]*font-family:\s*var\(--font-mono, monospace\);[^}]*font-size:\s*var\(--text-xs, 11px\);/s);
   assert.match(styles, /\.lh-root \.slp-assistant-panel \.copilot-composer-input\s*\{[^}]*font-family:\s*var\(--font-mono, monospace\);/s);
   assert.match(styles, /\.lh-root \.slp-assistant-panel \.copilot-composer-input::placeholder\s*\{[^}]*font-family:\s*var\(--font-mono, monospace\);[^}]*font-size:\s*var\(--text-sm, 12\.5px\);/s);
+
+  assert.match(assistant, /composerFooter\.append\(modelHost, thinkingHost, modeHost\);/);
+  assert.match(assistant, /role", "tooltip"/);
+  assert.match(assistant, /toolbar\.append\(toolbarStart, fullscreenButton, closeButton\);/);
+  assert.match(assistant, /toolbarActions\.append\(contextHost, clearButton\);/);
+  assert.doesNotMatch(assistant, /contextBadge/);
+  assert.match(styles, /\.slp-assistant-panel\.slp-assistant-fullscreen:not\(\.slp-exiting-fullscreen\) \.slp-assistant-more\s*\{[^}]*visibility:\s*hidden;/s);
+  assert.match(styles, /\.lh-root \.slp-assistant-mode-icon\s*\{[^}]*transition:[^}]*rotate[^}]*scale/s);
 });

@@ -9,21 +9,38 @@ import { randomUUID } from "node:crypto";
 import { mkdir, readFile, stat, writeFile } from "node:fs/promises";
 import { join } from "node:path";
 import { Type } from "typebox";
-import { projectAgentSnapshot } from "../core/agent-messages.ts";
+import { COMMAND_REJECTED_ANSWER, projectAgentSnapshot } from "../core/agent-messages.ts";
 import {
   allowedAssistantToolNames,
   assistantMaxTurns,
   buildAssistantSystemInstructions,
   DEFAULT_ASSISTANT_CONTEXT_SETTINGS,
   parseAssistantContextSettings,
+  resolvePedagogicalMode,
   type AssistantContextSettings,
 } from "../core/assistant-settings.ts";
+import { redactSensitiveText } from "../core/redact.ts";
+import {
+  createEnvironmentCache,
+  ENV_PROBE_COMMAND,
+  formatEnvironmentSnapshot,
+  parseEnvironmentProbe,
+  withTimeout,
+  wrapEnvironmentSnapshot,
+  type EnvironmentSnapshot,
+} from "../core/environment-snapshot.ts";
+import { condenseOutput, needsSummary } from "../core/output-summary.ts";
+import { decideRetry, retryErrorMessage } from "../core/assistant-retry.ts";
 import { isSafeId } from "../core/safe-id.ts";
+import { createSingleFlight } from "../core/single-flight.ts";
+import { classifyReadOnlyCommand, parseLabCheck, pipelineCommands } from "../core/lab-checks.ts";
+import { deleteSessionChecks, MAX_STORED_CHECKS, readSessionChecks, writeSessionChecks, type StoredLabCheck } from "./lab-check-store.ts";
+import type { AssistantWorkers } from "./assistant-workers.ts";
 import { getActiveConnection } from "./connection-manager.ts";
 import { executeTargetCommand } from "./target-exec.ts";
 
 const ASSISTANT_SETTINGS_FILE = "assistant-settings.json";
-const AGENT_DEFINITION_PREFIX = "shelldesk-assistant:";
+const AGENT_DEFINITION_PREFIX = "shelldesk-assistant-";
 const MAX_WEB_FETCH_CHARS = 12_000;
 const MAX_PDF_EXTRACT_CHARS = 16_000;
 
@@ -48,6 +65,9 @@ interface AgentSendInput {
   activePdfTabId?: unknown;
   activePdfName?: unknown;
   containerId?: unknown;
+  pedagogicalMode?: unknown;
+  /** Re-run the persisted last user message instead of appending the text again. */
+  resume?: unknown;
 }
 
 interface AgentAnswerInput {
@@ -92,13 +112,108 @@ async function readSavedAssistantSettings(dataDirectory: string): Promise<Assist
   }
 }
 
-export function registerAssistantHandlers(ctx: PluginBackendContext): () => void {
+const ENVIRONMENT_WAIT_MS = 2500;
+
+export interface AssistantDeps {
+  /** Owned by the backend entry, which disposes it. */
+  workers: Pick<AssistantWorkers, "summarizeLog">;
+}
+
+const labAssertionSchema = Type.Union([
+  Type.Object({ kind: Type.Literal("stdout-contains"), text: Type.String() }),
+  Type.Object({ kind: Type.Literal("stdout-equals"), text: Type.String() }),
+  Type.Object({ kind: Type.Literal("stdout-matches"), pattern: Type.String() }),
+  Type.Object({ kind: Type.Literal("stderr-empty") }),
+]);
+
+export function registerAssistantHandlers(ctx: PluginBackendContext, { workers }: AssistantDeps): () => void {
   const sessionContexts = new Map<string, SessionRuntimeContext>();
   const subscriptions = new Map<string, () => void>();
   /** One definition per session: re-registering it can only ever cancel that session's own run. */
   const definitions = new Map<string, { signature: string; unregister: () => void }>();
 
   const owners = new Map<string, string>();
+  /** Lab checks proposed in each session, by check id; mirrored on disk and loaded lazily. */
+  const sessionChecks = new Map<string, Map<string, StoredLabCheck>>();
+  async function checksOf(sessionId: string): Promise<Map<string, StoredLabCheck>> {
+    const cached = sessionChecks.get(sessionId);
+    if (cached) return cached;
+    const loaded = new Map((await readSessionChecks(ctx.dataDirectory, sessionId)).map((entry) => [entry.check.id, entry]));
+    return sessionChecks.get(sessionId) ?? (sessionChecks.set(sessionId, loaded), loaded);
+  }
+  /** Sessions reset or forgotten: a `propose_lab_check` still in flight must not resurrect their file. */
+  const forgottenSessions = new Set<string>();
+  function forgetChecks(sessionId: string): Promise<void> {
+    forgottenSessions.add(sessionId);
+    sessionChecks.delete(sessionId);
+    return deleteSessionChecks(ctx.dataDirectory, sessionId);
+  }
+  const RETIRED_TOOL_ANSWER = "This tool is retired: the student now runs lab checks from the card.";
+  const retiringCalls = new Set<string>();
+  /** Answers pending items of tools that no longer exist, so a persisted session does not stay stuck. */
+  async function retireStalePending(snapshot: PluginAgentSnapshot): Promise<PluginAgentSnapshot> {
+    let current = snapshot;
+    for (const item of snapshot.pending) {
+      if (item.toolName === "exec_command" || retiringCalls.has(item.toolCallId)) continue;
+      retiringCalls.add(item.toolCallId);
+      try {
+        current = await ctx.agents.answer(snapshot.id, item.toolCallId, RETIRED_TOOL_ANSWER, {
+          requestId: `retired-${randomUUID()}`,
+          purpose: "user",
+        });
+      } catch (error) {
+        retiringCalls.delete(item.toolCallId);
+        console.debug("[shelldesk] retired pending answer failed", error);
+      }
+    }
+    return current;
+  }
+  /** Last snapshot injected per definition, so a re-init does not drop it and re-register. */
+  const definitionEnvironments = new Map<string, string | null>();
+  /** Snapshot per (workspace, profile, container); a failed probe is cached briefly, then retried. */
+  const environmentSnapshots = createEnvironmentCache<EnvironmentSnapshot>();
+  const probeOnce = createSingleFlight<string, EnvironmentSnapshot | null>();
+
+  async function condenseExecOutput(body: string, signal?: AbortSignal): Promise<string> {
+    if (!needsSummary(body)) return body;
+    return condenseOutput(body, await workers.summarizeLog(redactSensitiveText(body), signal));
+  }
+
+  function environmentKey(runtime: SessionRuntimeContext | undefined): string | null {
+    const active = getActiveConnection(runtime?.workspaceId);
+    if (!runtime?.workspaceId || !active) return null;
+    return JSON.stringify([runtime.workspaceId, active.profile.id, runtime.containerId ?? null]);
+  }
+
+  async function environmentSnapshotFor(runtime: SessionRuntimeContext | undefined, signal?: AbortSignal): Promise<string | null> {
+    const snapshot = await probeEnvironment(runtime, signal);
+    return snapshot ? formatEnvironmentSnapshot(snapshot) || null : null;
+  }
+
+  async function probeEnvironment(runtime: SessionRuntimeContext | undefined, signal?: AbortSignal): Promise<EnvironmentSnapshot | null> {
+    const key = environmentKey(runtime);
+    if (!runtime || !key) return null;
+    const cached = environmentSnapshots.get(key);
+    if (cached !== undefined) return cached;
+    return probeOnce(key, async () => {
+      let snapshot: EnvironmentSnapshot | null = null;
+      try {
+        const result = await executeTargetCommand(ctx.dataDirectory, ENV_PROBE_COMMAND, {
+          containerId: runtime.containerId,
+          workspaceId: runtime.workspaceId,
+          signal,
+        });
+        if (result.stdout) {
+          const redacted = redactSensitiveText(result.stdout);
+          snapshot = parseEnvironmentProbe(redacted);
+        }
+      } catch (error) {
+        console.debug("[shelldesk] environment probe failed", error);
+      }
+      environmentSnapshots.set(key, snapshot);
+      return snapshot;
+    });
+  }
 
   function unregisterDefinition(definitionId: string): void {
     definitions.get(definitionId)?.unregister();
@@ -107,6 +222,7 @@ export function registerAssistantHandlers(ctx: PluginBackendContext): () => void
 
   function releaseDefinition(definitionId: string): void {
     unregisterDefinition(definitionId);
+    definitionEnvironments.delete(definitionId);
     owners.delete(definitionId);
   }
 
@@ -125,6 +241,7 @@ export function registerAssistantHandlers(ctx: PluginBackendContext): () => void
       const unsubscribe = ctx.agents.subscribe(sessionId, (snapshot: PluginAgentSnapshot) => {
         if (ctx.signal.aborted) return;
         ctx.events.emit("ai-agent-snapshot", projectAgentSnapshot(snapshot));
+        if (snapshot.pending.some((item) => item.toolName !== "exec_command")) void retireStalePending(snapshot);
       });
       subscriptions.set(sessionId, unsubscribe);
     } catch {
@@ -143,6 +260,7 @@ export function registerAssistantHandlers(ctx: PluginBackendContext): () => void
   function buildTools(
     settings: AssistantContextSettings,
     getRuntimeContext: () => SessionRuntimeContext | undefined,
+    getSessionId: () => string | undefined,
   ): PluginAgentTool[] {
     const readPdfTool: PluginAgentTool = {
       name: "read_pdf",
@@ -306,16 +424,76 @@ export function registerAssistantHandlers(ctx: PluginBackendContext): () => void
                 workspaceId: runtime.workspaceId,
                 signal,
               });
-              const parts = [`Target: ${result.target ?? "unknown"}`, `Exit code: ${result.exitCode}`];
-              if (result.stdout) parts.push(`STDOUT:\n${result.stdout}`);
-              if (result.stderr) parts.push(`STDERR:\n${result.stderr}`);
-              if (result.error && !result.ok) parts.push(`Error: ${result.error}`);
+              const output: string[] = [];
+              if (result.stdout) output.push(`STDOUT:\n${result.stdout}`);
+              if (result.stderr) output.push(`STDERR:\n${result.stderr}`);
+              if (result.error && !result.ok) output.push(`Error: ${result.error}`);
+              const parts = [
+                `Target: ${result.target ?? "unknown"}`,
+                `Exit code: ${result.exitCode}`,
+                await condenseExecOutput(output.join("\n\n"), signal),
+              ].filter(Boolean);
               return textResult(parts.join("\n\n"), !result.ok && result.exitCode === -1);
             },
           };
 
+    const proposeLabCheckTool: PluginAgentTool = {
+      name: "propose_lab_check",
+      kind: "server",
+      description:
+        "Show the student a practical check as a card. You never run it: the student runs it from the card and the outcome arrives as their next message. " +
+        "`verificationCommand` must be one read-only inspection command (test, ls, stat, grep, getent, ss, ...), without redirection, `;`, `&&` or `$()`. " +
+        "Use only tools present on the target: the environment snapshot lists the missing ones, and a check using one is refused. " +
+        "`hint` guides without giving the fix.",
+      parameters: Type.Object({
+        id: Type.String({ description: "Short slug, e.g. 'script-executable'." }),
+        title: Type.String(),
+        objective: Type.String({ description: "What must work, in the student's language; never how to fix it." }),
+        hint: Type.String({ description: "Shown only after a failed check; never the solution." }),
+        verificationCommand: Type.String(),
+        expectedExitCode: Type.Optional(Type.Integer({ minimum: 0, maximum: 255 })),
+        assertions: Type.Optional(
+          Type.Array(labAssertionSchema, { maxItems: 4, description: "stdout-matches patterns may not quantify groups." }),
+        ),
+      }),
+      execute: async (toolCallId, rawArgs) => {
+        const check = parseLabCheck(rawArgs);
+        if (!check) return textResult("Invalid lab check: id, title, objective, hint and verificationCommand are required and must be short.", true);
+        const verdict = classifyReadOnlyCommand(check.verificationCommand);
+        if (verdict.kind === "rejected") {
+          return textResult(`Lab check rejected: verificationCommand is not read-only (${verdict.reason}). Propose a read-only inspection command instead.`, true);
+        }
+        const key = environmentKey(getRuntimeContext());
+        const snapshot = key ? environmentSnapshots.get(key) : undefined;
+        const unavailable = snapshot ? pipelineCommands(check.verificationCommand).filter((tool) => snapshot.missing.includes(tool)) : [];
+        if (key && snapshot && unavailable.length > 0) {
+          // The tool may be installed later: the next send probes again.
+          environmentSnapshots.delete(key);
+          return textResult(
+            `Lab check rejected: tools missing on the target: ${unavailable.join(", ")} (all known missing: ${snapshot.missing.join(", ")}). ` +
+              "Propose the check again with a tool that is available there.",
+            true,
+          );
+        }
+        const sessionId = getSessionId();
+        if (!sessionId) return textResult("No active assistant session.", true);
+        const checks = await checksOf(sessionId);
+        if (forgottenSessions.has(sessionId)) return textResult("The session was reset; the lab check was not saved.", true);
+        checks.delete(check.id);
+        checks.set(check.id, { check, toolCallId });
+        while (checks.size > MAX_STORED_CHECKS) {
+          const oldest = checks.keys().next();
+          if (oldest.done) break;
+          checks.delete(oldest.value);
+        }
+        await writeSessionChecks(ctx.dataDirectory, sessionId, [...checks.values()]);
+        if (!ctx.signal.aborted) ctx.events.emit("lab-check-proposed", { sessionId, toolCallId, check });
+        return textResult(`Lab check "${check.title}" (id: ${check.id}) is shown to the student as a card. Do not reveal the solution.`);
+      },
+    };
+
     const allowed = new Set(allowedAssistantToolNames(settings.permissionMode));
-    return [readPdfTool, webSearchTool, webFetchTool, execCommandTool].filter((tool) => allowed.has(tool.name));
+    return [readPdfTool, webSearchTool, webFetchTool, proposeLabCheckTool, execCommandTool].filter((tool) => allowed.has(tool.name));
   }
 
   async function ensureDefinition(options: {
@@ -323,6 +501,8 @@ export function registerAssistantHandlers(ctx: PluginBackendContext): () => void
     sessionId?: string;
     model?: PluginModelSpec;
     settings?: AssistantContextSettings;
+    pedagogicalMode?: unknown;
+    environment?: string | null;
   }): Promise<void> {
     let model = options.model;
     if (!model) {
@@ -333,22 +513,29 @@ export function registerAssistantHandlers(ctx: PluginBackendContext): () => void
         : { provider: "openai", id: "gpt-4o-mini" };
     }
 
-    const settings = options.settings ?? (await readSavedAssistantSettings(ctx.dataDirectory));
+    const savedSettings = options.settings ?? (await readSavedAssistantSettings(ctx.dataDirectory));
+    const settings = { ...savedSettings, pedagogicalMode: resolvePedagogicalMode(options.pedagogicalMode, savedSettings.pedagogicalMode) };
     if (options.sessionId) owners.set(options.definitionId, options.sessionId);
+    const getSessionId = () => owners.get(options.definitionId);
     const getRuntimeContext = () => {
-      const owner = owners.get(options.definitionId);
+      const owner = getSessionId();
       return owner ? sessionContexts.get(owner) : undefined;
     };
     const runtime = getRuntimeContext();
     const webStatus = ctx.web.status();
 
-    const instructions = buildAssistantSystemInstructions(settings.systemPrompt, settings.permissionMode, {
+    const instructions = buildAssistantSystemInstructions(settings.systemPrompt, settings.permissionMode, settings.pedagogicalMode, {
       hasPdf: Boolean(runtime?.activePdfTabId),
       hasTarget: Boolean(getActiveConnection(runtime?.workspaceId)),
       webEnabled: webStatus.available,
     });
+    if (options.environment !== undefined) definitionEnvironments.set(options.definitionId, options.environment);
+    const environment = definitionEnvironments.get(options.definitionId);
+    const instructionsWithEnvironment = environment
+      ? `${instructions}\n${wrapEnvironmentSnapshot(environment)}`
+      : instructions;
 
-    const signature = JSON.stringify({ model, permissionMode: settings.permissionMode, instructions });
+    const signature = JSON.stringify({ model, permissionMode: settings.permissionMode, pedagogicalMode: settings.pedagogicalMode, instructions: instructionsWithEnvironment });
     const registered = definitions.get(options.definitionId);
     if (registered?.signature === signature) return;
 
@@ -364,9 +551,9 @@ export function registerAssistantHandlers(ctx: PluginBackendContext): () => void
 
     const definition: PluginAgentDefinition = {
       id: options.definitionId,
-      instructions,
+      instructions: instructionsWithEnvironment,
       model,
-      tools: buildTools(settings, getRuntimeContext),
+      tools: buildTools(settings, getRuntimeContext, getSessionId),
       maxTurns: assistantMaxTurns(settings.permissionMode),
     };
     definitions.set(options.definitionId, { signature, unregister: ctx.agents.register(definition) });
@@ -406,7 +593,7 @@ export function registerAssistantHandlers(ctx: PluginBackendContext): () => void
           const existing = ctx.agents.get(input.sessionId);
           if (existing.definitionId.startsWith(AGENT_DEFINITION_PREFIX)) {
             await ensureDefinition({ definitionId: existing.definitionId, sessionId: existing.id });
-            snapshot = existing;
+            snapshot = await retireStalePending(existing);
           }
         } catch {
           snapshot = null;
@@ -434,6 +621,11 @@ export function registerAssistantHandlers(ctx: PluginBackendContext): () => void
 
       const definitionId = sessionDefinitionId(input.sessionId);
       if (!definitionId) return { ok: false, error: "Sessione assistente non valida." };
+      const retry = input.resume === true ? decideRetry(ctx.agents.get(input.sessionId)) : null;
+      if (retry?.action === "error") {
+        return { ok: false, error: retryErrorMessage(retry.reason), reason: retry.reason };
+      }
+      const previousContext = sessionContexts.get(input.sessionId);
       sessionContexts.set(input.sessionId, {
         workspaceId: isSafeId(input.workspaceId) ? input.workspaceId : undefined,
         activePdfTabId: isSafeId(input.activePdfTabId) ? input.activePdfTabId : undefined,
@@ -447,10 +639,17 @@ export function registerAssistantHandlers(ctx: PluginBackendContext): () => void
         ...(isThinkingLevel(input.thinkingLevel) ? { thinkingLevel: input.thinkingLevel } : {}),
       };
 
-      await ensureDefinition({ definitionId, sessionId: input.sessionId, model });
+      const environment = await withTimeout(environmentSnapshotFor(sessionContexts.get(input.sessionId)), ENVIRONMENT_WAIT_MS, undefined).catch(() => null);
+      await ensureDefinition({ definitionId, sessionId: input.sessionId, model, environment, pedagogicalMode: input.pedagogicalMode });
       subscribeSession(input.sessionId);
 
       try {
+        if (retry?.action === "run") {
+          if (previousContext) sessionContexts.set(input.sessionId, previousContext);
+          const resumed = await ctx.agents.run(input.sessionId, { requestId: input.requestId, purpose: "user" });
+          return { ok: true, snapshot: projectAgentSnapshot(resumed) };
+        }
+        // The failed run committed an assistant message: the SDK cannot drop it, so the full prompt is sent again as a new user turn.
         const snapshot = await ctx.agents.send(input.sessionId, input.userMessage, {
           requestId: input.requestId,
           purpose: "user",
@@ -484,30 +683,41 @@ export function registerAssistantHandlers(ctx: PluginBackendContext): () => void
         return { ok: false, error: "Richiesta di conferma non più attiva." };
       }
 
-      let answerText: string;
-      if (!input.approved) {
-        answerText = "Command rejected by user. Do not run it; continue or explain an alternative.";
-      } else {
-        const args = (pendingItem.input ?? {}) as { command?: unknown };
-        const command = typeof args.command === "string" ? args.command.trim() : "";
-        const runtime = sessionContexts.get(input.sessionId);
-        const workspaceId = runtime?.workspaceId ?? (isSafeId(input.workspaceId) ? input.workspaceId : undefined);
-        if (!workspaceId) {
-          return { ok: false, error: "Workspace non identificato: il comando non è stato eseguito." };
-        }
-        const containerId = typeof input.containerId === "string" && input.containerId.trim()
-          ? input.containerId.trim()
-          : runtime?.containerId;
+      const runtime = sessionContexts.get(input.sessionId);
+      const workspaceId = runtime?.workspaceId ?? (isSafeId(input.workspaceId) ? input.workspaceId : undefined);
+      const containerId = typeof input.containerId === "string" && input.containerId.trim()
+        ? input.containerId.trim()
+        : runtime?.containerId;
+      const pendingArgs: unknown = pendingItem.input;
+      const argOf = (key: string): string => {
+        const value: unknown = typeof pendingArgs === "object" && pendingArgs !== null ? Reflect.get(pendingArgs, key) : undefined;
+        return typeof value === "string" ? value.trim() : "";
+      };
 
-        const result = await executeTargetCommand(ctx.dataDirectory, command, {
-          containerId,
-          workspaceId,
-        });
-        const parts = [`Approved by user. Target: ${result.target ?? "unknown"}`, `Exit code: ${result.exitCode}`];
-        if (result.stdout) parts.push(`STDOUT:\n${result.stdout}`);
-        if (result.stderr) parts.push(`STDERR:\n${result.stderr}`);
-        if (result.error && !result.ok) parts.push(`Error: ${result.error}`);
-        answerText = parts.join("\n\n");
+      let answerText: string;
+      switch (pendingItem.toolName) {
+        case "exec_command": {
+          if (!input.approved) {
+            answerText = COMMAND_REJECTED_ANSWER;
+            break;
+          }
+          if (!workspaceId) {
+            return { ok: false, error: "Workspace non identificato: il comando non è stato eseguito." };
+          }
+          const result = await executeTargetCommand(ctx.dataDirectory, argOf("command"), { containerId, workspaceId });
+          const output: string[] = [];
+          if (result.stdout) output.push(`STDOUT:\n${result.stdout}`);
+          if (result.stderr) output.push(`STDERR:\n${result.stderr}`);
+          if (result.error && !result.ok) output.push(`Error: ${result.error}`);
+          answerText = [
+            `Approved by user. Target: ${result.target ?? "unknown"}`,
+            `Exit code: ${result.exitCode}`,
+            await condenseExecOutput(output.join("\n\n")),
+          ].filter(Boolean).join("\n\n");
+          break;
+        }
+        default:
+          return { ok: false, error: "Richiesta di conferma non supportata." };
       }
 
       try {
@@ -519,6 +729,13 @@ export function registerAssistantHandlers(ctx: PluginBackendContext): () => void
       } catch (error) {
         return { ok: false, error: error instanceof Error ? error.message : String(error) };
       }
+    }),
+
+    ctx.handle("lab-check-list", async (raw) => {
+      const sessionId: unknown = typeof raw === "object" && raw !== null ? Reflect.get(raw, "sessionId") : undefined;
+      if (!isSafeId(sessionId)) return { ok: false, error: "Sessione assistente non valida." };
+      const entries = [...(await checksOf(sessionId)).values()];
+      return { ok: true, checks: entries.map((entry) => entry.check), toolCallIds: Object.fromEntries(entries.flatMap((entry) => (entry.toolCallId ? [[entry.check.id, entry.toolCallId]] : []))) };
     }),
 
     ctx.handle("ai-agent-abort", (raw) => {
@@ -544,6 +761,7 @@ export function registerAssistantHandlers(ctx: PluginBackendContext): () => void
         }
         unsubscribeSession(input.sessionId);
         sessionContexts.delete(input.sessionId);
+        await forgetChecks(input.sessionId);
         if (definitionId) releaseDefinition(definitionId);
       }
       const snapshot = await createSession();
@@ -556,7 +774,9 @@ export function registerAssistantHandlers(ctx: PluginBackendContext): () => void
     for (const unsub of subscriptions.values()) unsub();
     subscriptions.clear();
     sessionContexts.clear();
+    sessionChecks.clear();
     for (const definitionId of [...definitions.keys()]) releaseDefinition(definitionId);
     for (const unregister of handles) unregister();
+    environmentSnapshots.clear();
   };
 }

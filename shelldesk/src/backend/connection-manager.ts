@@ -45,6 +45,7 @@ import {
   HOST_KEY_CHANGED,
 } from "../core/connection-logic.ts";
 import { checkHostKey, hostVerificationArgs, writeKnownHosts } from "./host-keys.ts";
+import { controlArgs } from "./ssh-multiplex.ts";
 import { isSafeId } from "../core/safe-id.ts";
 import { sanitizeChildEnv } from "./local-shell.ts";
 import { batchSshEnv, sshConfigArgs, sshConfigOrEmpty, sshOverrideArgs, sshPortArgs } from "./ssh-config.ts";
@@ -254,6 +255,7 @@ async function testSshConnection(
       "-o", "BatchMode=yes",
       "-o", "ConnectTimeout=8",
       ...hostVerificationArgs(knownHosts.path),
+      ...controlArgs(undefined, false),
       ...sshOverrideArgs(await sshConfigOrEmpty(input), { remoteCommand: true }),
       // The test only logs in: no agent or X11 forwarding, tunnels or LocalCommand.
       "-a", "-x",

@@ -395,10 +395,10 @@ export function hostVerificationArgs(
     "-o", "StrictHostKeyChecking=yes",
     "-o", `UserKnownHostsFile=${quotedPath(knownHostsPath, platform)}`,
     "-o", "GlobalKnownHostsFile=none",
-    // ssh_config must not add other ways to trust a key, or reuse an unverified connection.
+    // ssh_config must not add other ways to trust a key. Connection sharing is set by
+    // the caller (`controlArgs`), so ssh_config cannot reuse an unverified connection.
     "-o", "VerifyHostKeyDNS=no",
     "-o", "NoHostAuthenticationForLocalhost=no",
-    "-o", "ControlPath=none",
     ...(hasKnownHostsCommand ? ["-o", "KnownHostsCommand=none"] : []),
   ];
 }

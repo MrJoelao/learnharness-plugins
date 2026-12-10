@@ -1,0 +1,70 @@
+import { redactSensitiveText } from "./redact.ts";
+
+/** Something a tool step produced that the student can open or check. */
+export type ToolArtifact =
+  | { kind: "link"; title: string; url: string }
+  | { kind: "pages"; pages: string };
+
+const MAX_LINKS = 10;
+const MAX_TITLE_CHARS = 120;
+
+/** http(s) only, no embedded credentials, nothing the redactor would alter. */
+export function safeHttpUrl(value: string): string | null {
+  let url: URL;
+  try {
+    url = new URL(value.trim());
+  } catch {
+    return null;
+  }
+  if (url.protocol !== "http:" && url.protocol !== "https:") return null;
+  if (url.username || url.password) return null;
+  return redactSensitiveText(url.href) === url.href ? url.href : null;
+}
+
+function clip(value: string, max: number): string {
+  return value.length <= max ? value : `${value.slice(0, max - 1)}…`;
+}
+
+function parseSearchResults(output: string): ToolArtifact[] {
+  const links: ToolArtifact[] = [];
+  const pattern = /^\s*\d+\.\s+(.+)\n\s*URL:\s*(\S+)/gm;
+  for (const match of output.matchAll(pattern)) {
+    const url = safeHttpUrl(match[2]!);
+    if (!url) continue;
+    const title = clip(redactSensitiveText(match[1]!.trim()), MAX_TITLE_CHARS);
+    links.push({ kind: "link", title: title || new URL(url).hostname, url });
+    if (links.length >= MAX_LINKS) break;
+  }
+  return links;
+}
+
+function stringArg(args: unknown, key: string): string | undefined {
+  if (!args || typeof args !== "object") return undefined;
+  const value = (args as Record<string, unknown>)[key];
+  return typeof value === "string" && value.trim() ? value.trim() : undefined;
+}
+
+/**
+ * Artifacts of a finished, successful tool call, read from its full output
+ * (before the projection truncates it).
+ */
+export function extractToolArtifacts(name: string, args: unknown, output: string): ToolArtifact[] {
+  if (name === "web_search") return parseSearchResults(output);
+  if (name === "web_fetch") {
+    const url = safeHttpUrl(stringArg(args, "url") ?? "");
+    return url ? [{ kind: "link", title: new URL(url).hostname, url }] : [];
+  }
+  if (name === "read_pdf") {
+    const header = /^\[PDF pages read:\s*([^\]]+)\]/.exec(output);
+    const pages = header?.[1]?.trim() ?? stringArg(args, "pages");
+    return pages ? [{ kind: "pages", pages: clip(pages, 40) }] : [];
+  }
+  return [];
+}
+
+/** Exit code printed by the exec_command tool, if the output carries one. */
+export function extractExitCode(name: string, output: string): number | undefined {
+  if (name !== "exec_command") return undefined;
+  const match = /^Exit code:\s*(-?\d+)/m.exec(output);
+  return match ? Number(match[1]) : undefined;
+}

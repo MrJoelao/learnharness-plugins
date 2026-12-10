@@ -38,6 +38,7 @@ import {
 } from "../../core/local-documents.ts";
 import type {
   ActivePdfContext,
+  ActiveTextContext,
   PdfTabMeta,
   PdfTabId,
   PdfTabState,
@@ -602,6 +603,7 @@ export function mountPdfWorkspace(
             state.visiblePages.delete(pageNum);
           }
         }
+        emit({ type: "visible-pages-changed", tabId: state.id });
       },
       { root: canvasArea, threshold: 0.1 }
     );
@@ -1469,13 +1471,25 @@ export function mountPdfWorkspace(
       if (textTabs.has(id)) void closeTextTab(id);
       else closeTab(id);
     },
-    getActiveContext() {
+    getActiveContext(options) {
+      const textTab = activeTextTabId ? textTabs.get(activeTextTabId) : null;
+      if (textTab) {
+        const ctx: ActiveTextContext = {
+          kind: "text",
+          tabId: textTab.id,
+          name: textTab.name,
+          content: options?.light ? "" : textTab.editor?.getValue() ?? textTab.value,
+          dirty: textTab.dirty,
+        };
+        return ctx;
+      }
       if (!activeTabId) return null;
       const tab = tabs.get(activeTabId);
       if (!tab) return null;
       const { state } = tab;
       const visiblePages = [...state.visiblePages];
       const ctx: ActivePdfContext = {
+        kind: "pdf",
         tabId: state.id,
         name: state.name,
         currentPage: state.currentPage,

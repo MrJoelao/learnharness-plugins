@@ -11,11 +11,16 @@ import { createSingleFlight } from "./core/single-flight.ts";
 import { mountPdfWorkspace } from "./ui/pdf-workspace/index.ts";
 import type { PdfTabId, PdfWorkspaceHandle, PdfWorkspaceSavedState } from "./types/pdf.ts";
 import { mountAssistant } from "./ui/assistant/index.ts";
+import { confirmAction } from "./ui/confirm-action.ts";
 import type { AssistantPreferences } from "./ui/assistant/index.ts";
 import {
+  ASSISTANT_PEDAGOGICAL_MODES,
   DEFAULT_ASSISTANT_CONTEXT_SETTINGS,
   isAssistantPermissionMode,
+  isAssistantThinkingLevel,
+  normalizeAssistantPedagogicalMode,
   parseAssistantContextSettings,
+  resolveProactiveHints,
 } from "./core/assistant-settings.ts";
 import type { AssistantContextSettings } from "./core/assistant-settings.ts";
 import { DEFAULT_TERMINAL_PANEL_SETTINGS, parseTerminalPanelSettings } from "./core/terminal-panel-settings.ts";
@@ -130,13 +135,42 @@ export function activate(ctx: PluginFrontendContext): () => void {
     const rowsContainer = document.createElement("div");
     rowsContainer.className = "slp-settings-rows";
     promptSection.append(label, description, editor, count, saveStatus);
-    root.append(promptSection, rowsContainer);
+    const profileSection = document.createElement("section");
+    profileSection.className = "slp-settings-profile";
+    const profileLabel = document.createElement("h3");
+    profileLabel.className = "slp-settings-label";
+    profileLabel.textContent = "Profilo di studio";
+    const profileDescription = document.createElement("p");
+    profileDescription.className = "slp-settings-description";
+    profileDescription.textContent = "Storico delle verifiche pratiche di ogni workspace (superate o no, con i tentativi). L’assistente lo usa per adattare le spiegazioni e puoi vederlo nel Contesto. Azzerarlo non cancella le chat.";
+    const resetHost = document.createElement("div");
+    resetHost.className = "lh-no-drag";
+    const resetStatus = document.createElement("span");
+    resetStatus.className = "slp-settings-prompt-status";
+    resetStatus.setAttribute("role", "status");
+    profileSection.append(profileLabel, profileDescription, resetHost, resetStatus);
+    root.append(promptSection, rowsContainer, profileSection);
     container.append(root);
     promptEditors.add(editor);
     const widget = ctx.ui.mountSettingsRows(rowsContainer, {
       rows: createSettingsRows(assistantContextSettings, terminalPanelSettings, pdfWorkspaceSettings, saveAssistantSettings, saveTerminalPanelSettings, savePdfWorkspaceSettings),
     }, { signal });
     settingsHandles.add(widget);
+    const resetButton = ctx.ui.mountButton(resetHost, {
+      label: "Azzera profilo di studio",
+      variant: "destructive",
+      onClick: async () => {
+        resetStatus.textContent = "";
+        const confirmed = await confirmAction(ctx, signal, "Azzerare il profilo di studio?", "Lo storico delle verifiche pratiche di tutti i workspace verrà cancellato. Le chat restano. L’operazione non si può annullare.", "Azzera", true);
+        if (!confirmed || signal.aborted) return;
+        try {
+          const result = await ctx.call<{ ok: true } | { ok: false; error: string }>("profile-reset-all");
+          resetStatus.textContent = result.ok ? "Profilo azzerato" : result.error;
+        } catch (error) {
+          resetStatus.textContent = error instanceof Error ? error.message : String(error);
+        }
+      },
+    }, { signal });
     let saveTimer: ReturnType<typeof setTimeout> | null = null;
     const savePrompt = async () => {
       if (saveTimer !== null) clearTimeout(saveTimer);
@@ -161,6 +195,7 @@ export function activate(ctx: PluginFrontendContext): () => void {
       promptEditors.delete(editor);
       settingsHandles.delete(widget);
       widget.dispose();
+      resetButton.dispose();
       root.remove();
     };
     signal.addEventListener("abort", cleanup, { once: true });
@@ -203,7 +238,11 @@ export function activate(ctx: PluginFrontendContext): () => void {
       let assistantContainerRef: HTMLElement | null = null;
       let assistantSplitterRef: HTMLElement | null = null;
       let assistantToggleButton: HTMLButtonElement | null = null;
-      let assistantPreferences: AssistantPreferences = { ...DEFAULT_ASSISTANT_CONTEXT_SETTINGS };
+      let assistantHintLabel: string | null = null;
+      const contextListeners = new Set<() => void>();
+      let unsubscribeEpisodes: (() => void) | null = null;
+      const notifyContextListeners = () => { for (const listener of [...contextListeners]) listener(); };
+      let assistantPreferences: AssistantPreferences = { ...DEFAULT_ASSISTANT_CONTEXT_SETTINGS, pedagogicalMode: undefined };
       let lastPdfState: PdfWorkspaceSavedState = { tabs: [], activeName: null };
       let pdfUnsubscribe: (() => void) | null = null;
       let pdfContainerRef: HTMLElement | null = null;
@@ -214,7 +253,7 @@ export function activate(ctx: PluginFrontendContext): () => void {
       let savedWorkspaceState: ShellDeskWorkspaceState | undefined;
       let workspaceStateReady = false;
       const settingsListener = (settings: AssistantContextSettings) => {
-        assistantPreferences = { ...assistantPreferences, ...settings };
+        assistantPreferences = { ...assistantPreferences, ...settings, pedagogicalMode: assistantPreferences.pedagogicalMode };
         assistantHandle?.setContextSettings(settings);
         persistWorkspaceState();
       };
@@ -249,6 +288,11 @@ export function activate(ctx: PluginFrontendContext): () => void {
         if (assistantToggleButton) {
           assistantToggleButton.hidden = assistantOpen;
           assistantToggleButton.setAttribute("aria-expanded", String(assistantOpen));
+          const label = assistantHintLabel ? `Suggerimento disponibile: ${assistantHintLabel}` : "Apri assistente AI";
+          assistantToggleButton.title = label;
+          assistantToggleButton.setAttribute("aria-label", label);
+          if (assistantHintLabel) assistantToggleButton.dataset.hint = "true";
+          else delete assistantToggleButton.dataset.hint;
         }
       }
 
@@ -309,6 +353,7 @@ export function activate(ctx: PluginFrontendContext): () => void {
         currentScreen = null;
         assistantHandle?.dispose();
         assistantHandle = null;
+        assistantHintLabel = null;
         assistantContainerRef = null;
         assistantSplitterRef = null;
         assistantToggleButton = null;
@@ -364,7 +409,10 @@ export function activate(ctx: PluginFrontendContext): () => void {
           pdfWorkspace = mountPdfWorkspace(pdfContainer, ctx, pdfWorkspaceAc.signal, assistantOpenButton, context.workspace.id);
           pdfContainerRef = pdfContainer;
           const mountedPdf = pdfWorkspace;
-          pdfUnsubscribe = mountedPdf.onEvent(() => persistWorkspaceState());
+          pdfUnsubscribe = mountedPdf.onEvent((event) => {
+            if (event.type !== "visible-pages-changed") persistWorkspaceState();
+            notifyContextListeners();
+          });
           void Promise.all([savedWorkspaceReady, assistantSettingsReady, pdfSettingsReady]).then(async () => {
             if (context.signal.aborted || pdfWorkspace !== mountedPdf) return;
             await mountedPdf.setPersistenceEnabled(pdfWorkspaceSettings.rememberOpenPdfs);
@@ -373,38 +421,49 @@ export function activate(ctx: PluginFrontendContext): () => void {
                 savedWorkspaceState.assistantWidth,
                 Math.max(280, contentLayout.clientWidth - 80),
               );
-              assistantPreferences = { ...savedWorkspaceState.assistant, ...assistantContextSettings };
+              assistantPreferences = { ...savedWorkspaceState.assistant, ...assistantContextSettings, pedagogicalMode: savedWorkspaceState.assistant.pedagogicalMode };
               assistantOpen = savedWorkspaceState.assistantOpen;
               lastPdfState = savedWorkspaceState.pdf;
               assistantContainer.style.flexBasis = `${assistantWidth}px`;
               syncAssistantVisibility();
               await mountedPdf.restoreState(savedWorkspaceState.pdf);
-            } else assistantPreferences = { ...assistantPreferences, ...assistantContextSettings };
-            assistantHandle = mountAssistant(
-              assistantContainer,
+            } else assistantPreferences = { ...assistantPreferences, ...assistantContextSettings, pedagogicalMode: assistantPreferences.pedagogicalMode };
+            assistantHintLabel = null;
+            syncAssistantVisibility();
+            assistantHandle = mountAssistant({
+              container: assistantContainer,
               ctx,
-              pdfWorkspaceAc?.signal ?? context.signal,
-              () => pdfWorkspace?.getActiveContext() ?? null,
-              () => {
+              signal: pdfWorkspaceAc?.signal ?? context.signal,
+              getActiveDocument: (options) => pdfWorkspace?.getActiveContext(options) ?? null,
+              getTerminalContext: () => {
                 if (!activeConn || !terminalPanel) return null;
-                const profile = activeConn.profile;
-                const target = activeConn.type === "docker"
+                const { profile } = activeConn;
+                const target = profile.type === "docker"
                   ? `Docker · ${profile.displayName}`
-                  : activeConn.type === "local"
+                  : profile.type === "local"
                     ? `Locale · ${profile.displayName}`
-                    : `SSH · ${(profile as { username: string; host: string }).username}@${(profile as { host: string }).host}`;
-                return { target, output: terminalPanel.getRecentOutput() };
+                    : `SSH · ${profile.username}@${profile.host}`;
+                return { target, output: terminalPanel.getRecentOutput(), episodes: terminalPanel.getRecentEpisodes(), cwd: terminalPanel.getCwd() };
               },
-              () => terminalPanel,
-              assistantPreferences,
-              (preferences) => {
+              getTerminalCommandTarget: () => terminalPanel,
+              initialPreferences: assistantPreferences,
+              onPreferencesChange: (preferences) => {
                 assistantPreferences = preferences;
                 persistWorkspaceState();
               },
-              () => setAssistantOpen(false),
-              context.workspace.id,
-              () => activeContainerId,
-            );
+              onClose: () => setAssistantOpen(false),
+              workspaceId: context.workspace.id,
+              getTargetContainerId: () => activeContainerId,
+              defaultPedagogicalMode: assistantContextSettings.pedagogicalMode,
+              subscribeContextEvents: (listener) => {
+                contextListeners.add(listener);
+                return () => contextListeners.delete(listener);
+              },
+              onHintChange: (label) => {
+                assistantHintLabel = label;
+                syncAssistantVisibility();
+              },
+            });
             persistWorkspaceState();
           });
 
@@ -437,6 +496,7 @@ export function activate(ctx: PluginFrontendContext): () => void {
         activeContainerId = undefined;
         terminalPanel?.dispose(true);
         terminalPanel = null;
+        notifyContextListeners();
         activeConn = conn;
         statusBar.update(conn);
         renderMainContent();
@@ -451,6 +511,7 @@ export function activate(ctx: PluginFrontendContext): () => void {
         // Kill terminal before disconnecting
         terminalPanel?.dispose(true);
         terminalPanel = null;
+        notifyContextListeners();
 
         // Also kill sessions no panel is showing yet.
         void listSessions()
@@ -556,6 +617,9 @@ export function activate(ctx: PluginFrontendContext): () => void {
           attach?.id,
           context.workspace.id,
         );
+        unsubscribeEpisodes?.();
+        unsubscribeEpisodes = terminalPanel.onEpisodesChange(notifyContextListeners);
+        notifyContextListeners();
         terminalButton?.remove();
         terminalButton = null;
       }
@@ -640,6 +704,9 @@ export function activate(ctx: PluginFrontendContext): () => void {
         cleanupPromise = flushWorkspaceState();
         pdfUnsubscribe?.();
         pdfUnsubscribe = null;
+        unsubscribeEpisodes?.();
+        unsubscribeEpisodes = null;
+        contextListeners.clear();
         connectionAttempt.abort();
         currentScreen?.dispose?.();
         terminalPanel?.dispose(false);
@@ -648,6 +715,7 @@ export function activate(ctx: PluginFrontendContext): () => void {
         pdfAbortForwarder = null;
         assistantHandle?.dispose();
         assistantHandle = null;
+        assistantHintLabel = null;
         pdfWorkspace = null;
         clearWorkspaceError();
         statusBar.dispose();
@@ -701,6 +769,14 @@ function createSettingsRows(
       onChange: (value) => saveAssistant({ ...assistant, includeTerminal: value }),
     },
     {
+      key: "proactiveHints",
+      type: "toggle",
+      label: "Suggerimenti proattivi",
+      description: "Mostra un invito a chiedere un indizio quando nel terminale lo stesso errore si ripete. Non invia nulla finché non lo scegli tu.",
+      value: resolveProactiveHints(assistant),
+      onChange: (value) => saveAssistant({ ...assistant, proactiveHints: value }),
+    },
+    {
       key: "assistantPermissionMode",
       type: "dropdown",
       label: "Permessi dell’assistente AI",
@@ -715,6 +791,15 @@ function createSettingsRows(
         ...assistant,
         permissionMode: value as AssistantContextSettings["permissionMode"],
       }),
+    },
+    {
+      key: "pedagogicalMode",
+      type: "dropdown",
+      label: "Modalità didattica predefinita",
+      description: "Usata nei workspace che non ne hanno scelta una dal composer.",
+      value: assistant.pedagogicalMode,
+      options: ASSISTANT_PEDAGOGICAL_MODES.map((mode) => ({ value: mode.value, label: mode.label })),
+      onChange: (value) => saveAssistant({ ...assistant, pedagogicalMode: normalizeAssistantPedagogicalMode(value) }),
     },
     {
       key: "terminalAutoHideSeconds",
@@ -738,6 +823,14 @@ function createSettingsRows(
         { value: "collapse", label: "Invia e riduci a pillola" },
       ],
       onChange: (value) => saveTerminal({ ...terminal, escapeBehavior: value as TerminalPanelSettings["escapeBehavior"] }),
+    },
+    {
+      key: "includeLearning",
+      type: "toggle",
+      label: "Includi il profilo di studio",
+      description: "Aggiunge all’assistente lo storico delle verifiche pratiche di questo workspace, così può adattare le spiegazioni.",
+      value: assistant.includeLearning !== false,
+      onChange: (value) => saveAssistant({ ...assistant, includeLearning: value }),
     },
   ];
 }
@@ -863,6 +956,9 @@ function parseWorkspaceState(value: unknown): ShellDeskWorkspaceState | undefine
     permissionMode: isAssistantPermissionMode(rawPrefs?.permissionMode)
       ? rawPrefs.permissionMode
       : DEFAULT_ASSISTANT_CONTEXT_SETTINGS.permissionMode,
+    ...(rawPrefs?.pedagogicalMode === undefined ? {} : { pedagogicalMode: normalizeAssistantPedagogicalMode(rawPrefs.pedagogicalMode) }),
+    ...(typeof rawPrefs?.proactiveHints === "boolean" ? { proactiveHints: rawPrefs.proactiveHints } : {}),
+    ...(typeof rawPrefs?.includeLearning === "boolean" ? { includeLearning: rawPrefs.includeLearning } : {}),
     systemPrompt: typeof rawPrefs?.systemPrompt === "string" && rawPrefs.systemPrompt.length <= 5_000
       ? rawPrefs.systemPrompt
       : DEFAULT_ASSISTANT_CONTEXT_SETTINGS.systemPrompt,
@@ -872,9 +968,7 @@ function parseWorkspaceState(value: unknown): ShellDeskWorkspaceState | undefine
     ...(rawPrefs?.model && typeof rawPrefs.model.provider === "string" && typeof rawPrefs.model.id === "string"
       ? { model: { provider: rawPrefs.model.provider.slice(0, 160), id: rawPrefs.model.id.slice(0, 240) } }
       : {}),
-    ...(["off", "minimal", "low", "medium", "high", "xhigh", "max"].includes(rawPrefs?.thinkingLevel ?? "")
-      ? { thinkingLevel: rawPrefs!.thinkingLevel }
-      : {}),
+    ...(isAssistantThinkingLevel(rawPrefs?.thinkingLevel) ? { thinkingLevel: rawPrefs.thinkingLevel } : {}),
   };
   const assistantWidth = Number.isFinite(state.assistantWidth)
     ? Math.min(720, Math.max(280, Math.round(state.assistantWidth!)))

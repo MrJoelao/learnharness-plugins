@@ -319,7 +319,64 @@ describe("ssh_config destinations", { skip }, () => {
     assert.match(result.stdout, /in-\//, result.stderr);
   });
 
-  test("ssh_config cannot detach a session or replace its shell or command", { timeout: 40_000 }, async () => {
+  test("batch commands run through the terminal's connection while it is open", { timeout: 30_000 }, async (t) => {
+    const children: ChildProcess[] = [];
+    const globals = globalThis as { require?: unknown };
+    const originalRequire = globals.require;
+    // A real ssh without a pty: "-tt" still gives the remote shell a terminal.
+    globals.require = () => ({
+      spawn(file: string, args: string[]) {
+        const child = spawn(file, args, { stdio: ["pipe", "pipe", "pipe"] });
+        children.push(child);
+        return {
+          onData(listener: (data: string) => void) { child.stdout!.on("data", (chunk) => listener(String(chunk))); },
+          onExit(listener: (event: { exitCode: number }) => void) { child.on("exit", (code) => listener({ exitCode: code ?? 1 })); },
+          kill() { child.kill(); },
+          write(data: string) { child.stdin!.write(data); },
+          resize() {},
+        };
+      },
+    });
+    const abort = new AbortController();
+    t.after(() => { abort.abort(); globals.require = originalRequire; });
+    registerTerminalManagerHandlers({
+      dataDirectory: join(root, "data"),
+      signal: abort.signal,
+      events: { emit() {} },
+      handle(name: string, handler: (input: unknown) => unknown) {
+        handlers.set(name, handler);
+        return () => handlers.delete(name);
+      },
+    } as unknown as PluginBackendContext);
+    // The profile has no key: the terminal logs in with whatever ssh_config offers.
+    const pinned: SshProfile = { ...profile("alias", dest.fingerprint(), "ssh-ed25519"), id: "mux", authMethod: "password", keyPath: undefined };
+    await call("cm-connect-temporary", { workspaceId: "ws", profile: pinned });
+    const created = await call<{ ok: boolean }>("term-create-session", { workspaceId: "ws", connectionType: "ssh", profileId: "mux" });
+    assert.equal(created.ok, true, JSON.stringify(created));
+    const directory = (await readdir(tmp)).find((name) => name.startsWith("shd-"));
+    assert.ok(directory, "no control socket directory");
+    for (let attempt = 0; attempt < 100 && !existsSync(join(tmp, directory, "s")); attempt++) {
+      await new Promise((resolve) => setTimeout(resolve, 50));
+    }
+    assert.ok(existsSync(join(tmp, directory, "s")), "the terminal did not become a master");
+    await dest.clearLog();
+
+    const shared = await Promise.all([1, 2].map(() => executeTargetCommand(join(root, "data"), "echo $SSH_CONNECTION", { workspaceId: "ws" })));
+    for (const run of shared) assert.equal(run.ok, true, `${run.error} ${run.stderr}`);
+    // The terminal's TCP connection, and no login of their own.
+    assert.equal(shared[0]!.stdout, shared[1]!.stdout);
+    assert.doesNotMatch(await dest.log(), /Connection from|Accepted/);
+
+    await call("term-close-connection", { profileId: "mux", workspaceId: "ws" });
+    await Promise.all(children.map((child) => child.exitCode ?? new Promise((resolve) => child.once("exit", resolve))));
+    // The master is gone: the command connects on its own, still pinned.
+    const alone = await executeTargetCommand(join(root, "data"), "echo $SSH_CONNECTION", { workspaceId: "ws" });
+    assert.equal(alone.ok, true, `${alone.error} ${alone.stderr}`);
+    assert.notEqual(alone.stdout, shared[0]!.stdout);
+    await assertNothingLeftBehind();
+  });
+
+  test("ssh_config cannot detach a session or replace its shell or command",{ timeout: 40_000 }, async () => {
     for (const host of ["forks", "forks-command", "no-session", "subsystem"]) {
       const result = await call<TestSshResult>("cm-test-ssh", { ...target(host), authMethod: "key", keyPath: identity });
       assert.equal(result.ok, true, `${host} ${JSON.stringify(result)}`);

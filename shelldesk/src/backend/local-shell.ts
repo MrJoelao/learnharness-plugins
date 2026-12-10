@@ -54,9 +54,11 @@ export function ptyExecutable(file: string, platform: NodeJS.Platform = process.
   return platform === "win32" && !extname(file) ? `${file}.exe` : file;
 }
 
+/** `bashRcfile` is required for a bash that `usesBashRcfile`: it replaces `-l`, whose startup files it reads. */
 export function buildLocalPtyArgs(
   shellPath: string,
   platform: NodeJS.Platform = process.platform,
+  bashRcfile?: string,
 ): string[] {
   const name = basename(shellPath).toLowerCase();
   if (platform === "win32") {
@@ -72,6 +74,7 @@ export function buildLocalPtyArgs(
     return [];
   }
 
+  if (bashRcfile && usesBashRcfile(shellPath, platform)) return ["--rcfile", bashRcfile, "-i"];
   if (name === "zsh" || name === "bash" || name === "fish") {
     return ["-l"];
   }
@@ -127,6 +130,45 @@ export function sanitizeChildEnv(
   return next;
 }
 
+function isBashShell(shellPath: string): boolean {
+  return /^bash(\.exe)?$/i.test(basename(shellPath));
+}
+
+/** Local bash gets the exit-code hook through `--rcfile`; Windows bash (Git Bash, WSL) does not. */
+export function usesBashRcfile(shellPath: string, platform: NodeJS.Platform = process.platform): boolean {
+  return platform !== "win32" && isBashShell(shellPath);
+}
+
+// Reports each command's exit status as OSC 133;D. It runs first in PROMPT_COMMAND so it sees the
+// command's status, and returns that status so later hooks see it too. Installed after the user's
+// startup files, which therefore cannot replace it, and never exported. Constant: never built from input.
+const EXIT_CODE_HOOK = `__shelldesk_osc133() { local s=$?; printf '\\033]133;D;%s\\007' "$s"; return $s; }
+if [[ "$(declare -p PROMPT_COMMAND 2>/dev/null)" == "declare -a"* ]]; then
+  PROMPT_COMMAND=(__shelldesk_osc133 "\${PROMPT_COMMAND[@]}")
+else
+  PROMPT_COMMAND="__shelldesk_osc133\${PROMPT_COMMAND:+
+$PROMPT_COMMAND}"
+fi
+export -n PROMPT_COMMAND
+`;
+
+// `--rcfile` replaces bash's own startup files, so the rcfile reads them itself.
+const LOGIN_STARTUP = `[ -r /etc/profile ] && . /etc/profile
+if [ -r ~/.bash_profile ]; then . ~/.bash_profile
+elif [ -r ~/.bash_login ]; then . ~/.bash_login
+elif [ -r ~/.profile ]; then . ~/.profile
+fi
+`;
+const INTERACTIVE_STARTUP = `[ -r ~/.bashrc ] && . ~/.bashrc
+`;
+
+/**
+ * The `--rcfile` for an interactive bash: the startup files a login (`-l`) or plain interactive
+ * bash would read, then the exit-code hook.
+ */
+export function bashRcfile(startup: "login" | "interactive"): string {
+  return (startup === "login" ? LOGIN_STARTUP : INTERACTIVE_STARTUP) + EXIT_CODE_HOOK;
+}
 export function buildLocalShellEnv(
   env: NodeJS.ProcessEnv = process.env,
   platform: NodeJS.Platform = process.platform,
