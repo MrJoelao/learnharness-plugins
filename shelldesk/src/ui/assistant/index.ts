@@ -1202,10 +1202,17 @@ export function mountAssistant(options: MountAssistantOptions): { dispose(): voi
   const observer = createTerminalObserver();
   let activeSignal: StuckSignal | null = null;
 
+  function hintUnavailableReason(): string | null {
+    if (busy || waitingForInput) return "Disponibile quando l’assistente ha finito";
+    if (!modelValue) return "Seleziona un modello per chiedere un indizio";
+    if (!agentSessionId) return "Assistente non ancora pronto";
+    return null;
+  }
+
   function syncHintAvailability(): void {
-    const unavailable = busy || waitingForInput;
-    hintSend.setAttribute("aria-disabled", String(unavailable));
-    hintSend.title = unavailable ? "Disponibile quando l’assistente ha finito" : hintReason.textContent;
+    const unavailable = hintUnavailableReason();
+    hintSend.setAttribute("aria-disabled", String(unavailable !== null));
+    hintSend.title = unavailable ?? hintReason.textContent;
   }
 
   function setHint(signal: StuckSignal | null): void {
@@ -1235,7 +1242,7 @@ export function mountAssistant(options: MountAssistantOptions): { dispose(): voi
   }
 
   hintSend.addEventListener("click", () => {
-    if (!activeSignal || busy || waitingForInput) return;
+    if (!activeSignal || hintUnavailableReason() !== null) return;
     const { key, episodeId } = activeSignal;
     const { prompt } = formatStuckHint(activeSignal);
     const attachedEpisodes = pickAttachedEpisodes(getTerminalContext()?.episodes ?? [], episodeId);
