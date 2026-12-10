@@ -51,6 +51,14 @@ export function describeOutcomeForChat(title: string, outcome: LabCheckOutcome):
   }
 }
 
+/** Prefills an outcome line into the student's draft; never overwrites what they typed or repeats the line just below itself. */
+export function appendOutcomeToDraft(draft: string, line: string): string {
+  if (draft.trim() === "") return line;
+  const lastLine = draft.trimEnd().split("\n").at(-1);
+  if (lastLine === line) return draft;
+  return draft.endsWith("\n") ? `${draft}${line}` : `${draft}\n${line}`;
+}
+
 /** Boundary parser for outcomes that arrive through notifications. */
 export function parseLabCheckOutcome(raw: unknown): LabCheckOutcome | null {
   if (typeof raw !== "object" || raw === null || !("kind" in raw)) return null;

@@ -22,7 +22,7 @@ import { createTerminalObserver, formatStuckHint, type StuckSignal } from "../..
 import type { ActiveDocumentContext } from "../../types/pdf.ts";
 import type { SessionId } from "../../types/terminal.ts";
 import { mountFullscreenPortal } from "../fullscreen-portal.ts";
-import { describeOutcomeForChat, type Reply } from "../../core/learning-view.ts";
+import { appendOutcomeToDraft, describeOutcomeForChat, type Reply } from "../../core/learning-view.ts";
 import { mountLabCheckCards } from "../learning/lab-check-cards.ts";
 
 interface TerminalCommandTarget {
@@ -329,7 +329,6 @@ export function mountAssistant(
   let stickToBottom = true;
   let clearArmTimer: ReturnType<typeof setTimeout> | undefined;
   let lastPendingKey = "";
-  let pendingOutcome: string | null = null;
   let lastTerminalSessionId: SessionId | null = null;
   const renderedEntries: AssistantEntry[] = [];
   const commandActionHandles: Array<ReturnType<PluginFrontendContext["ui"]["mountButton"]>> = [];
@@ -345,10 +344,7 @@ export function mountAssistant(
     getContainerId: () => getTargetContainerId?.(),
     findAnchor: (toolCallId) => renderedEntries.find((entry) => entry.toolCallIds?.has(toolCallId))?.element ?? null,
     placeAtEnd: (element) => messages.insertBefore(element, pendingContainer),
-    onOutcome: (check, outcome) => {
-      pendingOutcome = describeOutcomeForChat(check.title, outcome);
-      flushOutcome();
-    },
+    onOutcome: (check, outcome) => insertOutcome(describeOutcomeForChat(check.title, outcome)),
   });
 
   messages.addEventListener("scroll", () => {
@@ -474,7 +470,6 @@ export function mountAssistant(
       dictationButton.setAttribute("aria-pressed", String(state.active));
       dictationButton.setAttribute("aria-label", state.active ? "Ferma dettatura" : "Avvia dettatura vocale");
       dictationButton.title = state.error ?? (state.active ? "Ferma dettatura" : "Dettatura vocale");
-      if (!state.active) flushOutcome();
     },
   }, { signal: widgetSignal });
   dictationButton.addEventListener("click", () => {
@@ -535,10 +530,7 @@ export function mountAssistant(
     if (signal.aborted || !result.ok || !result.snapshot) return;
     const changed = agentSessionId !== result.snapshot.sessionId;
     agentSessionId = result.snapshot.sessionId;
-    if (changed) {
-      pendingOutcome = null;
-      publishPreferences();
-    }
+    if (changed) publishPreferences();
     applySnapshot(result.snapshot);
   }).catch((error: unknown) => {
     if (!signal.aborted) {
@@ -735,7 +727,6 @@ export function mountAssistant(
     syncTyping();
     if (stickToBottom) messages.scrollTop = messages.scrollHeight;
     if (wasBusy && !busy && snapshot.status === "idle") srAnnouncer.textContent = "Risposta completata.";
-    if (snapshot.status === "idle") flushOutcome();
   }
 
   function syncTyping(): void {
@@ -744,14 +735,19 @@ export function mountAssistant(
     if (busy) messages.insertBefore(typing, pendingContainer);
   }
 
-  function flushOutcome(): void {
-    if (disposed || pendingOutcome === null || busy || waitingForInput || dictationActive) return;
-    const message = pendingOutcome;
-    const sessionAtFlush = agentSessionId;
-    pendingOutcome = null;
-    void send({ override: message }).then((sent) => {
-      if (!sent && !disposed && pendingOutcome === null && sessionAtFlush === agentSessionId) pendingOutcome = message;
-    });
+  /** Prefills a lab check outcome; the student decides whether to send it and may edit it first. */
+  function insertOutcome(line: string): void {
+    draft = appendOutcomeToDraft(draft, line);
+    composerInput.value = draft;
+    autoGrowComposer();
+    syncActionButton();
+    const focused = document.activeElement;
+    const inOtherField = (focused instanceof HTMLInputElement || focused instanceof HTMLTextAreaElement) && focused !== composerInput;
+    if (!inOtherField) {
+      composerInput.focus();
+      composerInput.setSelectionRange(draft.length, draft.length);
+    }
+    srAnnouncer.textContent = "Esito inserito nel messaggio: premi Invio per inviarlo all’assistente.";
   }
 
   function renderPendingCommands(pending: ProjectedAgentSnapshot["pendingCommands"]): void {
@@ -849,7 +845,6 @@ export function mountAssistant(
       });
       if (result.ok && result.snapshot) {
         agentSessionId = result.snapshot.sessionId;
-        pendingOutcome = null;
         publishPreferences();
         for (const entry of renderedEntries.splice(0)) disposeEntry(entry);
         for (const handle of commandActionHandles.splice(0)) handle.dispose();
@@ -1191,7 +1186,6 @@ export function mountAssistant(
   function dispose(): void {
     if (disposed) return;
     disposed = true;
-    pendingOutcome = null;
     unsubscribeContextEvents?.();
     clearTimeout(refreshTimer);
     clearTimeout(clearArmTimer);

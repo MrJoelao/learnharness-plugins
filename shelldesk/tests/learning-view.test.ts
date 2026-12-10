@@ -1,6 +1,6 @@
 import assert from "node:assert/strict";
 import { test } from "node:test";
-import { describeOutcome, describeOutcomeForChat, parseLabCheckOutcome } from "../src/core/learning-view.ts";
+import { appendOutcomeToDraft, describeOutcome, describeOutcomeForChat, parseLabCheckOutcome } from "../src/core/learning-view.ts";
 import type { LabCheckOutcome } from "../src/core/lab-checks.ts";
 
 const everyOutcome: LabCheckOutcome[] = [
@@ -72,4 +72,29 @@ test("describeOutcomeForChat is a short sentence that never leaks the hint or ex
     assert.match(text, /^Ho eseguito la verifica «Script eseguibile», ma /);
     assert.doesNotMatch(text, /boom|redirection/);
   }
+});
+
+test("appendOutcomeToDraft fills an empty or blank draft with the outcome line", () => {
+  const line = "Ho eseguito la verifica «Script eseguibile»: superata";
+  assert.equal(appendOutcomeToDraft("", line), line);
+  assert.equal(appendOutcomeToDraft("   \n", line), line);
+});
+
+test("appendOutcomeToDraft appends on a new line and never overwrites the student's text", () => {
+  const line = "Ho eseguito la verifica «Script eseguibile»: superata";
+  assert.equal(appendOutcomeToDraft("Perché non passa?", line), `Perché non passa?\n${line}`);
+  assert.equal(appendOutcomeToDraft("Perché non passa?\n", line), `Perché non passa?\n${line}`);
+});
+
+test("appendOutcomeToDraft leaves the draft alone when it already ends with the same line", () => {
+  const line = "Ho eseguito la verifica «Script eseguibile»: non ancora superata";
+  const draft = `Guardo il permesso.\n${line}`;
+  assert.equal(appendOutcomeToDraft(draft, line), draft);
+  assert.equal(appendOutcomeToDraft(`${draft}\n`, line), `${draft}\n`);
+});
+
+test("appendOutcomeToDraft still appends a line that differs from the one at the end", () => {
+  const first = "Ho eseguito la verifica «Script eseguibile»: non ancora superata";
+  const second = "Ho eseguito la verifica «Script eseguibile»: superata";
+  assert.equal(appendOutcomeToDraft(first, second), `${first}\n${second}`);
 });
