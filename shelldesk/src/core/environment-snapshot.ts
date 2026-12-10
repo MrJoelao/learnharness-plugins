@@ -44,8 +44,10 @@ export function sanitizeSnapshotField(value: string): string | null {
 }
 
 const NEGATIVE_TTL_MS = 60_000;
+/** Successes expire too, so a tool the student installs later shows up in the snapshot. */
+export const POSITIVE_TTL_MS = 10 * 60_000;
 
-/** Successes live forever; failures (null) expire so a later send retries the probe. */
+/** Successes expire after POSITIVE_TTL_MS; failures (null) after NEGATIVE_TTL_MS so a later send retries the probe. */
 export function createEnvironmentCache<T = string>(now: () => number = Date.now) {
   const entries = new Map<string, { value: T | null; expiresAt: number }>();
   return {
@@ -59,7 +61,7 @@ export function createEnvironmentCache<T = string>(now: () => number = Date.now)
       return entry.value;
     },
     set(key: string, value: T | null): void {
-      entries.set(key, { value, expiresAt: value === null ? now() + NEGATIVE_TTL_MS : Infinity });
+      entries.set(key, { value, expiresAt: now() + (value === null ? NEGATIVE_TTL_MS : POSITIVE_TTL_MS) });
     },
     delete(key: string): void {
       entries.delete(key);
