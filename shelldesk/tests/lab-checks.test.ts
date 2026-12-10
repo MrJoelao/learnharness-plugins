@@ -164,3 +164,19 @@ test("pipelineCommands names each stage's command", () => {
   assert.deepEqual(pipelineCommands("ss -ltn | grep 8080"), ["ss", "grep"]);
   assert.deepEqual(pipelineCommands("'unbalanced"), []);
 });
+
+test("stdout-matches rejects quantified groups and backreferences", () => {
+  for (const pattern of ["((a+))+$", "(a|a)*$", "(?:ab)+", "(a)?", "(x){2,}", "(a)\\1"]) {
+    assert.equal(
+      parseLabCheck({ ...base, assertions: [{ kind: "stdout-matches", pattern }] }),
+      null,
+      pattern,
+    );
+  }
+});
+
+test("stdout-matches accepts patterns without quantified groups", () => {
+  for (const pattern of ["^ok$", "a+b*", "[()+*]+", "\\(a+\\)+", "(foo|bar)", "^(active|running)$"]) {
+    assert.ok(parseLabCheck({ ...base, assertions: [{ kind: "stdout-matches", pattern }] }), pattern);
+  }
+});

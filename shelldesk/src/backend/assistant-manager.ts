@@ -447,7 +447,9 @@ export function registerAssistantHandlers(ctx: PluginBackendContext, { workers }
         hint: Type.String({ description: "Shown only after a failed check; never the solution." }),
         verificationCommand: Type.String(),
         expectedExitCode: Type.Optional(Type.Integer({ minimum: 0, maximum: 255 })),
-        assertions: Type.Optional(Type.Array(labAssertionSchema, { maxItems: 4 })),
+        assertions: Type.Optional(
+          Type.Array(labAssertionSchema, { maxItems: 4, description: "stdout-matches patterns may not quantify groups." }),
+        ),
       }),
       execute: async (toolCallId, rawArgs) => {
         const check = parseLabCheck(rawArgs);

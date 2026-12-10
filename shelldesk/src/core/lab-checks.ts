@@ -56,9 +56,34 @@ function text(value: unknown, max: number): string | null {
   return trimmed && trimmed.length <= max ? trimmed : null;
 }
 
-/** A pattern with a quantified group inside a quantified group can backtrack catastrophically. */
+/** Linear scan: true if the pattern has a backreference or a group followed by a quantifier. */
+function hasUnsafeConstruct(pattern: string): boolean {
+  let inClass = false;
+  let closedGroup = false;
+  for (let i = 0; i < pattern.length; i++) {
+    const c = pattern[i];
+    const wasClosedGroup = closedGroup;
+    closedGroup = false;
+    if (c === "\\") {
+      const next = pattern[++i];
+      if (next === undefined) return false;
+      if (!inClass && (/[1-9]/.test(next) || (next === "k" && pattern[i + 1] === "<"))) return true;
+      continue;
+    }
+    if (inClass) {
+      if (c === "]") inClass = false;
+      continue;
+    }
+    if (c === "[") inClass = true;
+    else if (c === ")") closedGroup = true;
+    else if (wasClosedGroup && (c === "*" || c === "+" || c === "?" || c === "{")) return true;
+  }
+  return false;
+}
+
+/** Untrusted patterns may not quantify groups or use backreferences: both enable catastrophic backtracking. */
 function safePattern(pattern: string): RegExp | null {
-  if (pattern.length > MAX_PATTERN || /\([^)]*[+*}][^)]*\)[+*{]/.test(pattern)) return null;
+  if (pattern.length > MAX_PATTERN || hasUnsafeConstruct(pattern)) return null;
   try {
     return new RegExp(pattern);
   } catch {
