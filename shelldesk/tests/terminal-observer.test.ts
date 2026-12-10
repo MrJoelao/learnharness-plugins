@@ -163,16 +163,29 @@ test("episodes outside the window are ignored", () => {
   assert.equal(obs.evaluate(eps, NOW), null);
 });
 
-test("formatStuckHint builds a label and prompt for a command and for a bare pattern", () => {
+test("formatStuckHint builds a plain reason and a prompt for a command and for a bare pattern", () => {
   const cmd = formatStuckHint({ kind: "repeated-failure", command: "npm test", pattern: null, episodeId: "1", key: "k" });
-  assert.equal(cmd.label, "Errore ricorrente su `npm test` · Chiedi un indizio");
+  assert.equal(cmd.reason, "Errore ricorrente su «npm test»");
   assert.equal(cmd.prompt, "Sono bloccato: il comando `npm test` continua a fallire. Dammi un indizio.");
   const streak = formatStuckHint({ kind: "repeated-failure", command: null, pattern: null, episodeId: "1", key: "repeated-failure:streak" });
-  assert.equal(streak.label, "Diversi comandi falliti di fila · Chiedi un indizio");
+  assert.equal(streak.reason, "Diversi comandi falliti di fila");
   assert.equal(streak.prompt, "Sono bloccato: diversi comandi di fila stanno fallendo. Dammi un indizio.");
   const pat = formatStuckHint({ kind: "error-pattern", command: null, pattern: "Permission denied", episodeId: "2", key: "k2" });
-  assert.equal(pat.label, "Errore ricorrente: Permission denied · Chiedi un indizio");
+  assert.equal(pat.reason, "Errore ricorrente: Permission denied");
   assert.match(pat.prompt, /Permission denied/);
+});
+
+test("formatStuckHint reasons are display text: no markdown backticks and no call to action", () => {
+  const signals = [
+    { kind: "repeated-failure", command: "npm test", pattern: null, episodeId: "1", key: "k" },
+    { kind: "repeated-failure", command: null, pattern: null, episodeId: "1", key: "s" },
+    { kind: "error-pattern", command: null, pattern: "Permission denied", episodeId: "2", key: "p" },
+  ] as const;
+  for (const signal of signals) {
+    const { reason } = formatStuckHint(signal);
+    assert.doesNotMatch(reason, /`/);
+    assert.doesNotMatch(reason, /Chiedi un indizio/);
+  }
 });
 
 test("a success between two failures of the same command breaks the repeat", () => {

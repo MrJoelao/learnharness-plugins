@@ -100,8 +100,8 @@ export interface MountAssistantOptions {
   onContextSettingsChange?: (settings: AssistantContextSettings) => void;
   /** Subscribe to tab, page and terminal-episode changes; replaces polling. Returns unsubscribe. */
   subscribeContextEvents?: (listener: () => void) => () => void;
-  /** Current stuck-hint label, or null when there is none. */
-  onHintChange?: (label: string | null) => void;
+  /** Current stuck-hint reason, or null when there is none. */
+  onHintChange?: (reason: string | null) => void;
 }
 
 export function mountAssistant(
@@ -272,10 +272,15 @@ export function mountAssistant(
   hintPill.className = "lh-pill slp-assistant-hint lh-no-drag";
   hintPill.dataset.icon = "end";
   hintPill.hidden = true;
-  hintPill.setAttribute("role", "status");
   const hintSend = document.createElement("button");
   hintSend.type = "button";
-  hintSend.className = "slp-assistant-hint-label";
+  hintSend.className = "slp-assistant-hint-action";
+  const hintReason = document.createElement("span");
+  hintReason.className = "slp-assistant-hint-reason";
+  const hintCta = document.createElement("span");
+  hintCta.className = "slp-assistant-hint-cta";
+  hintCta.textContent = "Chiedi un indizio";
+  hintSend.append(hintReason, hintCta);
   const hintClose = document.createElement("button");
   hintClose.type = "button";
   hintClose.className = "slp-assistant-hint-close";
@@ -1146,6 +1151,7 @@ export function mountAssistant(
     thinkingLabel.textContent = thinkingValue ?? "off";
     const selected = catalog?.models.find((model) => model.provider === modelValue?.provider && model.id === modelValue?.id);
     thinkingHost.setAttribute("aria-disabled", String(busy || !selected?.reasoning || selected.supportedLevels.length === 0));
+    syncHintAvailability();
   }
 
   function updateStatus(override?: string): void {
@@ -1172,12 +1178,22 @@ export function mountAssistant(
   const observer = createTerminalObserver();
   let activeSignal: StuckSignal | null = null;
 
+  function syncHintAvailability(): void {
+    const unavailable = busy || waitingForInput;
+    hintSend.setAttribute("aria-disabled", String(unavailable));
+    hintSend.title = unavailable ? "Disponibile quando l’assistente ha finito" : hintReason.textContent;
+  }
+
   function setHint(signal: StuckSignal | null): void {
+    const appeared = signal !== null && activeSignal === null;
     activeSignal = signal;
     hintPill.hidden = signal === null;
-    const label = signal ? formatStuckHint(signal).label : "";
-    hintSend.textContent = label;
-    onHintChange?.(signal ? label : null);
+    const reason = signal ? formatStuckHint(signal).reason : "";
+    hintReason.textContent = reason;
+    hintSend.setAttribute("aria-label", `${reason}. Chiedi un indizio all’assistente`);
+    if (appeared) srAnnouncer.textContent = `Suggerimento disponibile: ${reason}`;
+    onHintChange?.(signal ? reason : null);
+    syncHintAvailability();
   }
 
   function refreshHint(): void {

@@ -23,22 +23,23 @@ export interface TerminalObserver {
   dismiss(key: string, now: number): void;
 }
 
-export function formatStuckHint(signal: StuckSignal): { label: string; prompt: string } {
+/** `reason` is display text (no markdown, no call to action); `prompt` is what the assistant receives. */
+export function formatStuckHint(signal: StuckSignal): { reason: string; prompt: string } {
   if (signal.kind === "repeated-failure" && !signal.command) {
     return {
-      label: "Diversi comandi falliti di fila · Chiedi un indizio",
+      reason: "Diversi comandi falliti di fila",
       prompt: "Sono bloccato: diversi comandi di fila stanno fallendo. Dammi un indizio.",
     };
   }
   if (signal.command) {
     return {
-      label: `Errore ricorrente su \`${signal.command}\` · Chiedi un indizio`,
+      reason: `Errore ricorrente su «${signal.command}»`,
       prompt: `Sono bloccato: il comando \`${signal.command}\` continua a fallire. Dammi un indizio.`,
     };
   }
   const pattern = signal.pattern ?? "errore sconosciuto";
   return {
-    label: `Errore ricorrente: ${pattern} · Chiedi un indizio`,
+    reason: `Errore ricorrente: ${pattern}`,
     prompt: `Sono bloccato: nel terminale continua a comparire l'errore "${pattern}". Dammi un indizio.`,
   };
 }

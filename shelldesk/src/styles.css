@@ -2400,13 +2400,37 @@ html.lh-electron[data-lh-platform="darwin"] .lh-root .cm-status-bar {
   cursor: pointer;
 }
 
-.lh-root .slp-assistant-panel .slp-assistant-hint-label {
+.lh-root .slp-assistant-panel .slp-assistant-hint-action {
+  display: flex;
+  align-items: center;
+  gap: 4px;
+  flex: 1 1 auto;
+  min-width: 0;
+  padding: 0;
+  text-align: start;
+}
+
+.lh-root .slp-assistant-panel .slp-assistant-hint-reason {
   min-width: 0;
   overflow: hidden;
   text-overflow: ellipsis;
   white-space: nowrap;
-  padding: 0;
 }
+
+.lh-root .slp-assistant-panel .slp-assistant-hint-cta {
+  flex: none;
+  font-weight: 600;
+  white-space: nowrap;
+}
+
+.lh-root .slp-assistant-panel .slp-assistant-hint-action:hover .slp-assistant-hint-cta { text-decoration: underline; }
+
+.lh-root .slp-assistant-panel .slp-assistant-hint-action[aria-disabled="true"] {
+  opacity: 0.5;
+  cursor: default;
+}
+
+.lh-root .slp-assistant-panel .slp-assistant-hint-action[aria-disabled="true"] .slp-assistant-hint-cta { text-decoration: none; }
 
 .lh-root .slp-assistant-panel .slp-assistant-hint-close {
   flex: none;
