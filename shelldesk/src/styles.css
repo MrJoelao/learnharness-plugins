@@ -3115,6 +3115,128 @@ html.lh-electron[data-lh-platform="darwin"] .lh-root .cm-status-bar {
   .lh-root .slp-assistant-copy { transition: none; }
 }
 
+/* Model picker popover: lives on <body> like a host menu, so it floats above the dock; classes are plugin-unique */
+.slp-model-popover {
+  position: fixed;
+  z-index: 10000;
+  -webkit-app-region: no-drag;
+  display: flex;
+  flex-direction: column;
+  box-sizing: border-box;
+  overflow: hidden;
+  border: 1px solid var(--border);
+  border-radius: var(--radius-lg);
+  background: var(--card);
+  color: var(--foreground);
+  font-size: var(--text-sm);
+  transform-origin: bottom center;
+  animation: slp-assistant-pop 140ms cubic-bezier(0.16, 1, 0.3, 1);
+}
+
+.slp-model-popover[hidden] { display: none; }
+
+.slp-model-search {
+  display: flex;
+  flex: 0 0 auto;
+  align-items: center;
+  gap: 8px;
+  height: 40px;
+  padding: 0 12px;
+  box-sizing: border-box;
+  border-bottom: 1px solid var(--border);
+  color: var(--muted-foreground);
+}
+
+.slp-model-search svg { flex: 0 0 auto; }
+
+.slp-model-search input {
+  flex: 1 1 auto;
+  min-width: 0;
+  height: 32px;
+  padding: 0;
+  border: 0;
+  background: transparent;
+  color: var(--foreground);
+  font: inherit;
+  font-size: var(--text-sm);
+  outline: none;
+}
+
+.slp-model-search input::placeholder { color: var(--muted-foreground); }
+
+.slp-model-list {
+  display: flex;
+  flex-direction: column;
+  gap: 2px;
+  padding: 4px;
+  overflow-y: auto;
+  scrollbar-width: thin;
+  scrollbar-color: var(--border) transparent;
+}
+
+.slp-model-option {
+  display: flex;
+  flex: 0 0 auto;
+  align-items: center;
+  justify-content: space-between;
+  gap: 12px;
+  height: 32px;
+  padding: 0 8px;
+  border: 0;
+  border-radius: var(--radius-md, 8px);
+  background: transparent;
+  color: var(--muted-foreground);
+  font: inherit;
+  font-size: var(--text-sm);
+  text-align: left;
+  cursor: pointer;
+  outline: none;
+  transition: color 150ms ease, background-color 150ms ease;
+}
+
+.slp-model-option[data-active="true"] {
+  background: var(--accent);
+  color: var(--foreground);
+}
+
+.slp-model-option[aria-selected="true"] { color: var(--foreground); }
+
+.slp-model-option-name {
+  min-width: 0;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+
+.slp-model-option-provider {
+  flex: 0 0 auto;
+  color: var(--muted-foreground);
+  font-family: var(--font-mono, monospace);
+  font-size: var(--text-xs, 11px);
+}
+
+.slp-model-option[aria-selected="true"] .slp-model-option-name::after {
+  content: "";
+  display: inline-block;
+  width: 4px;
+  height: 4px;
+  margin-left: 8px;
+  border-radius: 9999px;
+  background: var(--lh-success);
+  vertical-align: middle;
+}
+
+.slp-model-empty {
+  padding: 12px 8px;
+  color: var(--muted-foreground);
+  text-align: center;
+}
+
+@media (prefers-reduced-motion: reduce) {
+  .slp-model-popover { animation: none; }
+  .slp-model-option { transition: none; }
+}
+
 /* Failure disclosure: inline turn error, blocking banner, rejected-send line */
 .lh-root .slp-assistant-failure,
 .lh-root .slp-assistant-blocking {

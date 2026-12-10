@@ -7,6 +7,7 @@ import type {
 import { parseProjectedAgentSnapshot, visibleMessages, type ProjectedAgentSnapshot, type ProjectedToolCall } from "../../core/agent-messages.ts";
 import { extractShellCommandSuggestions, validateInsertableCommand } from "../../core/assistant-actions.ts";
 import { shouldShowTyping } from "../../core/assistant-typing.ts";
+import { filterModels } from "../../core/model-search.ts";
 import { assistantContextChipLabel, buildAssistantPrompt, describeAssistantContext, formatContextSource, pickAttachedEpisodes, type TerminalContext } from "../../core/assistant-context.ts";
 import {
   ASSISTANT_PEDAGOGICAL_MODES,
@@ -215,6 +216,29 @@ export function mountAssistant(options: MountAssistantOptions): { dispose(): voi
   const modelChevron = createChipChevron();
   modelHost.append(modelLabel, modelChevron);
 
+  const modelPopover = document.createElement("div");
+  modelPopover.className = "slp-model-popover lh-no-drag";
+  modelPopover.hidden = true;
+  const modelSearchWrap = document.createElement("div");
+  modelSearchWrap.className = "slp-model-search";
+  const modelSearch = document.createElement("input");
+  modelSearch.type = "text";
+  modelSearch.placeholder = "Cerca modello";
+  modelSearch.autocomplete = "off";
+  modelSearch.spellcheck = false;
+  modelSearch.setAttribute("aria-label", "Cerca modello");
+  modelSearch.setAttribute("role", "combobox");
+  modelSearch.setAttribute("aria-expanded", "true");
+  const modelList = document.createElement("div");
+  modelList.className = "slp-model-list";
+  modelList.setAttribute("role", "listbox");
+  modelList.setAttribute("aria-label", "Seleziona modello");
+  modelSearchWrap.insertAdjacentHTML("beforeend", `<svg ${ICON_ATTRS}><circle cx="11" cy="11" r="8"/><path d="m21 21-4.3-4.3"/></svg>`);
+  modelSearchWrap.appendChild(modelSearch);
+  modelPopover.append(modelSearchWrap, modelList);
+  modelHost.setAttribute("aria-haspopup", "listbox");
+  modelHost.setAttribute("aria-expanded", "false");
+
   const thinkingHost = document.createElement("button");
   thinkingHost.type = "button";
   thinkingHost.className = "copilot-composer-chip copilot-btn-thinking lh-no-drag";
@@ -417,16 +441,116 @@ export function mountAssistant(options: MountAssistantOptions): { dispose(): voi
 
   modelHost.addEventListener("click", () => {
     if (!catalog || busy || modelHost.getAttribute("aria-disabled") === "true") return;
-    ctx.ui.openMenu(modelHost, {
-      label: "Seleziona modello",
-      preferredSide: "up",
-      items: catalog.models.map((model) => ({
-        key: `${model.provider}:${model.id}`,
-        label: `${model.name || model.id} · ${model.provider}`,
-        onSelect: () => selectModel(model),
-      })),
-    }, { signal: widgetSignal });
+    if (modelPopover.hidden) openModelPopover(); else closeModelPopover(true);
   }, { signal: widgetSignal });
+
+  let modelActive = 0;
+  let modelVisible: ModelCatalogResponse["models"] = [];
+
+  function openModelPopover(): void {
+    modelSearch.value = "";
+    if (modelPopover.parentElement !== document.body) document.body.appendChild(modelPopover);
+    placeModelPopover();
+    modelPopover.hidden = false;
+    modelHost.setAttribute("aria-expanded", "true");
+    renderModelList();
+    modelSearch.focus();
+  }
+
+  function placeModelPopover(): void {
+    const anchor = modelHost.getBoundingClientRect();
+    const margin = 8;
+    const width = Math.min(360, window.innerWidth - margin * 2);
+    const left = Math.min(Math.max(anchor.left, margin), window.innerWidth - width - margin);
+    modelPopover.style.width = `${width}px`;
+    modelPopover.style.left = `${left}px`;
+    modelPopover.style.bottom = `${Math.max(window.innerHeight - anchor.top + 8, margin)}px`;
+    modelPopover.style.maxHeight = `${Math.min(320, Math.max(anchor.top - 16, 160))}px`;
+  }
+
+  function closeModelPopover(restoreFocus = false): void {
+    if (modelPopover.hidden) return;
+    modelPopover.hidden = true;
+    modelHost.setAttribute("aria-expanded", "false");
+    if (restoreFocus) modelHost.focus();
+  }
+
+  function renderModelList(): void {
+    modelVisible = filterModels(catalog?.models ?? [], modelSearch.value);
+    const selectedIndex = modelVisible.findIndex((m) => m.provider === modelValue?.provider && m.id === modelValue?.id);
+    modelActive = modelSearch.value.trim() || selectedIndex < 0 ? 0 : selectedIndex;
+    modelList.replaceChildren();
+    if (modelVisible.length === 0) {
+      const none = document.createElement("div");
+      none.className = "slp-model-empty";
+      none.textContent = "Nessun modello trovato";
+      modelList.appendChild(none);
+      return;
+    }
+    modelVisible.forEach((model, index) => {
+      const option = document.createElement("button");
+      option.type = "button";
+      option.className = "slp-model-option";
+      option.setAttribute("role", "option");
+      option.dataset.index = String(index);
+      const selected = model.provider === modelValue?.provider && model.id === modelValue?.id;
+      option.setAttribute("aria-selected", String(selected));
+      option.dataset.active = String(index === modelActive);
+      const name = document.createElement("span");
+      name.className = "slp-model-option-name";
+      name.textContent = model.name || model.id;
+      const provider = document.createElement("span");
+      provider.className = "slp-model-option-provider";
+      provider.textContent = model.provider;
+      option.append(name, provider);
+      option.addEventListener("pointermove", () => setModelActive(index, false), { signal: widgetSignal });
+      option.addEventListener("click", () => chooseModel(index), { signal: widgetSignal });
+      modelList.appendChild(option);
+    });
+    modelList.querySelector<HTMLElement>('[data-active="true"]')?.scrollIntoView({ block: "nearest" });
+  }
+
+  function setModelActive(index: number, scroll: boolean): void {
+    if (index === modelActive || modelVisible.length === 0) return;
+    modelActive = index;
+    modelList.querySelectorAll<HTMLElement>(".slp-model-option").forEach((el, i) => {
+      el.dataset.active = String(i === index);
+      if (scroll && i === index) el.scrollIntoView({ block: "nearest" });
+    });
+  }
+
+  function chooseModel(index: number): void {
+    const model = modelVisible[index];
+    if (!model) return;
+    closeModelPopover(true);
+    selectModel(model);
+  }
+
+  modelSearch.addEventListener("input", renderModelList, { signal: widgetSignal });
+  modelSearch.addEventListener("keydown", (event) => {
+    const count = modelVisible.length;
+    if (event.key === "ArrowDown" && count) {
+      event.preventDefault();
+      setModelActive((modelActive + 1) % count, true);
+    } else if (event.key === "ArrowUp" && count) {
+      event.preventDefault();
+      setModelActive((modelActive - 1 + count) % count, true);
+    } else if (event.key === "Enter") {
+      event.preventDefault();
+      chooseModel(modelActive);
+    } else if (event.key === "Escape") {
+      event.preventDefault();
+      event.stopPropagation();
+      closeModelPopover(true);
+    }
+  }, { signal: widgetSignal });
+  window.addEventListener("resize", () => { if (!modelPopover.hidden) placeModelPopover(); }, { signal: widgetSignal });
+  document.addEventListener("pointerdown", (event) => {
+    if (modelPopover.hidden) return;
+    const target = event.target as Node | null;
+    if (target && (modelPopover.contains(target) || modelHost.contains(target))) return;
+    closeModelPopover();
+  }, { capture: true, signal: widgetSignal });
 
   thinkingHost.addEventListener("click", () => {
     if (!catalog || busy || !isReasoningModel()) return;
@@ -1466,6 +1590,7 @@ export function mountAssistant(options: MountAssistantOptions): { dispose(): voi
     failureBlock.dispose();
     fullscreenPortal?.dispose();
     widgetAc.abort();
+    modelPopover.remove();
     unsubscribe();
     unsubscribeLearningReset();
     dictationHandle.dispose();
