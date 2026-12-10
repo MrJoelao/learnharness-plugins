@@ -14,8 +14,8 @@ import type { ConnectionProfile } from "../types/connection.ts";
 /** sun_path holds 104 bytes on macOS, and ssh binds "<path>.<16 random chars>" first. */
 const MAX_CONTROL_PATH_BYTES = 104 - 1 - 17;
 
-/** Live control sockets by connection: the newest terminal of each one. */
-const masters = new Map<string, string>();
+/** Live control sockets by connection, oldest first: the last one is the newest terminal. */
+const masters = new Map<string, string[]>();
 
 /** A connection as the terminal reattaches it: workspace, profile and where it leads. */
 export function connectionKey(workspaceId: string | undefined, profile: ConnectionProfile): string {
@@ -46,21 +46,23 @@ export async function openControlSocket(key: string, platform: NodeJS.Platform =
     remove();
     return undefined;
   }
-  masters.set(key, path);
+  masters.set(key, [...(masters.get(key) ?? []), path]);
   let closed = false;
   return {
     path,
     close() {
       if (closed) return;
       closed = true;
-      if (masters.get(key) === path) masters.delete(key);
+      const live = (masters.get(key) ?? []).filter((candidate) => candidate !== path);
+      if (live.length > 0) masters.set(key, live);
+      else masters.delete(key);
       remove();
     },
   };
 }
 
 export function masterControlPath(key: string): string | undefined {
-  return masters.get(key);
+  return masters.get(key)?.at(-1);
 }
 
 /**

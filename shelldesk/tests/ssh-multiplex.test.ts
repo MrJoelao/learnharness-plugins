@@ -68,3 +68,29 @@ test("ssh accepts the generated sharing options", { skip }, async () => {
     socket.close();
   }
 });
+
+test("a closing terminal leaves the connection's other live masters usable", { skip }, async () => {
+  const key = "multiplex-live-masters";
+  const a = await openControlSocket(key);
+  const b = await openControlSocket(key);
+  assert.ok(a && b);
+  assert.equal(masterControlPath(key), b.path);
+  b.close();
+  assert.equal(masterControlPath(key), a.path);
+  a.close();
+  assert.equal(masterControlPath(key), undefined);
+  a.close();
+  b.close();
+  assert.equal(masterControlPath(key), undefined);
+});
+
+test("closing the older terminal first keeps the newer master", { skip }, async () => {
+  const key = "multiplex-older-first";
+  const a = await openControlSocket(key);
+  const b = await openControlSocket(key);
+  assert.ok(a && b);
+  a.close();
+  assert.equal(masterControlPath(key), b.path);
+  b.close();
+  assert.equal(masterControlPath(key), undefined);
+});
