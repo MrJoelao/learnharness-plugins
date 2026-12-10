@@ -29,6 +29,8 @@ export interface ProjectedAssistantMessage {
   role: "user" | "assistant";
   text: string;
   toolCalls?: ProjectedToolCall[];
+  /** The model run behind this assistant message ended in an error. */
+  failed?: true;
 }
 
 export interface ProjectedPendingCommand {
@@ -68,6 +70,7 @@ function isProjectedAssistantMessage(value: unknown): value is ProjectedAssistan
   return isRecord(value)
     && (value.role === "user" || value.role === "assistant")
     && typeof value.text === "string"
+    && (value.failed === undefined || value.failed === true)
     && (value.toolCalls === undefined || (Array.isArray(value.toolCalls) && value.toolCalls.every(isProjectedToolCall)));
 }
 
@@ -108,6 +111,7 @@ interface RawMessage {
   content?: unknown;
   toolCallId?: unknown;
   isError?: unknown;
+  stopReason?: unknown;
 }
 
 function truncate(value: string, max: number): string {
@@ -153,7 +157,7 @@ export function extractUserQuestionText(rawText: string): string {
   const trimmed = rawText.trim();
   const prefix = "User question:\n";
   const body = trimmed.startsWith(prefix) ? trimmed.slice(prefix.length) : trimmed;
-  const contextMarker = body.search(/\n\n<(?:active_pdf|active_document|terminal_output)\b/);
+  const contextMarker = body.search(/\n\n<(?:active_pdf|active_document|terminal_output|learner_context)\b/);
   return (contextMarker >= 0 ? body.slice(0, contextMarker) : body).trim();
 }
 
@@ -195,11 +199,13 @@ export function projectAgentSnapshot(snapshot: {
     }
   }
 
-  const appendAssistant = (content: unknown): void => {
+  const appendAssistant = (content: unknown, failed = false): void => {
     const { text, toolCalls } = extractTextFromContent(content);
+    if (failed && currentAssistant) currentAssistant.failed = true;
     if (!currentAssistant) {
       currentAssistant = { role: "assistant", text: "", toolCalls: [] };
       projected.push(currentAssistant);
+      if (failed) currentAssistant.failed = true;
     }
     if (text) {
       currentAssistant.text = currentAssistant.text
@@ -237,7 +243,7 @@ export function projectAgentSnapshot(snapshot: {
       currentAssistant = null;
       activeTool = undefined;
     } else if (raw.role === "assistant") {
-      appendAssistant(raw.content);
+      appendAssistant(raw.content, raw.stopReason === "error");
     }
   }
 
@@ -265,4 +271,29 @@ export function projectAgentSnapshot(snapshot: {
     pendingCommands,
     activeTool,
   };
+}
+
+/**
+ * A resend appends the same question again after the failed answer (the SDK cannot drop messages).
+ * The repeated user turn is hidden so the conversation shows the question once.
+ */
+export function visibleMessages(messages: readonly ProjectedAssistantMessage[]): ProjectedAssistantMessage[] {
+  const out: ProjectedAssistantMessage[] = [];
+  let previousUser = -1;
+  messages.forEach((message, index) => {
+    if (message.role !== "user") {
+      out.push(message);
+      return;
+    }
+    const between = messages.slice(previousUser + 1, index);
+    const previous = previousUser >= 0 ? messages[previousUser] : undefined;
+    const afterFailedAnswer = between.length === 1
+      && between[0]!.role === "assistant"
+      && (between[0]!.toolCalls?.length ?? 0) === 0
+      && (between[0]!.failed === true || between[0]!.text.trim() === "");
+    previousUser = index;
+    if (previous && afterFailedAnswer && previous.text.trim() === message.text.trim()) return;
+    out.push(message);
+  });
+  return out;
 }

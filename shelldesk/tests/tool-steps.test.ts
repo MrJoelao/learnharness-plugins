@@ -2,7 +2,7 @@ import assert from "node:assert/strict";
 import { test } from "node:test";
 import { COMMAND_REJECTED_ANSWER, projectAgentSnapshot, type ProjectedToolCall } from "../src/core/agent-messages.ts";
 import { extractExitCode, extractToolArtifacts, safeHttpUrl } from "../src/core/tool-artifacts.ts";
-import { describeToolStep } from "../src/core/tool-steps.ts";
+import { describeToolStep, failedToolsNote } from "../src/core/tool-steps.ts";
 
 const SEARCH_OUTPUT = [
   "1. Nginx 502 Bad Gateway\n   URL: https://nginx.org/en/docs/\n   Common causes",
@@ -124,4 +124,16 @@ test("a proposed lab check links to its card instead of dumping the tool result"
   const view = describe({ id: "a", name: "propose_lab_check", args: "Script eseguibile", outcome: { status: "ok", output: "Check proposed" } });
   assert.equal(view.hasLabCheckCard, true);
   assert.equal(view.output, null);
+});
+
+test("failedToolsNote lists each failed tool once and ignores the others", () => {
+  const call = (id: string, name: string, status: "ok" | "error" | "running"): ProjectedToolCall => ({
+    id, name, args: "",
+    outcome: status === "running" ? { status } : { status, output: "x" },
+  });
+  assert.equal(failedToolsNote([call("1", "web_search", "ok"), call("2", "read_pdf", "running")]), null);
+  assert.equal(
+    failedToolsNote([call("1", "web_search", "error"), call("2", "web_search", "error"), call("3", "web_fetch", "error")]),
+    "Ha proseguito senza: ricerca web non riuscita, pagina non letta",
+  );
 });

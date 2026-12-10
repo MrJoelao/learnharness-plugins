@@ -23,7 +23,12 @@
 - **PDF non riaperto automaticamente:** selezionalo dal messaggio di ripristino; il contenuto non viene copiato nello storage.
 - **Nessun testo per l'assistente:** il documento può essere una scansione. OCR non è incluso.
 - **Worker PDF non trovato:** reinstalla il bundle completo; `pdf.worker.min.mjs` deve restare accanto a `main.js`.
-- **Nessun modello disponibile:** configura provider, credenziali e modello in LearnHarness, poi riapri la workspace.
+- **Avviso «Nessun modello AI disponibile» sopra il composer:** configura provider, credenziali e modello in LearnHarness. Tornando alla finestra ShellDesk ricontrolla da solo; altrimenti premi «Ricontrolla». Finché l'avviso resta, l'invio è bloccato.
+- **Avviso «Catalogo modelli non disponibile» o «Assistente non disponibile»:** premi «Riprova» nell'avviso. Se torna, riavvia LearnHarness.
+- **Risposta non riuscita:** leggi titolo e suggerimento nel riquadro sotto il turno e apri «Dettagli» per il messaggio del provider. Chiave o accesso non validi: correggi la chiave nelle impostazioni di LearnHarness. Credito esaurito: controlla l'account del provider. Limite di richieste: attendi o cambia modello. Conversazione troppo lunga: «Cancella chat» o un modello con più contesto. «Risposta non riuscita» generica significa che il messaggio non corrisponde a nessuna causa nota: «Copia dettagli» lo copia per una segnalazione.
+- **«Riprova» assente:** l'errore non si risolve riprovando (chiave, credito, contesto troppo lungo) oppure la risposta si è fermata mentre uno strumento era in esecuzione o è fallita dopo averne usato uno, e ripeterla rifarebbe un'azione già eseguita. Scrivi un nuovo messaggio o usa «Cancella chat». Anche una riga «Non posso ripetere questa risposta» sopra il composer vuol dire questo.
+- **«Prova un altro modello» al posto di «Riprova»:** lo stesso errore si è ripetuto due volte sullo stesso modello. «Riprova» resta disponibile come pulsante secondario.
+- **Messaggio non partito:** la riga sopra il composer dice il motivo e il testo è tornato nel composer. Se dice «Non posso riprovare ora», attendi la fine della risposta o rispondi alla conferma in sospeso.
 - **L'assistente non vede il terminale:** abilita esplicitamente “Output terminale recente” e controlla l'anteprima.
 
 ## Terminale e packaging

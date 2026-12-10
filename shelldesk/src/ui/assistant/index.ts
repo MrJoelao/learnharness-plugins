@@ -4,7 +4,7 @@ import type {
   PluginModelSpec,
   PluginModelValue,
 } from "learnharness-plugin-api";
-import { parseProjectedAgentSnapshot, type ProjectedAgentSnapshot, type ProjectedToolCall } from "../../core/agent-messages.ts";
+import { parseProjectedAgentSnapshot, visibleMessages, type ProjectedAgentSnapshot, type ProjectedToolCall } from "../../core/agent-messages.ts";
 import { extractShellCommandSuggestions, validateInsertableCommand } from "../../core/assistant-actions.ts";
 import { shouldShowTyping } from "../../core/assistant-typing.ts";
 import { assistantContextChipLabel, buildAssistantPrompt, describeAssistantContext, formatContextSource, pickAttachedEpisodes, type TerminalContext } from "../../core/assistant-context.ts";
@@ -21,9 +21,15 @@ import type { TerminalEpisode } from "../../core/terminal-episodes.ts";
 import { createTerminalObserver, formatStuckHint, type StuckSignal } from "../../core/terminal-observer.ts";
 import type { ActiveDocumentContext } from "../../types/pdf.ts";
 import type { SessionId } from "../../types/terminal.ts";
+import { shouldShowEmptyReplyNote } from "../../core/assistant-empty-reply.ts";
+import { classifyFailure, EMPTY_STREAK_STATE, recordFailure, shouldEscalate, type ClassifiedFailure, type StreakState } from "../../core/assistant-failure.ts";
+import { isRetryDeadEnd, retryPathOf } from "../../core/assistant-retry.ts";
+import { failedToolsNote } from "../../core/tool-steps.ts";
 import { mountFullscreenPortal } from "../fullscreen-portal.ts";
 import { appendOutcomeToDraft, describeOutcomeForChat, type Reply } from "../../core/learning-view.ts";
 import { mountLabCheckCards } from "../learning/lab-check-cards.ts";
+import { copyText } from "./clipboard.ts";
+import { mountFailureBlock } from "./failure-block.ts";
 import { mountToolStepList, type ToolStepList } from "./tool-steps.ts";
 
 interface TerminalCommandTarget {
@@ -38,6 +44,8 @@ interface AssistantEntry {
   toolCallIds?: ReadonlySet<string>;
   hasRunningTool: boolean;
   element: HTMLElement;
+  emptyNote?: HTMLElement;
+  toolFailNote?: HTMLElement;
   markdown?: ReturnType<PluginFrontendContext["ui"]["mountMarkdown"]>;
   toolsHost?: HTMLElement;
   toolList?: ToolStepList;
@@ -82,25 +90,6 @@ export type AssistantPreferences = Omit<AssistantContextSettings, "pedagogicalMo
   agentSessionId?: string;
 };
 
-const TOOL_LABELS: Record<string, string> = {
-  read_pdf: "lettura PDF",
-  web_search: "ricerca web",
-  web_fetch: "lettura pagina web",
-  exec_command: "comando terminale",
-};
-
-function createChipChevron(): HTMLSpanElement {
-  const chevron = document.createElement("span");
-  chevron.className = "copilot-chip-chevron";
-  chevron.innerHTML =
-    '<svg width="12" height="12" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="m6 9 6 6 6-6"/></svg>';
-  return chevron;
-}
-
-function formatToolLabel(name: string): string {
-  return TOOL_LABELS[name] ?? name;
-}
-
 export interface MountAssistantOptions {
   container: HTMLElement;
   ctx: PluginFrontendContext;
@@ -119,6 +108,14 @@ export interface MountAssistantOptions {
   subscribeContextEvents?: (listener: () => void) => () => void;
   /** Current stuck-hint reason, or null when there is none. */
   onHintChange?: (reason: string | null) => void;
+}
+
+function createChipChevron(): HTMLSpanElement {
+  const chevron = document.createElement("span");
+  chevron.className = "copilot-chip-chevron";
+  chevron.innerHTML =
+    '<svg width="12" height="12" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="m6 9 6 6 6-6"/></svg>';
+  return chevron;
 }
 
 export function mountAssistant(options: MountAssistantOptions): { dispose(): void; getPreferences(): AssistantPreferences; setContextSettings(settings: AssistantContextSettings): void } {
@@ -238,14 +235,8 @@ export function mountAssistant(options: MountAssistantOptions): { dispose(): voi
     systemPrompt: initialPreferences?.systemPrompt ?? DEFAULT_ASSISTANT_CONTEXT_SETTINGS.systemPrompt,
   };
 
-  const status = document.createElement("div");
-  status.className = "slp-assistant-status";
-  status.setAttribute("role", "status");
-  status.textContent = "";
-
   const messages = document.createElement("div");
   messages.className = "slp-assistant-messages";
-  messages.setAttribute("aria-live", "polite");
   const empty = document.createElement("p");
   empty.className = "slp-assistant-empty";
   empty.textContent = "Chiedi una spiegazione sul PDF attivo o sull’output del terminale.";
@@ -317,11 +308,14 @@ export function mountAssistant(options: MountAssistantOptions): { dispose(): voi
   hintClose.setAttribute("aria-label", "Nascondi suggerimento");
   hintClose.innerHTML = '<svg xmlns="http://www.w3.org/2000/svg" width="12" height="12" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M18 6 6 18"/><path d="m6 6 12 12"/></svg>';
   hintPill.append(hintSend, hintClose);
-  composerHost.append(hintPill, composerSurface, composerFooter, contextPanel);
+  const sendErrorLine = document.createElement("div");
+  const blockingBanner = document.createElement("div");
+  const failureHost = document.createElement("div");
+  composerHost.append(hintPill, sendErrorLine, blockingBanner, composerSurface, composerFooter, contextPanel);
   const srAnnouncer = document.createElement("div");
   srAnnouncer.className = "slp-assistant-sr-only";
   srAnnouncer.setAttribute("role", "status");
-  root.append(status, messages, composerHost, srAnnouncer);
+  root.append(messages, composerHost, srAnnouncer);
 
   fullscreenPortal = mountFullscreenPortal(root, "slp-assistant-fullscreen", signal, (isFullscreen) => {
     fullscreenButton.title = isFullscreen ? "Esci da tutto schermo" : "Apri assistente a tutto schermo";
@@ -353,6 +347,18 @@ export function mountAssistant(options: MountAssistantOptions): { dispose(): voi
   let awaitingToolIds: ReadonlySet<string> = new Set();
   let lastPendingKey = "";
   let lastTerminalSessionId: SessionId | null = null;
+  let retryDeadEnd = false;
+  /** Episodes attached to the last send, so a resend of a stuck-hint prompt keeps them. */
+  let lastSentEpisodes: readonly TerminalEpisode[] | undefined;
+  let lastTurn: { failure: ClassifiedFailure; escalated: boolean; path: "run" | "resend" | "none" } | null = null;
+  /** The student pressed Stop during the current run, so an interruption is theirs and not the backend's. */
+  let stopRequested = false;
+  let lastStatus: ProjectedAgentSnapshot["status"] | null = null;
+  let streakState: StreakState = EMPTY_STREAK_STATE;
+  let runId = 0;
+  let catalogFailure: ClassifiedFailure | null = null;
+  let sessionFailure: ClassifiedFailure | null = null;
+  const feedbackTimers = new Set<ReturnType<typeof setTimeout>>();
   const renderedEntries: AssistantEntry[] = [];
   const commandActionHandles: Array<ReturnType<PluginFrontendContext["ui"]["mountButton"]>> = [];
   const pendingActionHandles: Array<ReturnType<PluginFrontendContext["ui"]["mountButton"]>> = [];
@@ -374,20 +380,20 @@ export function mountAssistant(options: MountAssistantOptions): { dispose(): voi
     stickToBottom = messages.scrollHeight - messages.scrollTop - messages.clientHeight < STICK_TO_BOTTOM_PX;
   }, { signal: widgetSignal });
 
-  const CLEAR_ARMED_STATUS = "Conferma con «Cancella chat?» oppure premi Esc per annullare.";
+  const CLEAR_ARMED_ANNOUNCEMENT = "Conferma con «Cancella chat?» oppure premi Esc per annullare.";
   function setClearArmed(armed: boolean): void {
     clearTimeout(clearArmTimer);
     clearConfirm.hidden = !armed;
     clearButton.setAttribute("aria-expanded", String(armed));
     if (armed) {
-      updateStatus(CLEAR_ARMED_STATUS);
+      srAnnouncer.textContent = CLEAR_ARMED_ANNOUNCEMENT;
       clearConfirm.focus();
       clearArmTimer = setTimeout(() => {
         if (clearConfirm.contains(document.activeElement)) clearButton.focus();
         setClearArmed(false);
       }, CLEAR_ARM_MS);
-    } else if (status.textContent === CLEAR_ARMED_STATUS) {
-      updateStatus("");
+    } else if (srAnnouncer.textContent === CLEAR_ARMED_ANNOUNCEMENT) {
+      srAnnouncer.textContent = "";
     }
   }
   clearButton.addEventListener("click", () => {
@@ -440,6 +446,11 @@ export function mountAssistant(options: MountAssistantOptions): { dispose(): voi
       })),
     }, { signal: widgetSignal });
   }, { signal: widgetSignal });
+
+  function openModelPicker(): void {
+    if (modelHost.getAttribute("aria-disabled") === "true") return;
+    modelHost.click();
+  }
 
   modeHost.addEventListener("click", () => {
     if (busy || modeHost.getAttribute("aria-disabled") === "true") return;
@@ -515,7 +526,21 @@ export function mountAssistant(options: MountAssistantOptions): { dispose(): voi
     contextHost.focus();
   }, { capture: true, signal: widgetSignal });
 
+  const failureBlock = mountFailureBlock(failureHost, {
+    ctx,
+    signal: widgetSignal,
+    sendErrorHost: sendErrorLine,
+    bannerHost: blockingBanner,
+    onRetryTurn: retryLast,
+    onChangeModel: openModelPicker,
+    onRetryBlocking: (failure) => {
+      if (failure.kind === "catalog-unavailable" || failure.kind === "no-model") loadCatalog();
+      else initSession();
+    },
+  });
+
   let dictationActive = false;
+  let lastDictationError: string | null = null;
   const dictationHandle = ctx.ui.mountDictation(dictationHost, {
     onTranscript(text) {
       draft = `${draft}${draft && !draft.endsWith(" ") ? " " : ""}${text}`;
@@ -529,6 +554,8 @@ export function mountAssistant(options: MountAssistantOptions): { dispose(): voi
       dictationButton.setAttribute("aria-pressed", String(state.active));
       dictationButton.setAttribute("aria-label", state.active ? "Ferma dettatura" : "Avvia dettatura vocale");
       dictationButton.title = state.error ?? (state.active ? "Ferma dettatura" : "Dettatura vocale");
+      if (state.error && state.error !== lastDictationError) rejectSend(state.error, "Dettatura non riuscita");
+      lastDictationError = state.error ?? null;
     },
   }, { signal: widgetSignal });
   dictationButton.addEventListener("click", () => {
@@ -549,10 +576,19 @@ export function mountAssistant(options: MountAssistantOptions): { dispose(): voi
     if (event.key === "Enter" && !event.shiftKey) {
       event.preventDefault();
       void send();
-    } else if (event.key === "Escape" && busy) {
-      event.preventDefault();
-      void stop();
     }
+  }, { signal: widgetSignal });
+  root.addEventListener("keydown", (event) => {
+    if (event.key !== "Escape" || event.defaultPrevented || event.isComposing) return;
+    if (!clearConfirm.hidden) {
+      event.preventDefault();
+      setClearArmed(false);
+      return;
+    }
+    if (!contextPanel.hidden) return;
+    if (!busy) return;
+    event.preventDefault();
+    void stop();
   }, { signal: widgetSignal });
 
   const unsubscribe = ctx.onNotification((event) => {
@@ -562,40 +598,101 @@ export function mountAssistant(options: MountAssistantOptions): { dispose(): voi
     applySnapshot(snapshot);
   });
 
-  void ctx.call<ModelCatalogResponse>("ai-get-model-catalog").then((result) => {
-    if (signal.aborted) return;
-    catalog = result;
-    const preferred = modelValue ?? result.defaults?.model;
-    const available = (preferred && result.models.find((m) => m.provider === preferred.provider && m.id === preferred.id))
-      ?? result.models[0];
-    if (available) {
-      modelValue = { provider: available.provider, id: available.id };
-      const preferredThinking = initialPreferences?.thinkingLevel ?? result.defaults?.thinkingLevel;
-      thinkingValue = preferredThinking && available.supportedLevels.includes(preferredThinking)
-        ? preferredThinking
-        : available.supportedLevels.includes("medium") ? "medium" : available.supportedLevels[0];
-      syncModelControls();
-      publishPreferences();
-    } else {
-      updateStatus("Nessun modello AI disponibile nel catalogo LearnHarness.");
-    }
-  }).catch((error: unknown) => {
-    updateStatus(`Catalogo modelli non disponibile: ${error instanceof Error ? error.message : String(error)}`);
-  });
+  let catalogLoading = false;
+  let sessionLoading = false;
+  function syncBannerPending(): void {
+    failureBlock.setBannerPending(catalogLoading || sessionLoading);
+  }
 
-  void ctx.call<{ ok: boolean; snapshot?: ProjectedAgentSnapshot }>("ai-agent-init", {
-    sessionId: agentSessionId,
-  }).then((result) => {
-    if (signal.aborted || !result.ok || !result.snapshot) return;
-    const changed = agentSessionId !== result.snapshot.sessionId;
-    agentSessionId = result.snapshot.sessionId;
-    if (changed) publishPreferences();
-    applySnapshot(result.snapshot);
-  }).catch((error: unknown) => {
-    if (!signal.aborted) {
-      updateStatus(`Sessione assistente non disponibile: ${error instanceof Error ? error.message : String(error)}`);
-    }
-  });
+  function loadCatalog(): void {
+    if (catalogLoading || signal.aborted || disposed) return;
+    catalogLoading = true;
+    syncBannerPending();
+    void ctx.call<ModelCatalogResponse>("ai-get-model-catalog").then((result) => {
+      if (signal.aborted || disposed) return;
+      catalog = result;
+      const preferred = modelValue ?? result.defaults?.model;
+      const available = (preferred && result.models.find((m) => m.provider === preferred.provider && m.id === preferred.id))
+        ?? result.models[0];
+      if (available) {
+        catalogFailure = null;
+        modelValue = { provider: available.provider, id: available.id };
+        const preferredThinking = initialPreferences?.thinkingLevel ?? result.defaults?.thinkingLevel;
+        thinkingValue = preferredThinking && available.supportedLevels.includes(preferredThinking)
+          ? preferredThinking
+          : available.supportedLevels.includes("medium") ? "medium" : available.supportedLevels[0];
+        syncModelControls();
+        publishPreferences();
+      } else {
+        catalogFailure = classifyFailure({ origin: "no-model" });
+        syncModelControls();
+      }
+      renderBlocking();
+    }).catch((error: unknown) => {
+      if (signal.aborted || disposed) return;
+      catalogFailure = classifyFailure({ origin: "catalog", error: errorText(error) });
+      syncModelControls();
+      renderBlocking();
+    }).finally(() => {
+      catalogLoading = false;
+      if (!disposed) syncBannerPending();
+    });
+  }
+
+  function initSession(): void {
+    if (sessionLoading || signal.aborted || disposed) return;
+    sessionLoading = true;
+    syncBannerPending();
+    void ctx.call<{ ok: boolean; error?: string; snapshot?: ProjectedAgentSnapshot }>("ai-agent-init", {
+      sessionId: agentSessionId,
+    }).then((result) => {
+      if (signal.aborted || disposed) return;
+      if (!result.ok || !result.snapshot) {
+        sessionFailure = classifyFailure({ origin: "session-init", error: result.error });
+        syncModelControls();
+        renderBlocking();
+        return;
+      }
+      sessionFailure = null;
+      const changed = agentSessionId !== result.snapshot.sessionId;
+      agentSessionId = result.snapshot.sessionId;
+      if (changed) publishPreferences();
+      applySnapshot(result.snapshot);
+      syncModelControls();
+      renderBlocking();
+    }).catch((error: unknown) => {
+      if (signal.aborted || disposed) return;
+      sessionFailure = classifyFailure({ origin: "session-init", error: errorText(error) });
+      syncModelControls();
+      renderBlocking();
+    }).finally(() => {
+      sessionLoading = false;
+      if (!disposed) syncBannerPending();
+    });
+  }
+
+  function errorText(error: unknown): string {
+    return error instanceof Error ? error.message : String(error);
+  }
+
+  function blockingFailure(): ClassifiedFailure | null {
+    return catalogFailure ?? sessionFailure;
+  }
+
+  function renderBlocking(): void {
+    failureBlock.showBanner(blockingFailure());
+  }
+
+  function rejectSend(error: string, title?: string): void {
+    failureBlock.showSendError(classifyFailure({ origin: "send-rejected", error }), title);
+  }
+
+  window.addEventListener("focus", () => {
+    if (catalogFailure?.kind === "no-model") loadCatalog();
+  }, { signal: widgetSignal });
+
+  loadCatalog();
+  initSession();
 
   function disposeEntry(entry: AssistantEntry): void {
     entry.markdown?.dispose();
@@ -624,7 +721,14 @@ export function mountAssistant(options: MountAssistantOptions): { dispose(): voi
     copyButton.hidden = !text;
     copyButton.innerHTML = ICON_COPY;
     setCopyLabel(copyButton, false);
-    entryEl.append(markdownHost, actionHost, copyButton);
+    const emptyNote = document.createElement("p");
+    emptyNote.className = "slp-assistant-empty-reply";
+    emptyNote.textContent = "Il modello non ha restituito alcun testo.";
+    emptyNote.hidden = true;
+    const toolFailNote = document.createElement("p");
+    toolFailNote.className = "slp-assistant-tool-fail-note";
+    toolFailNote.hidden = true;
+    entryEl.append(markdownHost, emptyNote, toolFailNote, actionHost, copyButton);
     entryEl.hidden = text.trim() === "";
     const md = ctx.ui.mountMarkdown(markdownHost, { text }, { signal: widgetSignal });
     messages.insertBefore(entryEl, pendingContainer);
@@ -635,6 +739,8 @@ export function mountAssistant(options: MountAssistantOptions): { dispose(): voi
       toolsKey: "",
       hasRunningTool: false,
       element: entryEl,
+      emptyNote,
+      toolFailNote,
       markdown: md,
       toolsHost,
       toolList: mountToolStepList(toolsHost, {
@@ -651,8 +757,8 @@ export function mountAssistant(options: MountAssistantOptions): { dispose(): voi
     return entry;
   }
 
-  function setCopyLabel(button: HTMLButtonElement, copied: boolean): void {
-    const label = copied ? "Risposta copiata" : "Copia risposta";
+  function setCopyLabel(button: HTMLButtonElement, copied: boolean, failed = false): void {
+    const label = failed ? "Copia non riuscita" : copied ? "Risposta copiata" : "Copia risposta";
     button.title = label;
     button.setAttribute("aria-label", label);
     button.innerHTML = copied ? ICON_CHECK : ICON_COPY;
@@ -662,14 +768,13 @@ export function mountAssistant(options: MountAssistantOptions): { dispose(): voi
   async function copyEntry(entry: AssistantEntry): Promise<void> {
     const button = entry.copyButton;
     if (!button || !entry.text) return;
-    try {
-      if (!navigator.clipboard?.writeText) throw new Error("Clipboard non disponibile.");
-      await navigator.clipboard.writeText(entry.text);
-      setCopyLabel(button, true);
-      setTimeout(() => setCopyLabel(button, false), 1500);
-    } catch (error) {
-      updateStatus(error instanceof Error ? error.message : "Copia non riuscita.");
-    }
+    const copied = await copyText(entry.text);
+    setCopyLabel(button, copied, !copied);
+    const timer = setTimeout(() => {
+      feedbackTimers.delete(timer);
+      if (!disposed) setCopyLabel(button, false);
+    }, 1500);
+    feedbackTimers.add(timer);
   }
 
   function syncToolCalls(entry: AssistantEntry, toolCalls: ProjectedToolCall[]): void {
@@ -685,6 +790,12 @@ export function mountAssistant(options: MountAssistantOptions): { dispose(): voi
   function applySnapshot(snapshot: ProjectedAgentSnapshot): void {
     if (disposed) return;
     const wasBusy = busy;
+    const previousStatus = lastStatus;
+    lastStatus = snapshot.status;
+    if (snapshot.status === "running" && !wasBusy) {
+      stopRequested = false;
+      runId += 1;
+    }
     busy = snapshot.status === "running";
     waitingForInput = snapshot.status === "waiting" && snapshot.pendingCommands.length > 0;
     awaitingToolIds = new Set(snapshot.pendingCommands.map((item) => item.toolCallId));
@@ -695,19 +806,7 @@ export function mountAssistant(options: MountAssistantOptions): { dispose(): voi
     dictationButton.setAttribute("aria-disabled", String(busy));
     syncModelControls();
 
-    if (snapshot.status === "running") {
-      updateStatus(snapshot.activeTool ? `Esecuzione ${formatToolLabel(snapshot.activeTool)}…` : "");
-    } else if (waitingForInput) {
-      updateStatus("In attesa di conferma per eseguire il comando.");
-    } else if (snapshot.status === "error") {
-      updateStatus(snapshot.error || "La generazione non è riuscita.");
-    } else if (snapshot.status === "interrupted") {
-      updateStatus(snapshot.error || "Generazione interrotta.");
-    } else {
-      updateStatus("");
-    }
-
-    const nextMessages = snapshot.messages;
+    const nextMessages = visibleMessages(snapshot.messages);
     let divergeIndex = renderedEntries.length;
     for (let i = 0; i < Math.min(renderedEntries.length, nextMessages.length); i++) {
       if (renderedEntries[i]!.role !== nextMessages[i]!.role) {
@@ -739,11 +838,25 @@ export function mountAssistant(options: MountAssistantOptions): { dispose(): voi
       } else {
         if (entry.text !== msg.text) {
           entry.text = msg.text;
-          entry.element.hidden = msg.text.trim() === "";
           entry.markdown?.update({ text: msg.text });
           if (entry.copyButton) entry.copyButton.hidden = !msg.text;
         }
         syncToolCalls(entry, msg.toolCalls ?? []);
+      }
+
+      if (msg.role === "assistant" && entry.emptyNote) {
+        const showNote = shouldShowEmptyReplyNote({
+          status: snapshot.status,
+          isLast: i === nextMessages.length - 1,
+          text: msg.text,
+        });
+        entry.emptyNote.hidden = !showNote;
+        const toolNote = i === nextMessages.length - 1 && snapshot.status === "idle" ? failedToolsNote(msg.toolCalls ?? []) : null;
+        if (entry.toolFailNote) {
+          entry.toolFailNote.textContent = toolNote ?? "";
+          entry.toolFailNote.hidden = toolNote === null;
+        }
+        entry.element.hidden = msg.text.trim() === "" && !showNote && toolNote === null;
       }
 
       if (msg.role === "assistant" && !busy && msg.text && entry.actionRenderedForText !== msg.text) {
@@ -753,6 +866,7 @@ export function mountAssistant(options: MountAssistantOptions): { dispose(): voi
     }
 
     renderPendingCommands(snapshot.pendingCommands);
+    syncFailure(snapshot, previousStatus);
 
     const hasContent = nextMessages.length > 0 || snapshot.pendingCommands.length > 0;
     if (hasContent) {
@@ -830,8 +944,13 @@ export function mountAssistant(options: MountAssistantOptions): { dispose(): voi
         settled = true;
         approveHandle.update({ disabled: true });
         rejectHandle.update({ disabled: true });
-        updateStatus(approved ? "Esecuzione comando in corso…" : "Comando rifiutato…");
-        await answerTool(item.toolCallId, approved);
+        srAnnouncer.textContent = approved ? "Esecuzione comando in corso…" : "Comando rifiutato.";
+        const ok = await answerTool(item.toolCallId, approved);
+        if (!ok && !disposed) {
+          settled = false;
+          approveHandle.update({ disabled: false });
+          rejectHandle.update({ disabled: false });
+        }
       };
 
       approveHandle = ctx.ui.mountButton(actions, {
@@ -852,8 +971,12 @@ export function mountAssistant(options: MountAssistantOptions): { dispose(): voi
     }
   }
 
-  async function answerTool(toolCallId: string, approved: boolean): Promise<void> {
-    if (!agentSessionId) return;
+  /** Resolves true when the answer went through; false leaves the confirmation buttons to come back. */
+  async function answerTool(toolCallId: string, approved: boolean): Promise<boolean> {
+    if (!agentSessionId) {
+      rejectSend("Sessione assistente non disponibile.");
+      return false;
+    }
     try {
       const result = await ctx.call<{ ok: boolean; error?: string; snapshot?: ProjectedAgentSnapshot }>(
         "ai-agent-answer",
@@ -866,20 +989,24 @@ export function mountAssistant(options: MountAssistantOptions): { dispose(): voi
           workspaceId,
         },
       );
+      if (disposed) return false;
       if (result.ok && result.snapshot) {
+        failureBlock.hideSendError();
         applySnapshot(result.snapshot);
-      } else if (!result.ok) {
-        updateStatus(result.error || "Impossibile inviare la risposta.");
+        return true;
       }
+      rejectSend(result.ok ? "Risposta dell’assistente non valida." : result.error || "Impossibile inviare la risposta.");
+      return false;
     } catch (error) {
-      updateStatus(error instanceof Error ? error.message : String(error));
+      if (!disposed) rejectSend(errorText(error));
+      return false;
     }
   }
 
   async function handleClearChat(): Promise<void> {
     if (busy) return;
     try {
-      const result = await ctx.call<{ ok: boolean; snapshot?: ProjectedAgentSnapshot }>("ai-agent-reset", {
+      const result = await ctx.call<{ ok: boolean; error?: string; snapshot?: ProjectedAgentSnapshot }>("ai-agent-reset", {
         sessionId: agentSessionId,
       });
       if (result.ok && result.snapshot) {
@@ -888,10 +1015,14 @@ export function mountAssistant(options: MountAssistantOptions): { dispose(): voi
         for (const entry of renderedEntries.splice(0)) disposeEntry(entry);
         for (const handle of commandActionHandles.splice(0)) handle.dispose();
         lastPendingKey = "";
+        lastSentEpisodes = undefined;
+        failureBlock.hideSendError();
         applySnapshot(result.snapshot);
+      } else if (!result.ok) {
+        rejectSend(result.error || "Impossibile cancellare la chat.");
       }
     } catch (error) {
-      updateStatus(error instanceof Error ? error.message : String(error));
+      rejectSend(errorText(error));
     }
   }
 
@@ -1041,13 +1172,7 @@ export function mountAssistant(options: MountAssistantOptions): { dispose(): voi
         variant: "outline",
         size: "xs",
         onClick: async () => {
-          try {
-            if (!navigator.clipboard?.writeText) throw new Error("Clipboard non disponibile.");
-            await navigator.clipboard.writeText(suggestion.command);
-            feedback.textContent = "Comando copiato.";
-          } catch (error) {
-            feedback.textContent = error instanceof Error ? error.message : "Copia non riuscita.";
-          }
+          feedback.textContent = await copyText(suggestion.command) ? "Comando copiato." : "Copia non riuscita.";
         },
       }, { signal: widgetSignal });
       commandActionHandles.push(copyHandle);
@@ -1091,7 +1216,7 @@ export function mountAssistant(options: MountAssistantOptions): { dispose(): voi
       systemPrompt: contextSettings.systemPrompt,
       ...selection,
     });
-    const pdfContext = selection.pdf ? getActiveDocument({ light: true }) : null;
+    const pdfContext = contextSettings.includePdf && selection.pdf ? getActiveDocument({ light: true }) : null;
     refreshContextPreview(true);
     return { built, pdfContext: pdfContext?.kind === "pdf" ? pdfContext : null };
   }
@@ -1106,12 +1231,12 @@ export function mountAssistant(options: MountAssistantOptions): { dispose(): voi
   /** Resolves true only when the message was dispatched to the agent. */
   async function send(sendOptions: { override?: string; attachedEpisodes?: readonly TerminalEpisode[] } = {}): Promise<boolean> {
     const { override, attachedEpisodes } = sendOptions;
-    if (busy || waitingForInput || !agentSessionId) return false;
+    if (busy || waitingForInput || !agentSessionId || blockingFailure()) return false;
     if (dictationActive) {
       try {
         await dictationHandle.finish();
       } catch (error) {
-        updateStatus(error instanceof Error ? error.message : "Dettatura non disponibile.");
+        rejectSend(errorText(error) || "Dettatura non disponibile.", "Dettatura non riuscita");
         return false;
       }
       if (busy || waitingForInput || disposed) return false;
@@ -1120,28 +1245,73 @@ export function mountAssistant(options: MountAssistantOptions): { dispose(): voi
     if (!question || !modelValue) return false;
 
     const { built, pdfContext } = assembleContext(question, attachedEpisodes);
-    lastTerminalSessionId = getTerminalCommandTarget()?.getSessionId() ?? null;
-    busy = true;
-    stickToBottom = true;
-    setContextOpen(false);
+    lastSentEpisodes = attachedEpisodes;
+    const unsentDraft = override === undefined ? draft : undefined;
     if (override === undefined) {
       draft = "";
       composerInput.value = "";
       autoGrowComposer();
     }
+    return dispatch({ userMessage: built.userMessage, pdfContext, unsentDraft, resume: false });
+  }
+
+  /**
+   * Re-runs the last turn. When the history already ends with the prompt the backend just continues it;
+   * otherwise the question is sent again with the context assembled now.
+   */
+  function retryLast(): void {
+    if (busy || waitingForInput || !agentSessionId || !modelValue || blockingFailure()) return;
+    const question = renderedEntries.findLast((entry) => entry.role === "user")?.text.trim();
+    if (!question) return;
+    if (lastTurn?.path === "run") {
+      const active = getActiveDocument({ light: true });
+      void dispatch({ userMessage: question, pdfContext: contextSettings.includePdf && active?.kind === "pdf" ? active : null, unsentDraft: undefined, resume: true });
+      return;
+    }
+    const { built, pdfContext } = assembleContext(question, lastSentEpisodes);
+    void dispatch({ userMessage: built.userMessage, pdfContext, unsentDraft: undefined, resume: true });
+  }
+
+  async function dispatch(request: {
+    userMessage: string;
+    pdfContext: { tabId?: string; name?: string } | null;
+    unsentDraft: string | undefined;
+    resume: boolean;
+  }): Promise<boolean> {
+    const { userMessage, pdfContext, unsentDraft, resume } = request;
+    lastTerminalSessionId = getTerminalCommandTarget()?.getSessionId() ?? null;
+    busy = true;
+    stopRequested = false;
+    runId += 1;
+    stickToBottom = true;
+    setContextOpen(false);
+    if (!resume) clearFailure();
+    failureBlock.hideSendError();
     dictationButton.setAttribute("aria-disabled", "true");
     syncModelControls();
-    updateStatus("");
     srAnnouncer.textContent = "";
     syncTyping();
 
+    const fail = (message: string, reason?: unknown): void => {
+      if (signal.aborted || disposed) return;
+      busy = false;
+      if (resume && isRetryDeadEnd(reason)) retryDeadEnd = true;
+      if (resume && lastTurn) showTurnFailure();
+      dictationButton.setAttribute("aria-disabled", "false");
+      if (unsentDraft !== undefined) restoreUnsentDraft(unsentDraft);
+      syncModelControls();
+      syncTyping();
+      rejectSend(message);
+    };
+
     try {
-      const result = await ctx.call<{ ok: boolean; error?: string; snapshot?: ProjectedAgentSnapshot }>("ai-agent-send", {
+      const result = await ctx.call<{ ok: boolean; error?: string; reason?: string; snapshot?: ProjectedAgentSnapshot }>("ai-agent-send", {
         sessionId: agentSessionId,
         requestId: crypto.randomUUID(),
         model: modelValue,
         thinkingLevel: thinkingValue,
-        userMessage: built.userMessage,
+        userMessage,
+        resume,
         workspaceId,
         activePdfTabId: pdfContext?.tabId,
         activePdfName: pdfContext?.name,
@@ -1149,28 +1319,42 @@ export function mountAssistant(options: MountAssistantOptions): { dispose(): voi
         pedagogicalMode: contextSettings.pedagogicalMode,
       });
       if (result.ok && result.snapshot) {
+        if (resume) retryDeadEnd = false;
         applySnapshot(result.snapshot);
       } else if (!result.ok) {
-        busy = false;
-        dictationButton.setAttribute("aria-disabled", "false");
-        syncModelControls();
-        syncTyping();
-        updateStatus(result.error || "La richiesta non è stata avviata.");
+        fail(result.error || "La richiesta non è stata avviata.", result.reason);
+      } else {
+        fail("Risposta dell’assistente non valida.");
       }
       return result.ok;
     } catch (error) {
-      busy = false;
-      dictationButton.setAttribute("aria-disabled", "false");
-      syncModelControls();
-      syncTyping();
-      updateStatus(error instanceof Error ? error.message : String(error));
+      fail(errorText(error));
       return false;
     }
   }
 
+  /** Puts back a message the agent did not take. Text typed since the send goes after it, so nothing is lost. */
+  function restoreUnsentDraft(unsent: string): void {
+    draft = draft.trim() === "" ? unsent : `${unsent}\n${draft}`;
+    composerInput.value = draft;
+    autoGrowComposer();
+    syncActionButton();
+  }
+
   async function stop(): Promise<void> {
     if (!agentSessionId) return;
-    await ctx.call("ai-agent-abort", { sessionId: agentSessionId }).catch(() => undefined);
+    stopRequested = true;
+    let failed = false;
+    try {
+      const result = await ctx.call<{ ok?: boolean } | undefined>("ai-agent-abort", { sessionId: agentSessionId });
+      failed = result?.ok === false;
+    } catch {
+      failed = true;
+    }
+    if (failed && !disposed) {
+      stopRequested = false;
+      rejectSend("Impossibile interrompere la risposta.");
+    }
   }
 
   function isReasoningModel(): boolean {
@@ -1189,14 +1373,15 @@ export function mountAssistant(options: MountAssistantOptions): { dispose(): voi
   }
 
   function syncActionButton(): void {
+    const blocked = blockingFailure();
     const label = busy ? "Interrompi generazione" : "Invia messaggio";
     if (actionButton.dataset.mode !== (busy ? "stop" : "send")) {
       actionButton.dataset.mode = busy ? "stop" : "send";
       actionButton.innerHTML = busy ? ICON_STOP : ICON_SEND;
     }
-    actionButton.title = busy ? "Interrompi (Esc)" : label;
+    actionButton.title = busy ? "Interrompi (Esc)" : blocked ? blocked.title : label;
     actionButton.setAttribute("aria-label", label);
-    actionButton.setAttribute("aria-disabled", String(!busy && (waitingForInput || !modelValue || !draft.trim())));
+    actionButton.setAttribute("aria-disabled", String(!busy && (waitingForInput || !modelValue || !draft.trim() || blocked !== null)));
   }
 
   function syncModelControls(): void {
@@ -1219,8 +1404,43 @@ export function mountAssistant(options: MountAssistantOptions): { dispose(): voi
     syncHintAvailability();
   }
 
-  function updateStatus(override?: string): void {
-    status.textContent = override ?? "";
+  function clearFailure(): void {
+    retryDeadEnd = false;
+    lastTurn = null;
+    failureBlock.clearTurn();
+  }
+
+  function showTurnFailure(): void {
+    if (!lastTurn) return;
+    const { failure, escalated, path } = lastTurn;
+    failureBlock.showTurn(failure, escalated, {
+      canRetry: path !== "none" && !retryDeadEnd,
+      retryNote: path === "resend" ? "Riprova ripete la domanda con il contesto attuale." : "Riprova riprende la richiesta originale.",
+    });
+  }
+
+  function syncFailure(snapshot: ProjectedAgentSnapshot, previousStatus: ProjectedAgentSnapshot["status"] | null): void {
+    const { status } = snapshot;
+    if (status !== "error" && status !== "interrupted") {
+      if (status === "idle") streakState = EMPTY_STREAK_STATE;
+      clearFailure();
+      return;
+    }
+    const last = snapshot.messages.at(-1);
+    const failure = classifyFailure({
+      origin: "generation",
+      status,
+      error: snapshot.error,
+      userStopped: stopRequested,
+      emptyText: last?.role === "assistant" && last.text.trim() === "" && (last.toolCalls?.length ?? 0) === 0,
+    });
+    const modelKey = modelValue ? `${modelValue.provider}:${modelValue.id}` : "";
+    streakState = recordFailure(streakState, { kind: failure.kind, modelKey, runId, restored: previousStatus === null });
+    lastTurn = { failure, escalated: shouldEscalate(failure, streakState.streak), path: retryPathOf(snapshot.messages) };
+    showTurnFailure();
+    if (failureHost.parentElement !== messages || failureHost.nextElementSibling !== pendingContainer) {
+      messages.insertBefore(failureHost, pendingContainer);
+    }
   }
 
   let refreshTimer: ReturnType<typeof setTimeout> | undefined;
@@ -1241,6 +1461,9 @@ export function mountAssistant(options: MountAssistantOptions): { dispose(): voi
     clearTimeout(refreshTimer);
     clearTimeout(clearArmTimer);
     clearTimeout(modeTipTimer);
+    for (const timer of feedbackTimers) clearTimeout(timer);
+    feedbackTimers.clear();
+    failureBlock.dispose();
     fullscreenPortal?.dispose();
     widgetAc.abort();
     unsubscribe();
@@ -1260,6 +1483,8 @@ export function mountAssistant(options: MountAssistantOptions): { dispose(): voi
 
   function hintUnavailableReason(): string | null {
     if (busy || waitingForInput) return "Disponibile quando l’assistente ha finito";
+    const blocked = blockingFailure();
+    if (blocked) return blocked.title;
     if (!modelValue) return "Seleziona un modello per chiedere un indizio";
     if (!agentSessionId) return "Assistente non ancora pronto";
     return null;

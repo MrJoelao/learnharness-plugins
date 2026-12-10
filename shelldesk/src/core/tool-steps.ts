@@ -136,3 +136,15 @@ export function describeToolStep(call: ProjectedToolCall, awaiting: ReadonlySet<
     hasLabCheckCard: call.name === "propose_lab_check" && state === "ok",
   };
 }
+
+/** «Ha proseguito senza: …» for tool calls that failed in an answer that still completed; null when none did. */
+export function failedToolsNote(calls: readonly ProjectedToolCall[]): string | null {
+  const labels: string[] = [];
+  for (const call of calls) {
+    if (call.outcome.status !== "error") continue;
+    const text = copyFor(call.name).error;
+    const label = text.charAt(0).toLowerCase() + text.slice(1);
+    if (!labels.includes(label)) labels.push(label);
+  }
+  return labels.length === 0 ? null : `Ha proseguito senza: ${labels.join(", ")}`;
+}

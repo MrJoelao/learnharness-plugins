@@ -1,6 +1,6 @@
 import assert from "node:assert/strict";
 import { test } from "node:test";
-import { MAX_TOOL_ARGS_CHARS, MAX_TOOL_OUTPUT_CHARS, extractUserQuestionText, parseProjectedAgentSnapshot, projectAgentSnapshot } from "../src/core/agent-messages.ts";
+import { MAX_TOOL_ARGS_CHARS, MAX_TOOL_OUTPUT_CHARS, extractUserQuestionText, parseProjectedAgentSnapshot, projectAgentSnapshot, visibleMessages, type ProjectedAssistantMessage } from "../src/core/agent-messages.ts";
 
 test("extractUserQuestionText strips injected PDF and terminal context", () => {
   const raw = [
@@ -156,4 +156,39 @@ test("parseProjectedAgentSnapshot rejects malformed payloads", () => {
     { ...ok, pendingCommands: [{ toolCallId: "t" }] },
     { ...ok, error: 3 },
   ]) assert.equal(parseProjectedAgentSnapshot(bad), null);
+});
+
+test("extractUserQuestionText strips injected learner_context", () => {
+  const raw = "User question:\nPerché?\n\n<learner_context>\nlivello: base\n</learner_context>";
+  assert.equal(extractUserQuestionText(raw), "Perché?");
+});
+
+test("projectAgentSnapshot flags an assistant message whose run ended in error", () => {
+  const projected = projectAgentSnapshot({
+    id: "s",
+    status: "error",
+    pending: [],
+    messages: [
+      { role: "user", content: "User question:\nCiao" },
+      { role: "assistant", content: [], stopReason: "error" },
+    ],
+  });
+  assert.equal(projected.messages[1]?.failed, true);
+  assert.equal(parseProjectedAgentSnapshot(projected)?.messages[1]?.failed, true);
+  const ok = projectAgentSnapshot({
+    id: "s",
+    status: "idle",
+    pending: [],
+    messages: [{ role: "user", content: "x" }, { role: "assistant", content: [{ type: "text", text: "ok" }], stopReason: "stop" }],
+  });
+  assert.equal(ok.messages[1]?.failed, undefined);
+});
+
+test("visibleMessages hides the user turn repeated after a failed answer", () => {
+  const user = (text: string): ProjectedAssistantMessage => ({ role: "user", text });
+  const failed: ProjectedAssistantMessage = { role: "assistant", text: "", toolCalls: [], failed: true };
+  assert.deepEqual(visibleMessages([user("a"), failed, user("a")]), [user("a"), failed]);
+  assert.equal(visibleMessages([user("a"), failed, user("b")]).length, 3);
+  const answered: ProjectedAssistantMessage = { role: "assistant", text: "risposta", toolCalls: [] };
+  assert.equal(visibleMessages([user("a"), answered, user("a")]).length, 3);
 });

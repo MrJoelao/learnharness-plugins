@@ -34,7 +34,7 @@ I test unitari coprono logica pura e input di sicurezza. Le verifiche che richie
 - [ ] Cache locale piena o IndexedDB non disponibile: il PDF resta apribile e la UI segnala che non è stato memorizzato per il ripristino.
 - [ ] I file testuali vanno selezionati di nuovo dopo il riavvio; i contenuti non vengono memorizzati.
 - [ ] PDF senza testo: contenuto visibile e limite AI dichiarato.
-- [ ] AI: modello/thinking host, streaming, stop e Markdown.
+- [ ] AI: streaming, stop e Markdown.
 - [ ] Anteprima AI: solo il documento attivo. Per un PDF le pagine visibili e quelle adiacenti, nessun altro PDF aperto; per un file testuale il buffer corrente, modifiche non salvate comprese, e nessun altro file. Un file sensibile (`.env`, `id_rsa`, `secrets.yaml`, una chiave PEM) non viene inviato e il chip «Contesto» mostra un avviso.
 - [ ] Output terminale escluso di default; dopo consenso verifica limite e redazione.
 - [ ] Blocchi shell: Copia, Inserisci senza Enter, rifiuto snippet multilinea e sessione cambiata.
@@ -58,6 +58,30 @@ I test unitari coprono logica pura e input di sicurezza. Le verifiche che richie
 - [ ] Cancella chat: il cestino mostra la pillola «Cancella chat?» e il focus passa su di essa; Invio cancella. Esc o un secondo clic sul cestino annullano. Dopo 4 secondi senza conferma la pillola sparisce e il focus torna al cestino.
 - [ ] I tre puntini di attesa spariscono appena compare testo in streaming o uno strumento in esecuzione.
 - [ ] Tema scuro e chiaro: il focus da tastiera sul pulsante di invio è visibile; il pulsante copia sta dentro il messaggio senza coprire il testo; la pillola «Cancella chat?» ha la stessa altezza dei pulsanti a icona.
+
+## Assistente: selettori, tutto schermo, errori
+
+Per provocare gli errori: chiave del provider sbagliata nelle impostazioni di LearnHarness (accesso), rete staccata prima o durante una risposta (connessione), riavvio del backend di LearnHarness durante una risposta (interruzione), nessun provider configurato (nessun modello), permesso del microfono negato (dettatura). Ripeti i controlli visivi in tema scuro e chiaro e con la barra laterale dell'assistente alla larghezza minima.
+
+- [ ] Selettori: il chip del modello apre un menu con i modelli del catalogo, il chip del ragionamento un menu con i livelli. Con un modello senza ragionamento il chip del ragionamento è disattivato. Durante una risposta entrambi sono disattivati. La scelta resta dopo l'uscita dalla workspace.
+- [ ] Tutto schermo dell'assistente: il menu del modello, il menu della modalità e il dialog «Contesto» si aprono sopra il pannello. Lo stesso con il PDF a tutto schermo e un dialog dell'host. Il terminale flottante aperto non copre un dialog dell'host (per esempio la connessione Docker o SSH). Il tutto schermo copre solo l'area del plugin, non la barra superiore dell'host.
+- [ ] Esc durante lo streaming con il focus su un messaggio, su un pulsante del pannello o sul composer: la risposta si ferma e sotto il turno compare «Interrotta da te», senza riquadro d'errore. Con «Cancella chat?» visibile Esc annulla la conferma e non ferma nulla; con il pannello «Contesto» aperto Esc non ferma la risposta. A tutto schermo il primo Esc ferma la risposta, il secondo esce dal tutto schermo.
+- [ ] Chiave non valida: il riquadro sotto il turno dice «Chiave o accesso al provider non validi», non c'è «Riprova», il pulsante principale è «Cambia modello» e apre il menu del modello. In cima al pannello non compare nessuna riga di stato.
+- [ ] Rete staccata: «Connessione al modello non riuscita» con «Riprova» e «Cambia modello». «Dettagli» si apre e mostra il messaggio grezzo; «Copia dettagli» diventa «Copiato» per circa un secondo e mezzo e negli appunti ci sono titolo e messaggio.
+- [ ] Escalation: con la rete staccata premi «Riprova» due volte sullo stesso modello. Al secondo errore il pulsante principale è «Prova un altro modello» e «Riprova» è secondario. Cambiando modello il conteggio riparte.
+- [ ] Riprova, richiesta originale: un errore prima che il modello scriva testo mostra «Riprova riprende la richiesta originale.»; dopo il clic la domanda non compare due volte.
+- [ ] Riprova, nuova domanda: un errore dopo un testo parziale mostra «Riprova ripete la domanda con il contesto attuale.». Attiva l'output del terminale, premi «Riprova» e controlla che la domanda compaia una volta sola e che la risposta tenga conto del terminale.
+- [ ] Riprova assente: in «Assistito» approva un comando e stacca la rete prima che arrivi la risposta che lo commenta; il riquadro offre solo «Cambia modello». Un nuovo messaggio riparte normalmente.
+- [ ] Riavvio del backend durante una risposta: alla riapertura il turno mostra «Risposta interrotta: il backend si è riavviato» con «Riprova»; il riquadro non conta per l'escalation.
+- [ ] Nessun modello: senza provider configurato, sopra il composer compare «Nessun modello AI disponibile» con «Ricontrolla». Invio e pillola del suggerimento sono disattivati e il loro tooltip riporta il titolo dell'avviso. Configura un provider in un'altra finestra e torna su LearnHarness: l'avviso sparisce senza cliccare. «Ricontrolla» è disattivato mentre il controllo è in corso.
+- [ ] Catalogo o sessione non disponibili (backend del plugin che rifiuta `ai-get-model-catalog` o `ai-agent-init`): avviso con «Riprova», invio bloccato fino al successo.
+- [ ] Invio rifiutato: con il backend non raggiungibile invia un messaggio. Sopra il composer compare una riga con il motivo e «Chiudi», e il testo torna nel composer; il testo scritto nel frattempo va a capo sotto. «Chiudi» nasconde la riga, il successivo invio riuscito anche.
+- [ ] Dettatura con microfono negato: la riga sopra il composer dice «Dettatura non riuscita» con il motivo, una volta per errore.
+- [ ] Risposta vuota (per esempio un modello che risponde solo con il ragionamento): sotto il turno compare «Il modello non ha restituito alcun testo.».
+- [ ] Strumento fallito in una risposta riuscita: in «Solo lettura» chiedi di leggere un URL irraggiungibile. Se la risposta arriva, sotto compare «Ha proseguito senza: pagina non letta».
+- [ ] PDF: con «Includi il PDF attivo» spento chiedi di leggere il PDF aperto. Se l'assistente chiama `read_pdf`, lo strumento risponde che non c'è un PDF attivo.
+- [ ] Lettore di schermo (Orca o NVDA): durante lo streaming non legge i token; alla fine annuncia «Risposta completata.»; il riquadro d'errore viene letto una volta.
+- [ ] Tema scuro e chiaro: il bordo sinistro del riquadro è rosso per gli errori e arancione per il limite di richieste; testo e «Dettagli» sono leggibili. Barra laterale stretta: i pulsanti del riquadro vanno a capo senza uscire dal pannello, la riga di invio rifiutato e l'avviso bloccante restano dentro il composer.
 
 ## Build
 

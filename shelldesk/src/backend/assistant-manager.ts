@@ -30,6 +30,7 @@ import {
   type EnvironmentSnapshot,
 } from "../core/environment-snapshot.ts";
 import { condenseOutput, needsSummary } from "../core/output-summary.ts";
+import { decideRetry, retryErrorMessage } from "../core/assistant-retry.ts";
 import { isSafeId } from "../core/safe-id.ts";
 import { createSingleFlight } from "../core/single-flight.ts";
 import { classifyReadOnlyCommand, parseLabCheck, pipelineCommands } from "../core/lab-checks.ts";
@@ -65,6 +66,8 @@ interface AgentSendInput {
   activePdfName?: unknown;
   containerId?: unknown;
   pedagogicalMode?: unknown;
+  /** Re-run the persisted last user message instead of appending the text again. */
+  resume?: unknown;
 }
 
 interface AgentAnswerInput {
@@ -618,6 +621,11 @@ export function registerAssistantHandlers(ctx: PluginBackendContext, { workers }
 
       const definitionId = sessionDefinitionId(input.sessionId);
       if (!definitionId) return { ok: false, error: "Sessione assistente non valida." };
+      const retry = input.resume === true ? decideRetry(ctx.agents.get(input.sessionId)) : null;
+      if (retry?.action === "error") {
+        return { ok: false, error: retryErrorMessage(retry.reason), reason: retry.reason };
+      }
+      const previousContext = sessionContexts.get(input.sessionId);
       sessionContexts.set(input.sessionId, {
         workspaceId: isSafeId(input.workspaceId) ? input.workspaceId : undefined,
         activePdfTabId: isSafeId(input.activePdfTabId) ? input.activePdfTabId : undefined,
@@ -636,6 +644,12 @@ export function registerAssistantHandlers(ctx: PluginBackendContext, { workers }
       subscribeSession(input.sessionId);
 
       try {
+        if (retry?.action === "run") {
+          if (previousContext) sessionContexts.set(input.sessionId, previousContext);
+          const resumed = await ctx.agents.run(input.sessionId, { requestId: input.requestId, purpose: "user" });
+          return { ok: true, snapshot: projectAgentSnapshot(resumed) };
+        }
+        // The failed run committed an assistant message: the SDK cannot drop it, so the full prompt is sent again as a new user turn.
         const snapshot = await ctx.agents.send(input.sessionId, input.userMessage, {
           requestId: input.requestId,
           purpose: "user",
