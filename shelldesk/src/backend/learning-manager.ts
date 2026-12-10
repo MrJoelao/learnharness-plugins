@@ -124,7 +124,9 @@ export function registerLearningHandlers(
 
     ctx.handle("profile-reset-all", async () => {
       const deleted = await deleteAllProfiles(dataDirectory);
-      return deleted.ok ? { ok: true } : { ok: false, error: deleted.error };
+      if (!deleted.ok) return { ok: false, error: deleted.error };
+      emit("learning-profile-reset", {});
+      return { ok: true };
     }),
 
     ctx.handle("lab-check-run", forWorkspace(async (input, workspaceId) => {

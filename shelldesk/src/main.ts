@@ -140,7 +140,7 @@ export function activate(ctx: PluginFrontendContext): () => void {
     profileLabel.textContent = "Profilo di studio";
     const profileDescription = document.createElement("p");
     profileDescription.className = "slp-settings-description";
-    profileDescription.textContent = "Verifiche pratiche superate o no in ogni workspace, con il numero di tentativi. È l’unico dato che l’assistente ricorda: puoi vederlo nel Contesto.";
+    profileDescription.textContent = "Storico delle verifiche pratiche di ogni workspace (superate o no, con i tentativi). L’assistente lo usa per adattare le spiegazioni e puoi vederlo nel Contesto. Azzerarlo non cancella le chat.";
     const resetHost = document.createElement("div");
     resetHost.className = "lh-no-drag";
     const resetStatus = document.createElement("span");
@@ -159,7 +159,7 @@ export function activate(ctx: PluginFrontendContext): () => void {
       variant: "destructive",
       onClick: async () => {
         resetStatus.textContent = "";
-        const confirmed = await confirmAction(ctx, signal, "Azzerare il profilo di studio?", "Il profilo di studio di tutti i workspace verrà cancellato. L’operazione non si può annullare.", "Azzera", true);
+        const confirmed = await confirmAction(ctx, signal, "Azzerare il profilo di studio?", "Lo storico delle verifiche pratiche di tutti i workspace verrà cancellato. Le chat restano. L’operazione non si può annullare.", "Azzera", true);
         if (!confirmed || signal.aborted) return;
         try {
           const result = await ctx.call<{ ok: true } | { ok: false; error: string }>("profile-reset-all");

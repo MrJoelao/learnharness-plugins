@@ -887,24 +887,37 @@ export function mountAssistant(
   let learningSummary: { text: string; sourceLabel: string; items: string[] } | undefined;
   let learningFetchedAt = 0;
   let learningFetching = false;
+  /** Bumped on a profile reset so a fetch that started before it cannot write its stale summary back. */
+  let learningEpoch = 0;
   function refreshLearning(minAgeMs: number): void {
     if (workspaceId === undefined || contextSettings.includeLearning === false || learningFetching) return;
     if (Date.now() - learningFetchedAt < minAgeMs) return;
     learningFetching = true;
+    const epoch = learningEpoch;
     void ctx.call<Reply<{ text: string; sourceLabel: string; items: string[] }>>("learning-get-summary", { workspaceId })
       .then((result) => {
+        if (epoch !== learningEpoch) return;
         learningSummary = result.ok ? { text: result.text, sourceLabel: result.sourceLabel, items: result.items } : undefined;
       })
-      .catch(() => { learningSummary = undefined; })
+      .catch(() => { if (epoch === learningEpoch) learningSummary = undefined; })
       .finally(() => {
         learningFetching = false;
         learningFetchedAt = Date.now();
-        if (!disposed) refreshContextPreview();
+        if (disposed) return;
+        if (epoch !== learningEpoch) refreshLearning(0);
+        refreshContextPreview();
       });
   }
   function scheduleLearningRefresh(): void {
     refreshLearning(5_000);
   }
+  const unsubscribeLearningReset = ctx.onNotification((event) => {
+    if (event.topic !== "learning-profile-reset" || disposed) return;
+    learningEpoch += 1;
+    learningSummary = undefined;
+    refreshLearning(0);
+    refreshContextPreview();
+  });
 
   let contextPreviewKey = "";
   /** `full` reads the editor content (sensitive-file check, truncation notice); the chip refresh stays name-only. */
@@ -1185,6 +1198,7 @@ export function mountAssistant(
     fullscreenPortal?.dispose();
     widgetAc.abort();
     unsubscribe();
+    unsubscribeLearningReset();
     dictationHandle.dispose();
     for (const entry of renderedEntries) entry.markdown?.dispose();
     for (const handle of commandActionHandles) handle.dispose();

@@ -273,6 +273,18 @@ test("profile-reset-all deletes every workspace profile and is idempotent", asyn
   }
 });
 
+test("profile-reset-all announces the reset only when it succeeded", async () => {
+  const s = await learningSetup();
+  const resetEvents = () => s.events.filter((e) => e.topic === "learning-profile-reset");
+  await s.call("profile-reset-all", {});
+  assert.equal(resetEvents().length, 1, "a successful reset tells open assistants to drop their cached history");
+
+  const broken = await learningSetup();
+  await writeFile(join(broken.dataDirectory, "learner-profiles"), "not a directory");
+  assert.equal((await broken.call("profile-reset-all", {})).ok, false);
+  assert.equal(broken.events.filter((e) => e.topic === "learning-profile-reset").length, 0);
+});
+
 test("learning-get-summary returns the lab-check history as capped, redacted text and readable items", async () => {
   const s = await learningSetup();
   await s.call("lab-check-run", { workspaceId: "wsA", check });
