@@ -478,7 +478,11 @@ export function registerAssistantHandlers(ctx: PluginBackendContext, { workers }
         if (forgottenSessions.has(sessionId)) return textResult("The session was reset; the lab check was not saved.", true);
         checks.delete(check.id);
         checks.set(check.id, { check, toolCallId });
-        while (checks.size > MAX_STORED_CHECKS) checks.delete(checks.keys().next().value as string);
+        while (checks.size > MAX_STORED_CHECKS) {
+          const oldest = checks.keys().next();
+          if (oldest.done) break;
+          checks.delete(oldest.value);
+        }
         await writeSessionChecks(ctx.dataDirectory, sessionId, [...checks.values()]);
         if (!ctx.signal.aborted) ctx.events.emit("lab-check-proposed", { sessionId, toolCallId, check });
         return textResult(`Lab check "${check.title}" (id: ${check.id}) is shown to the student as a card. Do not reveal the solution.`);

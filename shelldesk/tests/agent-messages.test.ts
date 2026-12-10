@@ -1,6 +1,6 @@
 import assert from "node:assert/strict";
 import { test } from "node:test";
-import { MAX_TOOL_ARGS_CHARS, MAX_TOOL_OUTPUT_CHARS, extractUserQuestionText, projectAgentSnapshot } from "../src/core/agent-messages.ts";
+import { MAX_TOOL_ARGS_CHARS, MAX_TOOL_OUTPUT_CHARS, extractUserQuestionText, parseProjectedAgentSnapshot, projectAgentSnapshot } from "../src/core/agent-messages.ts";
 
 test("extractUserQuestionText strips injected PDF and terminal context", () => {
   const raw = [
@@ -128,4 +128,32 @@ test("tool args and output are redacted and truncated", () => {
     assert.ok(!t.outcome.output.includes("abc123"));
     assert.ok(t.outcome.output.length <= MAX_TOOL_OUTPUT_CHARS);
   }
+});
+
+test("parseProjectedAgentSnapshot accepts a well-formed snapshot and keeps optional fields", () => {
+  const raw = {
+    sessionId: "s1",
+    status: "waiting",
+    error: "boom",
+    activeTool: "read_pdf",
+    messages: [{ role: "assistant", text: "ciao", toolCalls: [{ id: "t", name: "read_pdf", args: "x", outcome: { status: "ok", output: "y" } }] }],
+    pendingCommands: [{ toolCallId: "t", toolName: "exec_command", command: "ls", reason: "r" }],
+  };
+  assert.deepEqual(parseProjectedAgentSnapshot(raw), raw);
+});
+
+test("parseProjectedAgentSnapshot rejects malformed payloads", () => {
+  const ok = { sessionId: "s1", status: "idle", messages: [], pendingCommands: [] };
+  assert.notEqual(parseProjectedAgentSnapshot(ok), null);
+  for (const bad of [
+    null,
+    "x",
+    { ...ok, sessionId: 1 },
+    { ...ok, status: "dead" },
+    { ...ok, messages: {} },
+    { ...ok, messages: [{ role: "system", text: "x" }] },
+    { ...ok, messages: [{ role: "user", text: "x", toolCalls: [{ id: "t", name: "n", args: "", outcome: { status: "ok" } }] }] },
+    { ...ok, pendingCommands: [{ toolCallId: "t" }] },
+    { ...ok, error: 3 },
+  ]) assert.equal(parseProjectedAgentSnapshot(bad), null);
 });

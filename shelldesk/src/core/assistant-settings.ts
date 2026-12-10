@@ -1,3 +1,5 @@
+import type { PluginModelSpec } from "learnharness-plugin-api";
+
 export type AssistantPermissionMode = "read_only" | "confirm_commands" | "autonomous";
 
 export type AssistantPedagogicalMode = "socratic" | "copilot";
@@ -53,6 +55,16 @@ export const DEFAULT_ASSISTANT_CONTEXT_SETTINGS: AssistantContextSettings = {
   systemPrompt: DEFAULT_ASSISTANT_SYSTEM_PROMPT,
 };
 
+export function isRecord(value: unknown): value is Record<string, unknown> {
+  return typeof value === "object" && value !== null;
+}
+
+export const ASSISTANT_THINKING_LEVELS = ["off", "minimal", "low", "medium", "high", "xhigh", "max"] as const satisfies readonly NonNullable<PluginModelSpec["thinkingLevel"]>[];
+
+export function isAssistantThinkingLevel(value: unknown): value is NonNullable<PluginModelSpec["thinkingLevel"]> {
+  return ASSISTANT_THINKING_LEVELS.some((level) => level === value);
+}
+
 export function isAssistantPermissionMode(value: unknown): value is AssistantPermissionMode {
   return value === "read_only" || value === "confirm_commands" || value === "autonomous";
 }
@@ -78,9 +90,8 @@ export function resolveProactiveHints(settings: Pick<AssistantContextSettings, "
   return settings.proactiveHints ?? defaultProactiveHints(settings.permissionMode);
 }
 
-export function parseAssistantContextSettings(value: unknown): AssistantContextSettings | null {
-  if (typeof value !== "object" || value === null) return null;
-  const settings = value as Record<string, unknown>;
+export function parseAssistantContextSettings(settings: unknown): AssistantContextSettings | null {
+  if (!isRecord(settings)) return null;
   if (!Object.hasOwn(settings, "includePdf") || !Object.hasOwn(settings, "includeTerminal")) return null;
   if (typeof settings.includePdf !== "boolean" || typeof settings.includeTerminal !== "boolean") return null;
   const permissionMode = Object.hasOwn(settings, "permissionMode")

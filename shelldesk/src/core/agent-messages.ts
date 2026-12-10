@@ -1,3 +1,4 @@
+import { isRecord } from "./assistant-settings.ts";
 import { redactSensitiveText } from "./redact.ts";
 
 export const MAX_TOOL_ARGS_CHARS = 200;
@@ -36,6 +37,54 @@ export interface ProjectedAgentSnapshot {
   messages: ProjectedAssistantMessage[];
   pendingCommands: ProjectedPendingCommand[];
   activeTool?: string;
+}
+
+const AGENT_STATUSES: readonly ProjectedAgentSnapshot["status"][] = ["idle", "running", "waiting", "error", "interrupted"];
+
+function isAgentStatus(value: unknown): value is ProjectedAgentSnapshot["status"] {
+  return AGENT_STATUSES.some((status) => status === value);
+}
+
+function isProjectedToolOutcome(value: unknown): value is ProjectedToolOutcome {
+  if (!isRecord(value)) return false;
+  if (value.status === "running") return true;
+  return (value.status === "ok" || value.status === "error") && typeof value.output === "string";
+}
+
+function isProjectedToolCall(value: unknown): value is ProjectedToolCall {
+  return isRecord(value) && typeof value.id === "string" && typeof value.name === "string"
+    && typeof value.args === "string" && isProjectedToolOutcome(value.outcome);
+}
+
+function isProjectedAssistantMessage(value: unknown): value is ProjectedAssistantMessage {
+  return isRecord(value)
+    && (value.role === "user" || value.role === "assistant")
+    && typeof value.text === "string"
+    && (value.toolCalls === undefined || (Array.isArray(value.toolCalls) && value.toolCalls.every(isProjectedToolCall)));
+}
+
+function isProjectedPendingCommand(value: unknown): value is ProjectedPendingCommand {
+  return isRecord(value) && typeof value.toolCallId === "string" && typeof value.toolName === "string"
+    && typeof value.command === "string" && typeof value.reason === "string";
+}
+
+/** Boundary guard for snapshots arriving over IPC notifications or calls. */
+export function parseProjectedAgentSnapshot(raw: unknown): ProjectedAgentSnapshot | null {
+  if (!isRecord(raw) || typeof raw.sessionId !== "string") return null;
+  const { status, messages, pendingCommands, error, activeTool } = raw;
+  if (!isAgentStatus(status)) return null;
+  if (!Array.isArray(messages) || !messages.every(isProjectedAssistantMessage)) return null;
+  if (!Array.isArray(pendingCommands) || !pendingCommands.every(isProjectedPendingCommand)) return null;
+  if (error !== undefined && typeof error !== "string") return null;
+  if (activeTool !== undefined && typeof activeTool !== "string") return null;
+  return {
+    sessionId: raw.sessionId,
+    status,
+    messages,
+    pendingCommands,
+    ...(error === undefined ? {} : { error }),
+    ...(activeTool === undefined ? {} : { activeTool }),
+  };
 }
 
 interface RawContentPart {

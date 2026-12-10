@@ -16,6 +16,7 @@ import type { AssistantPreferences } from "./ui/assistant/index.ts";
 import {
   DEFAULT_ASSISTANT_CONTEXT_SETTINGS,
   isAssistantPermissionMode,
+  isAssistantThinkingLevel,
   normalizeAssistantPedagogicalMode,
   parseAssistantContextSettings,
   resolveProactiveHints,
@@ -428,42 +429,40 @@ export function activate(ctx: PluginFrontendContext): () => void {
             } else assistantPreferences = { ...assistantPreferences, ...assistantContextSettings, pedagogicalMode: assistantPreferences.pedagogicalMode };
             assistantHintLabel = null;
             syncAssistantVisibility();
-            assistantHandle = mountAssistant(
-              assistantContainer,
+            assistantHandle = mountAssistant({
+              container: assistantContainer,
               ctx,
-              pdfWorkspaceAc?.signal ?? context.signal,
-              (options) => pdfWorkspace?.getActiveContext(options) ?? null,
-              () => {
+              signal: pdfWorkspaceAc?.signal ?? context.signal,
+              getActiveDocument: (options) => pdfWorkspace?.getActiveContext(options) ?? null,
+              getTerminalContext: () => {
                 if (!activeConn || !terminalPanel) return null;
-                const profile = activeConn.profile;
-                const target = activeConn.type === "docker"
+                const { profile } = activeConn;
+                const target = profile.type === "docker"
                   ? `Docker · ${profile.displayName}`
-                  : activeConn.type === "local"
+                  : profile.type === "local"
                     ? `Locale · ${profile.displayName}`
-                    : `SSH · ${(profile as { username: string; host: string }).username}@${(profile as { host: string }).host}`;
+                    : `SSH · ${profile.username}@${profile.host}`;
                 return { target, output: terminalPanel.getRecentOutput(), episodes: terminalPanel.getRecentEpisodes(), cwd: terminalPanel.getCwd() };
               },
-              () => terminalPanel,
-              {
-                initialPreferences: assistantPreferences,
-                onPreferencesChange: (preferences) => {
-                  assistantPreferences = preferences;
-                  persistWorkspaceState();
-                },
-                onClose: () => setAssistantOpen(false),
-                workspaceId: context.workspace.id,
-                getTargetContainerId: () => activeContainerId,
-                defaultPedagogicalMode: assistantContextSettings.pedagogicalMode,
-                subscribeContextEvents: (listener) => {
-                  contextListeners.add(listener);
-                  return () => contextListeners.delete(listener);
-                },
-                onHintChange: (label) => {
-                  assistantHintLabel = label;
-                  syncAssistantVisibility();
-                },
+              getTerminalCommandTarget: () => terminalPanel,
+              initialPreferences: assistantPreferences,
+              onPreferencesChange: (preferences) => {
+                assistantPreferences = preferences;
+                persistWorkspaceState();
               },
-            );
+              onClose: () => setAssistantOpen(false),
+              workspaceId: context.workspace.id,
+              getTargetContainerId: () => activeContainerId,
+              defaultPedagogicalMode: assistantContextSettings.pedagogicalMode,
+              subscribeContextEvents: (listener) => {
+                contextListeners.add(listener);
+                return () => contextListeners.delete(listener);
+              },
+              onHintChange: (label) => {
+                assistantHintLabel = label;
+                syncAssistantVisibility();
+              },
+            });
             persistWorkspaceState();
           });
 
@@ -959,9 +958,7 @@ function parseWorkspaceState(value: unknown): ShellDeskWorkspaceState | undefine
     ...(rawPrefs?.model && typeof rawPrefs.model.provider === "string" && typeof rawPrefs.model.id === "string"
       ? { model: { provider: rawPrefs.model.provider.slice(0, 160), id: rawPrefs.model.id.slice(0, 240) } }
       : {}),
-    ...(["off", "minimal", "low", "medium", "high", "xhigh", "max"].includes(rawPrefs?.thinkingLevel ?? "")
-      ? { thinkingLevel: rawPrefs!.thinkingLevel }
-      : {}),
+    ...(isAssistantThinkingLevel(rawPrefs?.thinkingLevel) ? { thinkingLevel: rawPrefs.thinkingLevel } : {}),
   };
   const assistantWidth = Number.isFinite(state.assistantWidth)
     ? Math.min(720, Math.max(280, Math.round(state.assistantWidth!)))

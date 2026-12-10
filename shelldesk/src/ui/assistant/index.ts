@@ -4,7 +4,7 @@ import type {
   PluginModelSpec,
   PluginModelValue,
 } from "learnharness-plugin-api";
-import type { ProjectedAgentSnapshot, ProjectedToolCall } from "../../core/agent-messages.ts";
+import { parseProjectedAgentSnapshot, type ProjectedAgentSnapshot, type ProjectedToolCall } from "../../core/agent-messages.ts";
 import { extractShellCommandSuggestions, validateInsertableCommand } from "../../core/assistant-actions.ts";
 import { shouldShowTyping } from "../../core/assistant-typing.ts";
 import { assistantContextChipLabel, buildAssistantPrompt, describeAssistantContext, formatContextSource, pickAttachedEpisodes, type TerminalContext } from "../../core/assistant-context.ts";
@@ -62,19 +62,13 @@ const ICON_CHECK =
 const CLEAR_ARM_MS = 4000;
 const STICK_TO_BOTTOM_PX = 48;
 
-export interface AssistantPreferences {
-  model?: PluginModelValue;
-  thinkingLevel?: string;
-  includePdf: boolean;
-  includeTerminal: boolean;
-  permissionMode: AssistantPermissionMode;
+export type AssistantPreferences = Omit<AssistantContextSettings, "pedagogicalMode"> & {
   /** Set only once the user picks a mode in this workspace; otherwise the global default applies. */
   pedagogicalMode?: AssistantPedagogicalMode;
-  proactiveHints?: boolean;
-  includeLearning?: boolean;
-  systemPrompt: string;
+  model?: PluginModelValue;
+  thinkingLevel?: PluginModelSpec["thinkingLevel"];
   agentSessionId?: string;
-}
+};
 
 const TOOL_LABELS: Record<string, string> = {
   read_pdf: "lettura PDF",
@@ -96,6 +90,12 @@ function formatToolLabel(name: string): string {
 }
 
 export interface MountAssistantOptions {
+  container: HTMLElement;
+  ctx: PluginFrontendContext;
+  signal: AbortSignal;
+  getActiveDocument: (options?: { light?: boolean }) => ActiveDocumentContext | null;
+  getTerminalContext: () => TerminalContext | null;
+  getTerminalCommandTarget: () => TerminalCommandTarget | null;
   initialPreferences?: AssistantPreferences;
   onPreferencesChange?: (preferences: AssistantPreferences) => void;
   onClose?: () => void;
@@ -109,16 +109,9 @@ export interface MountAssistantOptions {
   onHintChange?: (reason: string | null) => void;
 }
 
-export function mountAssistant(
-  container: HTMLElement,
-  ctx: PluginFrontendContext,
-  signal: AbortSignal,
-  getActiveDocument: (options?: { light?: boolean }) => ActiveDocumentContext | null,
-  getTerminalContext: () => TerminalContext | null,
-  getTerminalCommandTarget: () => TerminalCommandTarget | null,
-  options: MountAssistantOptions = {},
-): { dispose(): void; getPreferences(): AssistantPreferences; setContextSettings(settings: AssistantContextSettings): void } {
+export function mountAssistant(options: MountAssistantOptions): { dispose(): void; getPreferences(): AssistantPreferences; setContextSettings(settings: AssistantContextSettings): void } {
   const {
+    container, ctx, signal, getActiveDocument, getTerminalContext, getTerminalCommandTarget,
     initialPreferences, onPreferencesChange, onClose, workspaceId, getTargetContainerId,
     defaultPedagogicalMode, subscribeContextEvents, onHintChange,
   } = options;
@@ -319,7 +312,7 @@ export function mountAssistant(
   root.appendChild(dictationHost);
 
   let modelValue: PluginModelValue | undefined = initialPreferences?.model;
-  let thinkingValue: PluginModelSpec["thinkingLevel"] = initialPreferences?.thinkingLevel as PluginModelSpec["thinkingLevel"];
+  let thinkingValue: PluginModelSpec["thinkingLevel"] = initialPreferences?.thinkingLevel;
   let agentSessionId: string | undefined = initialPreferences?.agentSessionId;
   let catalog: ModelCatalogResponse | null = null;
   let busy = false;
@@ -376,7 +369,7 @@ export function mountAssistant(
     void handleClearChat();
   }, { signal: widgetSignal });
   toolbar.addEventListener("focusout", (event) => {
-    if (!toolbar.contains(event.relatedTarget as Node | null)) setClearArmed(false);
+    if (!(event.relatedTarget instanceof Node && toolbar.contains(event.relatedTarget))) setClearArmed(false);
   }, { signal: widgetSignal });
   toolbar.addEventListener("keydown", (event) => {
     if (event.key !== "Escape" || clearConfirm.hidden) return;
@@ -445,7 +438,7 @@ export function mountAssistant(
   }
   contextHost.addEventListener("click", () => setContextOpen(contextPanel.hidden), { signal: widgetSignal });
   document.addEventListener("pointerdown", (event) => {
-    const target = event.target as Node | null;
+    const target = event.target instanceof Node ? event.target : null;
     if (!contextPanel.hidden && !contextPanel.contains(target) && !contextHost.contains(target)) setContextOpen(false);
   }, { capture: true, signal: widgetSignal });
   document.addEventListener("keydown", (event) => {
@@ -480,7 +473,7 @@ export function mountAssistant(
     draft = composerInput.value;
     autoGrowComposer();
     syncActionButton();
-  });
+  }, { signal: widgetSignal });
   actionButton.addEventListener("click", () => {
     if (actionButton.getAttribute("aria-disabled") === "true") return;
     if (busy) void stop();
@@ -494,11 +487,11 @@ export function mountAssistant(
       event.preventDefault();
       void stop();
     }
-  });
+  }, { signal: widgetSignal });
 
   const unsubscribe = ctx.onNotification((event) => {
     if (event.topic !== "ai-agent-snapshot") return;
-    const snapshot = event.data as ProjectedAgentSnapshot;
+    const snapshot = parseProjectedAgentSnapshot(event.data);
     if (!snapshot || snapshot.sessionId !== agentSessionId) return;
     applySnapshot(snapshot);
   });
@@ -511,7 +504,7 @@ export function mountAssistant(
       ?? result.models[0];
     if (available) {
       modelValue = { provider: available.provider, id: available.id };
-      const preferredThinking = initialPreferences?.thinkingLevel as PluginModelSpec["thinkingLevel"] ?? result.defaults?.thinkingLevel;
+      const preferredThinking = initialPreferences?.thinkingLevel ?? result.defaults?.thinkingLevel;
       thinkingValue = preferredThinking && available.supportedLevels.includes(preferredThinking)
         ? preferredThinking
         : available.supportedLevels.includes("medium") ? "medium" : available.supportedLevels[0];
@@ -858,15 +851,10 @@ export function mountAssistant(
 
   function getPreferences(): AssistantPreferences {
     return {
+      ...contextSettings,
+      pedagogicalMode: workspaceMode,
       model: modelValue,
       thinkingLevel: thinkingValue,
-      includePdf: contextSettings.includePdf,
-      includeTerminal: contextSettings.includeTerminal,
-      permissionMode: contextSettings.permissionMode,
-      ...(workspaceMode === undefined ? {} : { pedagogicalMode: workspaceMode }),
-      ...(contextSettings.proactiveHints === undefined ? {} : { proactiveHints: contextSettings.proactiveHints }),
-      ...(contextSettings.includeLearning === undefined ? {} : { includeLearning: contextSettings.includeLearning }),
-      systemPrompt: contextSettings.systemPrompt,
       agentSessionId,
     };
   }
@@ -1183,6 +1171,17 @@ export function mountAssistant(
     status.textContent = override ?? "";
   }
 
+  let refreshTimer: ReturnType<typeof setTimeout> | undefined;
+  const unsubscribeContextEvents = subscribeContextEvents?.(() => {
+    if (refreshTimer !== undefined || disposed) return;
+    refreshTimer = setTimeout(() => {
+      refreshTimer = undefined;
+      if (disposed) return;
+      refreshContextPreview();
+      refreshHint();
+    }, 100);
+  });
+
   function dispose(): void {
     if (disposed) return;
     disposed = true;
@@ -1257,16 +1256,6 @@ export function mountAssistant(
     refreshHint();
   };
   refreshPanel();
-  let refreshTimer: ReturnType<typeof setTimeout> | undefined;
-  const unsubscribeContextEvents = subscribeContextEvents?.(() => {
-    if (refreshTimer !== undefined || disposed) return;
-    refreshTimer = setTimeout(() => {
-      refreshTimer = undefined;
-      if (disposed) return;
-      refreshContextPreview();
-      refreshHint();
-    }, 100);
-  });
 
   signal.addEventListener("abort", dispose, { once: true });
   syncModelControls();

@@ -222,7 +222,7 @@ export function createTerminalEpisodeTracker(options: TerminalEpisodeTrackerOpti
 
   function marker(kind: string, arg: string | undefined) {
     if (!oscSeen && kind === "D") {
-      // Only exit codes are reported (injected PROMPT_COMMAND): keep the keystroke heuristic for commands.
+      // Only exit codes are reported (the bash rcfile hook): keep the keystroke heuristic for commands.
       if (open) finish(arg !== undefined && /^-?\d+$/.test(arg) ? Number(arg) : null);
       return;
     }
