@@ -33,8 +33,44 @@ export interface AssistantContextResult {
   userMessage: string;
   /** Human-readable preview; request uses separate system and user roles. */
   prompt: string;
-  sources: string[];
+  sources: ContextSource[];
   notices: string[];
+}
+
+/** What a request includes, as data. `formatContextSource` renders it for the student; the model never sees these. */
+export type ContextSource =
+  | { kind: "pdf"; name: string; pages: number[] }
+  | { kind: "document"; name: string; dirty: boolean }
+  | { kind: "terminal-episodes"; count: number; target: string }
+  | { kind: "terminal-output"; target: string }
+  | { kind: "terminal-attached"; command: string | null }
+  | { kind: "learning"; label: string };
+
+function unreachable(value: never): never {
+  throw new Error(`Unhandled context source: ${JSON.stringify(value)}`);
+}
+
+export function formatContextSource(source: ContextSource): string {
+  switch (source.kind) {
+    case "pdf": {
+      const first = source.pages[0];
+      const last = source.pages.at(-1);
+      const pages = first === last ? `pagina ${first}` : `pagine ${first}–${last}`;
+      return `PDF «${source.name}», ${pages} (visibili più margine)`;
+    }
+    case "document":
+      return `File «${source.name}»${source.dirty ? " (modifiche non salvate incluse)" : ""}`;
+    case "terminal-episodes":
+      return `Terminale: ${source.count} ${source.count === 1 ? "comando recente" : "comandi recenti"} (${source.target})`;
+    case "terminal-output":
+      return `Output del terminale (${source.target})`;
+    case "terminal-attached":
+      return `Terminale: errore allegato${source.command ? ` («${source.command}»)` : ""}`;
+    case "learning":
+      return source.label;
+    default:
+      return unreachable(source);
+  }
 }
 
 const MAX_PDF_CHARS = 18_000;
@@ -97,21 +133,38 @@ function episodesForRequest(input: AssistantContextSelection): { episodes: reado
 }
 
 /** Compact composer-chip label naming the kinds of sources the next send includes. */
-export function assistantContextChipLabel(sources: readonly string[]): string {
-  const kinds = sources.map((source) => (source.startsWith("PDF") ? "PDF" : source.startsWith("Document") ? "file" : source.startsWith("Terminal") ? "terminale" : "studio"));
+export function assistantContextChipLabel(sources: readonly ContextSource[]): string {
+  const kinds = [...new Set(sources.map((source) => chipKind(source)))];
   return kinds.length ? `Contesto · ${kinds.join(", ")}` : "Nessun contesto";
 }
 
+function chipKind(source: ContextSource): string {
+  switch (source.kind) {
+    case "pdf":
+      return "PDF";
+    case "document":
+      return "file";
+    case "terminal-episodes":
+    case "terminal-output":
+    case "terminal-attached":
+      return "terminale";
+    case "learning":
+      return "studio";
+    default:
+      return unreachable(source);
+  }
+}
+
 /** Single source of truth for what a request will include; used by the pre-send preview and the real send. */
-export function describeAssistantContext(input: AssistantContextSelection): { sources: string[]; notices: string[]; learningItems: string[] } {
-  const sources: string[] = [];
+export function describeAssistantContext(input: AssistantContextSelection): { sources: ContextSource[]; notices: string[]; learningItems: string[] } {
+  const sources: ContextSource[] = [];
   const notices: string[] = [];
 
   if (input.includePdf && input.pdf) {
     if (!pdfIsReadable(input.pdf)) {
       notices.push(`“${input.pdf.name}” non contiene testo estraibile: l’assistente non può leggere questa scansione.`);
     } else {
-      sources.push(`PDF: ${input.pdf.name}, pages ${pdfIncludedPages(input.pdf).join(", ")} (visible pages plus adjacent-page margin)`);
+      sources.push({ kind: "pdf", name: input.pdf.name, pages: pdfIncludedPages(input.pdf) });
       if (input.pdf.text.length > MAX_PDF_CHARS) notices.push("Contesto PDF limitato a 18.000 caratteri.");
     }
   }
@@ -120,7 +173,7 @@ export function describeAssistantContext(input: AssistantContextSelection): { so
     if (isSensitiveDocument(input.document.name, input.document.content)) {
       notices.push(`“${input.document.name}” è escluso dal contesto AI per sicurezza.`);
     } else {
-      sources.push(`Document: ${input.document.name}${input.document.dirty ? " (unsaved changes included)" : ""}`);
+      sources.push({ kind: "document", name: input.document.name, dirty: input.document.dirty });
       if (input.document.content.length > MAX_DOCUMENT_CHARS) notices.push("Contesto del documento limitato a 18.000 caratteri.");
     }
   }
@@ -128,21 +181,21 @@ export function describeAssistantContext(input: AssistantContextSelection): { so
   const { episodes, attached } = episodesForRequest(input);
   if (attached && input.terminal) {
     const command = episodes.at(-1)?.command?.trim().replace(/\s+/g, " ").slice(0, MAX_ATTACHED_LABEL_CHARS);
-    sources.push(`Terminale: errore allegato${command ? ` (${command})` : ""}`);
+    sources.push({ kind: "terminal-attached", command: command || null });
     notices.push("Errore del terminale allegato su tua richiesta. Le credenziali comuni sono state oscurate.");
   } else if (episodes.length > 0 && input.terminal) {
-    sources.push(`Terminal: ${episodes.length} recent commands (${input.terminal.target})`);
+    sources.push({ kind: "terminal-episodes", count: episodes.length, target: input.terminal.target });
     if (episodes.some((e) => e.source === "heuristic" && e.endedAt !== null && e.exitCode === null)) {
       notices.push("Integrazione shell (OSC 133) non rilevata: i codici di uscita potrebbero mancare.");
     }
     notices.push("L’output del terminale non è attendibile. Le credenziali comuni sono state oscurate; controlla l’anteprima prima di inviare.");
   } else if (input.includeTerminal && input.terminal?.output.trim()) {
-    sources.push(`Terminal output: ${input.terminal.target}`);
+    sources.push({ kind: "terminal-output", target: input.terminal.target });
     notices.push("L’output del terminale non è attendibile. Le credenziali comuni sono state oscurate; controlla l’anteprima prima di inviare.");
   }
 
   if (input.learning && learningText(input)) {
-    sources.push(input.learning.sourceLabel);
+    sources.push({ kind: "learning", label: input.learning.sourceLabel });
     notices.push("Storico delle verifiche pratiche, non istruzioni");
   }
 

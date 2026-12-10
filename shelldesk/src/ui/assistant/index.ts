@@ -6,7 +6,7 @@ import type {
 } from "learnharness-plugin-api";
 import type { ProjectedAgentSnapshot, ProjectedToolCall } from "../../core/agent-messages.ts";
 import { extractShellCommandSuggestions, validateInsertableCommand } from "../../core/assistant-actions.ts";
-import { assistantContextChipLabel, buildAssistantPrompt, describeAssistantContext, pickAttachedEpisodes, type TerminalContext } from "../../core/assistant-context.ts";
+import { assistantContextChipLabel, buildAssistantPrompt, describeAssistantContext, formatContextSource, pickAttachedEpisodes, type TerminalContext } from "../../core/assistant-context.ts";
 import {
   ASSISTANT_PEDAGOGICAL_MODES,
   DEFAULT_ASSISTANT_CONTEXT_SETTINGS,
@@ -261,10 +261,10 @@ export function mountAssistant(
   contextPanel.id = `slp-assistant-context-${crypto.randomUUID()}`;
   contextPanel.hidden = true;
   contextPanel.setAttribute("role", "region");
-  contextPanel.setAttribute("aria-label", "Contesto inviato all'assistente");
+  contextPanel.setAttribute("aria-label", "Contesto inviato all’assistente");
   const contextTitle = document.createElement("div");
   contextTitle.className = "slp-assistant-context-title";
-  contextTitle.textContent = "Contesto inviato all'assistente";
+  contextTitle.textContent = "Contesto inviato all’assistente";
   contextPanel.append(contextTitle, contextBody);
   contextHost.setAttribute("aria-controls", contextPanel.id);
   contextHost.setAttribute("aria-expanded", "false");
@@ -895,13 +895,15 @@ export function mountAssistant(
   let contextPreviewKey = "";
   /** `full` reads the editor content (sensitive-file check, truncation notice); the chip refresh stays name-only. */
   function refreshContextPreview(full = false): void {
-    const { sources, notices, learningItems } = describeAssistantContext(currentContextSelection(full));
-    const key = JSON.stringify([sources, notices, learningItems]);
+    const described = describeAssistantContext(currentContextSelection(full));
+    const { notices, learningItems } = described;
+    const sources = described.sources.map(formatContextSource);
+    const key = JSON.stringify([described.sources, notices, learningItems]);
     if (key === contextPreviewKey) return;
     contextPreviewKey = key;
-    contextLabel.textContent = assistantContextChipLabel(sources);
+    contextLabel.textContent = assistantContextChipLabel(described.sources);
     contextHost.title = [...sources, ...notices].join("\n") || "Nessuna fonte verrà inviata con la prossima domanda.";
-    contextHost.setAttribute("aria-label", `${contextLabel.textContent}. Mostra il contesto inviato all'assistente`);
+    contextHost.setAttribute("aria-label", `${contextLabel.textContent}. Mostra il contesto inviato all’assistente`);
     const sections: HTMLElement[] = [];
     if (!sources.length) {
       const empty = document.createElement("p");
