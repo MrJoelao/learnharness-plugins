@@ -25,6 +25,7 @@ export interface LabCheckCards {
 interface Placed {
   /** Stable JSON of the check the card shows; a re-proposed check with the same id replaces the card's content when it differs. */
   key: string;
+  check: LabCheck;
   toolCallId: string | null;
   card: LabCheckCard;
 }
@@ -70,10 +71,11 @@ export function mountLabCheckCards(deps: LabCheckCardsDeps): LabCheckCards {
       if (toolCallId) existing.toolCallId = toolCallId;
       if (existing.key === key) return { entry: existing, changed: false };
       existing.key = key;
+      existing.check = check;
       existing.card.update(contentFor(check));
       return { entry: existing, changed: true };
     }
-    const entry: Placed = { key, toolCallId, card: createLabCheckCard({ ...contentFor(check), signal }) };
+    const entry: Placed = { key, check, toolCallId, card: createLabCheckCard({ ...contentFor(check), signal }) };
     placed.set(check.id, entry);
     return { entry, changed: true };
   }
@@ -117,10 +119,11 @@ export function mountLabCheckCards(deps: LabCheckCardsDeps): LabCheckCards {
       const { entry, changed } = addCheck(check, toolCallId);
       layout();
       if (changed) entry.card.element.scrollIntoView({ block: "nearest" });
-    } else if (event.topic === "lab-check-result" && "workspaceId" in data && data.workspaceId === workspaceId && "checkId" in data && typeof data.checkId === "string" && "outcome" in data) {
+    } else if (event.topic === "lab-check-result" && "workspaceId" in data && data.workspaceId === workspaceId && "checkId" in data && typeof data.checkId === "string" && "verificationCommand" in data && typeof data.verificationCommand === "string" && "outcome" in data) {
       const outcome = parseLabCheckOutcome(data.outcome);
       const entry = placed.get(data.checkId);
-      if (outcome && entry) entry.card.showOutcome(outcome);
+      // A run of an older command with the same check id must not paint the card that replaced it.
+      if (outcome && entry && entry.check.verificationCommand === data.verificationCommand) entry.card.showOutcome(outcome);
     }
   });
   signal.addEventListener("abort", () => {

@@ -93,7 +93,7 @@ export function registerLearningHandlers(
         applyLabCheckEvent(profile, { checkId: check.id, title: check.title, passed, at }));
       if (!recorded.ok) console.debug("[shelldesk] lab check not recorded", recorded.error);
     }
-    emit("lab-check-result", { workspaceId: target.workspaceId, checkId: check.id, outcome });
+    emit("lab-check-result", { workspaceId: target.workspaceId, checkId: check.id, verificationCommand: check.verificationCommand, outcome });
     return outcome;
   }
 

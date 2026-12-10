@@ -259,6 +259,13 @@ test("a passed lab check is recorded deterministically and attempts accumulate",
   assert.ok(s.events.some((e) => e.topic === "lab-check-result"));
 });
 
+test("lab-check-result names the command it ran, so a card that was re-proposed with another command can ignore it", async () => {
+  const s = await learningSetup();
+  await s.call("lab-check-run", { workspaceId: "wsA", check });
+  const event = s.events.find((e) => e.topic === "lab-check-result");
+  assert.equal((event?.data as { verificationCommand?: unknown } | undefined)?.verificationCommand, check.verificationCommand);
+});
+
 test("profile-reset-all deletes every workspace profile and is idempotent", async () => {
   const s = await learningSetup();
   assert.deepEqual(await s.call("profile-reset-all", {}), { ok: true }, "no profile directory yet");
