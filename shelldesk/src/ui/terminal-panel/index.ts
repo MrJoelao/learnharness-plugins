@@ -566,10 +566,18 @@ export function mountTerminalPanel(
       panel.classList.add("slp-entering-fullscreen");
       panel.addEventListener("animationend", fullscreenAnimationEnd);
     }
+    // A dragged position only applies to the floating window; other states use
+    // their own CSS anchors, which inline styles would override.
+    if (next !== "expanded") clearDraggedPosition();
     panel.setAttribute("data-state", next);
     updateToolbarButtons();
     xtermContainer.style.display = next === "pill" ? "none" : "flex";
     scheduleFit(next);
+  }
+
+  function clearDraggedPosition(): void {
+    isDragging = false;
+    for (const prop of ["left", "top", "right", "bottom", "transform", "transition"]) panel.style.removeProperty(prop);
   }
 
   function minimizePanel(): void {
@@ -762,6 +770,14 @@ export function mountTerminalPanel(
     dragOffsetX = e.clientX - rect.left;
     dragOffsetY = e.clientY - rect.top;
     panel.style.transition = "none";
+    // The expanded state centres the panel with translateX(-50%). Drag works in
+    // top-left coordinates, so pin the current visual position and drop the
+    // transform; otherwise the panel jumps left by half its width under the cursor.
+    panel.style.transform = "none";
+    panel.style.left = `${rect.left}px`;
+    panel.style.top = `${rect.top}px`;
+    panel.style.right = "auto";
+    panel.style.bottom = "auto";
     e.preventDefault();
   });
 
@@ -769,13 +785,12 @@ export function mountTerminalPanel(
     "mousemove",
     (e) => {
       if (!isDragging) return;
-      const parentRect = portal.getBoundingClientRect();
-      const x = e.clientX - parentRect.left - dragOffsetX;
-      const y = e.clientY - parentRect.top - dragOffsetY;
-      panel.style.left = `${Math.max(0, x)}px`;
-      panel.style.top = `${Math.max(0, y)}px`;
-      panel.style.right = "auto";
-      panel.style.bottom = "auto";
+      const maxX = Math.max(0, window.innerWidth - panel.offsetWidth);
+      const maxY = Math.max(0, window.innerHeight - panel.offsetHeight);
+      const x = Math.min(Math.max(0, e.clientX - dragOffsetX), maxX);
+      const y = Math.min(Math.max(0, e.clientY - dragOffsetY), maxY);
+      panel.style.left = `${x}px`;
+      panel.style.top = `${y}px`;
     },
     { signal }
   );
