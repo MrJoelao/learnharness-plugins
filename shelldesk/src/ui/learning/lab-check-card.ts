@@ -2,54 +2,60 @@ import { describeOutcome, type OutcomeView } from "../../core/learning-view.ts";
 import type { LabCheckOutcome } from "../../core/lab-checks.ts";
 import { liveStatus, pillButton, textElement } from "./dom.ts";
 
-export interface LabCheckCardOptions {
+export interface LabCheckCardContent {
   title: string;
   objective: string;
   command: string;
-  /** Revealed one at a time. */
-  hints: readonly string[];
-  signal: AbortSignal;
+  hint: string;
   /** Runs the verification; resolves to the outcome or an error message. */
   run(): Promise<{ ok: true; outcome: LabCheckOutcome } | { ok: false; error: string }>;
   /** Called with the outcome of a run the student started from this card. */
   onOutcome(outcome: LabCheckOutcome): void;
 }
 
+export interface LabCheckCardOptions extends LabCheckCardContent {
+  signal: AbortSignal;
+}
+
 export interface LabCheckCard {
   element: HTMLElement;
+  /** Shows new content in the same node; hides the hint again and clears the outcome. */
+  update(content: LabCheckCardContent): void;
   showOutcome(outcome: LabCheckOutcome): void;
   dispose(): void;
 }
 
 export function createLabCheckCard(options: LabCheckCardOptions): LabCheckCard {
-  const { signal } = options;
+  const { signal, ...initial } = options;
+  let content: LabCheckCardContent = initial;
+
   const element = document.createElement("article");
   element.className = "slp-learn-card";
-  element.setAttribute("aria-label", `Sfida pratica: ${options.title}`);
-
-  const command = document.createElement("code");
-  command.className = "slp-learn-command";
-  command.textContent = options.command;
-  command.setAttribute("aria-label", "Comando di verifica");
-
-  const hintText = textElement("p", "slp-learn-hint", "");
-  hintText.hidden = true;
-  let revealed = 0;
+  const titleEl = textElement("h4", "slp-learn-card-title", "");
+  const objectiveEl = textElement("p", "slp-learn-card-objective", "");
+  const commandEl = document.createElement("code");
+  commandEl.className = "slp-learn-command";
+  commandEl.setAttribute("aria-label", "Comando di verifica");
+  const hintEl = textElement("p", "slp-learn-hint", "");
+  let hintShown = false;
   const hintButton = pillButton("", () => {
-    revealed = Math.min(revealed + 1, options.hints.length);
-    syncHints();
+    hintShown = !hintShown;
+    render();
   }, signal, "slp-learn-pill--quiet");
-  function syncHints(): void {
-    hintText.hidden = revealed === 0;
-    hintText.textContent = options.hints.slice(0, revealed).map((hint, i) => (options.hints.length > 1 ? `${i + 1}. ${hint}` : hint)).join("\n");
-    hintButton.hidden = options.hints.length === 0 || revealed >= options.hints.length;
-    hintButton.textContent = revealed === 0 ? "Mostra suggerimento" : `Altro suggerimento (${revealed + 1}/${options.hints.length})`;
-  }
-  syncHints();
 
   const outcomeEl = liveStatus("slp-learn-outcome");
   const actions = document.createElement("div");
   actions.className = "slp-learn-actions";
+
+  function render(): void {
+    element.setAttribute("aria-label", `Sfida pratica: ${content.title}`);
+    titleEl.textContent = content.title;
+    objectiveEl.textContent = content.objective;
+    commandEl.textContent = content.command;
+    hintEl.textContent = content.hint;
+    hintEl.hidden = !hintShown;
+    hintButton.textContent = hintShown ? "Nascondi suggerimento" : "Mostra suggerimento";
+  }
 
   let busy = false;
   const setBusy = (value: boolean) => {
@@ -64,28 +70,36 @@ export function createLabCheckCard(options: LabCheckCardOptions): LabCheckCard {
 
   const verify = pillButton("Verifica", () => {
     if (busy) return;
+    const started = content;
     setBusy(true);
-    show({ tone: "warning", text: "Verifica in corso…" });
-    options.run().then((result) => {
+    show({ tone: "pending", text: "Verifica in corso…" });
+    const settle = (view: OutcomeView) => {
+      if (started === content) show(view);
+    };
+    started.run().then((result) => {
       if (result.ok) {
-        showOutcome(result.outcome);
-        options.onOutcome(result.outcome);
-      } else show({ tone: "error", text: result.error });
+        settle(describeOutcome(result.outcome));
+        started.onOutcome(result.outcome);
+      } else settle({ tone: "error", text: result.error });
     }, (error: unknown) => {
-      show({ tone: "error", text: error instanceof Error ? error.message : String(error) });
+      settle({ tone: "error", text: error instanceof Error ? error.message : String(error) });
     }).finally(() => setBusy(false));
   }, signal, "slp-learn-pill--primary");
 
   actions.append(verify, hintButton);
+  element.append(titleEl, objectiveEl, commandEl, hintEl, actions, outcomeEl);
+  render();
 
-  element.append(
-    textElement("h4", "slp-learn-card-title", options.title),
-    textElement("p", "slp-learn-card-objective", options.objective),
-    command,
-    hintText,
-    actions,
-    outcomeEl,
-  );
-  return { element, showOutcome, dispose: () => element.remove() };
+  return {
+    element,
+    update(next) {
+      content = next;
+      hintShown = false;
+      outcomeEl.removeAttribute("data-tone");
+      outcomeEl.textContent = "";
+      render();
+    },
+    showOutcome,
+    dispose: () => element.remove(),
+  };
 }
-

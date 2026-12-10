@@ -1,14 +1,47 @@
 import assert from "node:assert/strict";
 import { test } from "node:test";
 import { describeOutcome, describeOutcomeForChat, parseLabCheckOutcome } from "../src/core/learning-view.ts";
+import type { LabCheckOutcome } from "../src/core/lab-checks.ts";
+
+const everyOutcome: LabCheckOutcome[] = [
+  { kind: "passed" },
+  { kind: "failed", reason: "assertion", hint: "Guarda i permessi.", observedExitCode: 1 },
+  { kind: "error", message: "timeout" },
+  { kind: "unavailable", tool: "ss" },
+  { kind: "unavailable", tool: null },
+  { kind: "rejected", reason: "non in sola lettura" },
+];
 
 test("describeOutcome words every outcome kind", () => {
   assert.deepEqual(describeOutcome({ kind: "passed" }), { tone: "success", text: "Verifica superata" });
   assert.equal(describeOutcome({ kind: "failed", reason: "assertion", hint: "Guarda i permessi.", observedExitCode: 1 }).text, "Non ancora. Guarda i permessi.");
-  assert.equal(describeOutcome({ kind: "error", message: "timeout" }).tone, "error");
+  assert.equal(describeOutcome({ kind: "error", message: "timeout" }).text, "Verifica non eseguita: timeout");
   assert.match(describeOutcome({ kind: "rejected", reason: "non in sola lettura" }).text, /rifiutato: non in sola lettura/);
-  assert.deepEqual(describeOutcome({ kind: "unavailable", tool: "ss" }), { tone: "warning", text: "Lo strumento `ss` non è disponibile sul target: la verifica non dice nulla sul tuo lavoro" });
+  assert.equal(describeOutcome({ kind: "unavailable", tool: "ss" }).text, "Lo strumento «ss» non è disponibile sul target: la verifica non dice nulla sul tuo lavoro");
   assert.match(describeOutcome({ kind: "unavailable", tool: null }).text, /Uno strumento richiesto non è disponibile sul target/);
+});
+
+test("describeOutcome tones: only the student's own miss is a warning, the tool and rejection cases are neutral", () => {
+  const tones = {
+    passed: describeOutcome({ kind: "passed" }).tone,
+    failed: describeOutcome({ kind: "failed", reason: "assertion", hint: "h", observedExitCode: 1 }).tone,
+    error: describeOutcome({ kind: "error", message: "timeout" }).tone,
+    unavailable: describeOutcome({ kind: "unavailable", tool: "ss" }).tone,
+    unavailableUnknownTool: describeOutcome({ kind: "unavailable", tool: null }).tone,
+    rejected: describeOutcome({ kind: "rejected", reason: "redirection" }).tone,
+  };
+  assert.deepEqual(tones, {
+    passed: "success",
+    failed: "warning",
+    error: "error",
+    unavailable: "info",
+    unavailableUnknownTool: "info",
+    rejected: "info",
+  });
+});
+
+test("describeOutcome texts carry no raw markdown", () => {
+  for (const outcome of everyOutcome) assert.doesNotMatch(describeOutcome(outcome).text, /`/);
 });
 
 test("parseLabCheckOutcome accepts valid outcomes and rejects malformed ones", () => {

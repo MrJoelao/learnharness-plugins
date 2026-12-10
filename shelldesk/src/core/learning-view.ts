@@ -4,7 +4,8 @@ import type { LabCheckOutcome } from "./lab-checks.ts";
 export type Reply<T> = ({ ok: true } & T) | { ok: false; error: string };
 
 export interface OutcomeView {
-  tone: "success" | "error" | "warning";
+  /** `warning` is the student's own miss; `info` says nothing about their work; `pending` is a run in progress. */
+  tone: "success" | "error" | "warning" | "info" | "pending";
   text: string;
 }
 
@@ -17,11 +18,11 @@ export function describeOutcome(outcome: LabCheckOutcome): OutcomeView {
     case "error":
       return { tone: "error", text: `Verifica non eseguita: ${outcome.message}` };
     case "unavailable": {
-      const tool = outcome.tool ? `Lo strumento \`${outcome.tool}\` non è disponibile` : "Uno strumento richiesto non è disponibile";
-      return { tone: "warning", text: `${tool} sul target: la verifica non dice nulla sul tuo lavoro` };
+      const tool = outcome.tool ? `Lo strumento «${outcome.tool}» non è disponibile` : "Uno strumento richiesto non è disponibile";
+      return { tone: "info", text: `${tool} sul target: la verifica non dice nulla sul tuo lavoro` };
     }
     case "rejected":
-      return { tone: "error", text: `Comando di verifica rifiutato: ${outcome.reason}` };
+      return { tone: "info", text: `Comando di verifica rifiutato: ${outcome.reason}` };
     default: {
       const unreachable: never = outcome;
       return unreachable;

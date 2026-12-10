@@ -1,7 +1,7 @@
 import type { PluginFrontendContext } from "learnharness-plugin-api";
 import { parseLabCheck, type LabCheck, type LabCheckOutcome } from "../../core/lab-checks.ts";
 import { parseLabCheckOutcome, type Reply } from "../../core/learning-view.ts";
-import { createLabCheckCard, type LabCheckCard } from "./lab-check-card.ts";
+import { createLabCheckCard, type LabCheckCard, type LabCheckCardContent } from "./lab-check-card.ts";
 
 export interface LabCheckCardsDeps {
   ctx: PluginFrontendContext;
@@ -23,7 +23,8 @@ export interface LabCheckCards {
 }
 
 interface Placed {
-  check: LabCheck;
+  /** Stable JSON of the check the card shows; a re-proposed check with the same id replaces the card's content when it differs. */
+  key: string;
   toolCallId: string | null;
   card: LabCheckCard;
 }
@@ -47,28 +48,34 @@ export function mountLabCheckCards(deps: LabCheckCardsDeps): LabCheckCards {
     }
   }
 
-  function addCheck(check: LabCheck, toolCallId: string | null): Placed {
-    const existing = placed.get(check.id);
-    if (existing) {
-      if (toolCallId) existing.toolCallId = toolCallId;
-      return existing;
-    }
-    const card = createLabCheckCard({
+  function contentFor(check: LabCheck): LabCheckCardContent {
+    return {
       title: check.title,
       objective: check.objective,
       command: check.verificationCommand,
-      hints: [check.hint],
-      signal,
+      hint: check.hint,
       run: () => ctx.call<Reply<{ outcome: LabCheckOutcome }>>("lab-check-run", {
         workspaceId,
         check,
         containerId: deps.getContainerId(),
       }),
       onOutcome: (outcome) => deps.onOutcome(check, outcome),
-    });
-    const entry = { check, toolCallId, card };
+    };
+  }
+
+  function addCheck(check: LabCheck, toolCallId: string | null): { entry: Placed; changed: boolean } {
+    const key = JSON.stringify(check);
+    const existing = placed.get(check.id);
+    if (existing) {
+      if (toolCallId) existing.toolCallId = toolCallId;
+      if (existing.key === key) return { entry: existing, changed: false };
+      existing.key = key;
+      existing.card.update(contentFor(check));
+      return { entry: existing, changed: true };
+    }
+    const entry: Placed = { key, toolCallId, card: createLabCheckCard({ ...contentFor(check), signal }) };
     placed.set(check.id, entry);
-    return entry;
+    return { entry, changed: true };
   }
 
   function clear(): void {
@@ -106,11 +113,10 @@ export function mountLabCheckCards(deps: LabCheckCardsDeps): LabCheckCards {
     if (event.topic === "lab-check-proposed" && "sessionId" in data && data.sessionId === deps.getSessionId() && "check" in data) {
       const check = parseLabCheck(data.check);
       if (!check) return;
-      const isNew = !placed.has(check.id);
       const toolCallId = "toolCallId" in data && typeof data.toolCallId === "string" ? data.toolCallId : null;
-      const entry = addCheck(check, toolCallId);
+      const { entry, changed } = addCheck(check, toolCallId);
       layout();
-      if (isNew) entry.card.element.scrollIntoView({ block: "nearest" });
+      if (changed) entry.card.element.scrollIntoView({ block: "nearest" });
     } else if (event.topic === "lab-check-result" && "workspaceId" in data && data.workspaceId === workspaceId && "checkId" in data && typeof data.checkId === "string" && "outcome" in data) {
       const outcome = parseLabCheckOutcome(data.outcome);
       const entry = placed.get(data.checkId);
