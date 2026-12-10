@@ -6,6 +6,7 @@ import type {
 } from "learnharness-plugin-api";
 import type { ProjectedAgentSnapshot, ProjectedToolCall } from "../../core/agent-messages.ts";
 import { extractShellCommandSuggestions, validateInsertableCommand } from "../../core/assistant-actions.ts";
+import { shouldShowTyping } from "../../core/assistant-typing.ts";
 import { assistantContextChipLabel, buildAssistantPrompt, describeAssistantContext, formatContextSource, pickAttachedEpisodes, type TerminalContext } from "../../core/assistant-context.ts";
 import {
   ASSISTANT_PEDAGOGICAL_MODES,
@@ -39,6 +40,7 @@ interface AssistantEntry {
   text: string;
   toolsKey: string;
   toolCallIds?: ReadonlySet<string>;
+  hasRunningTool: boolean;
   element: HTMLElement;
   markdown?: ReturnType<PluginFrontendContext["ui"]["mountMarkdown"]>;
   toolsHost?: HTMLElement;
@@ -158,8 +160,10 @@ export function mountAssistant(
   const clearConfirm = document.createElement("button");
   clearConfirm.type = "button";
   clearConfirm.className = "lh-pill slp-assistant-clear-confirm lh-no-drag";
+  clearConfirm.id = `slp-assistant-clear-confirm-${crypto.randomUUID()}`;
   clearConfirm.textContent = "Cancella chat?";
   clearConfirm.hidden = true;
+  clearButton.setAttribute("aria-controls", clearConfirm.id);
 
   toolbar.append(clearConfirm, clearButton, fullscreenButton, closeButton);
   root.appendChild(toolbar);
@@ -347,14 +351,18 @@ export function mountAssistant(
     stickToBottom = messages.scrollHeight - messages.scrollTop - messages.clientHeight < STICK_TO_BOTTOM_PX;
   }, { signal: widgetSignal });
 
-  const CLEAR_ARMED_STATUS = "Premi di nuovo per cancellare la chat.";
+  const CLEAR_ARMED_STATUS = "Conferma con «Cancella chat?» oppure premi Esc per annullare.";
   function setClearArmed(armed: boolean): void {
     clearTimeout(clearArmTimer);
     clearConfirm.hidden = !armed;
     clearButton.setAttribute("aria-expanded", String(armed));
     if (armed) {
       updateStatus(CLEAR_ARMED_STATUS);
-      clearArmTimer = setTimeout(() => setClearArmed(false), CLEAR_ARM_MS);
+      clearConfirm.focus();
+      clearArmTimer = setTimeout(() => {
+        if (clearConfirm.contains(document.activeElement)) clearButton.focus();
+        setClearArmed(false);
+      }, CLEAR_ARM_MS);
     } else if (status.textContent === CLEAR_ARMED_STATUS) {
       updateStatus("");
     }
@@ -545,7 +553,7 @@ export function mountAssistant(
     if (role === "user") {
       entryEl.textContent = text;
       messages.insertBefore(entryEl, pendingContainer);
-      return { role, text, toolsKey: "", element: entryEl };
+      return { role, text, toolsKey: "", hasRunningTool: false, element: entryEl };
     }
     const toolsHost = document.createElement("div");
     toolsHost.className = "slp-assistant-tools";
@@ -566,6 +574,7 @@ export function mountAssistant(
       role,
       text,
       toolsKey: "",
+      hasRunningTool: false,
       element: entryEl,
       markdown: md,
       toolsHost,
@@ -605,6 +614,7 @@ export function mountAssistant(
     if (entry.toolsKey === key) return;
     entry.toolsKey = key;
     entry.toolCallIds = new Set(toolCalls.map((call) => call.id));
+    entry.hasRunningTool = toolCalls.some((call) => call.outcome.status === "running");
     const open = new Set<string>();
     for (const el of entry.toolsHost.querySelectorAll<HTMLDetailsElement>("details[open]")) {
       if (el.dataset.toolId) open.add(el.dataset.toolId);
@@ -725,7 +735,7 @@ export function mountAssistant(
   }
 
   function syncTyping(): void {
-    typing.hidden = !busy;
+    typing.hidden = !shouldShowTyping({ busy, last: renderedEntries.at(-1) });
     messages.setAttribute("aria-busy", String(busy));
     if (busy) messages.insertBefore(typing, pendingContainer);
   }
