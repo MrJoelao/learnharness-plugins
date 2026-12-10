@@ -10,6 +10,9 @@ import { buildLocalShellEnv, sanitizeChildEnv } from "../src/backend/local-shell
 import { executeTargetCommand } from "../src/backend/target-exec.ts";
 import { registerTerminalManagerHandlers } from "../src/backend/terminal-manager.ts";
 
+// The first test points TMPDIR at a directory it later removes.
+const TMP = tmpdir();
+
 const HOST_ONLY = {
   NODE_ENV: "production",
   PORT: "4317",
@@ -135,7 +138,7 @@ test("no ShellDesk child process receives host-only variables", { skip: process.
   assert.deepEqual(ptySpawns.map((child) => child.env.LANG), ["en_US.UTF-8", "en_US.UTF-8", "en_US.UTF-8"]);
 
   // Run the locale line of the container bootstrap against different `locale -a` answers.
-  const localeLine = ptySpawns[0]!.args.at(-1)!.split("; if command -v bash")[0]!;
+  const localeLine = ptySpawns[0]!.args.at(-1)!.split("\nif command -v bash")[0]!;
   const lang = async (locales: string | null, current = "") => {
     const path = await mkdtemp(join(root, "locale-"));
     await symlink("/usr/bin/grep", join(path, "grep"));
@@ -157,18 +160,58 @@ test("no ShellDesk child process receives host-only variables", { skip: process.
   assert.deepEqual(await readdir(tmp), []);
 });
 
-test("local bash PTYs get the exit-code PROMPT_COMMAND except on Windows", async () => {
-  const { localPtyExtraEnv, EXIT_CODE_PROMPT_COMMAND } = await import("../src/backend/local-shell.ts");
-  assert.deepEqual(localPtyExtraEnv("/bin/bash", "linux"), { PROMPT_COMMAND: EXIT_CODE_PROMPT_COMMAND });
-  assert.deepEqual(localPtyExtraEnv("/bin/zsh", "linux"), {});
-  assert.deepEqual(localPtyExtraEnv("bash.exe", "win32"), {});
+test("local bash installs the exit-code hook through an rcfile, not the environment", async () => {
+  const { buildLocalPtyArgs, usesBashRcfile, bashRcfile } = await import("../src/backend/local-shell.ts");
+  assert.equal(usesBashRcfile("/bin/bash", "linux"), true);
+  assert.equal(usesBashRcfile("/bin/zsh", "linux"), false);
+  assert.equal(usesBashRcfile("bash.exe", "win32"), false);
+  assert.deepEqual(buildLocalPtyArgs("/bin/bash", "linux", "/tmp/x/bashrc"), ["--rcfile", "/tmp/x/bashrc", "-i"]);
+  assert.deepEqual(buildLocalPtyArgs("/bin/zsh", "linux", "/tmp/x/bashrc"), ["-l"]);
+
+  const login = bashRcfile("login");
+  // A login bash's startup files, read before the hook so they cannot replace it.
+  assert.ok(login.indexOf(". /etc/profile") < login.indexOf(". ~/.bash_profile"));
+  assert.ok(login.indexOf(". ~/.profile") < login.indexOf("__shelldesk_osc133()"));
+  assert.ok(!login.includes(".bashrc"));
+  const interactive = bashRcfile("interactive");
+  assert.ok(interactive.startsWith("[ -r ~/.bashrc ] && . ~/.bashrc\n"));
+  for (const rc of [login, interactive]) {
+    assert.match(rc, /PROMPT_COMMAND=\(__shelldesk_osc133 "\$\{PROMPT_COMMAND\[@\]\}"\)/);
+    assert.match(rc, /export -n PROMPT_COMMAND\n$/);
+    assert.ok(!rc.includes("__lh_ec"));
+  }
 });
 
-test("docker exec args carry the PROMPT_COMMAND constant before the container", async () => {
-  const { EXIT_CODE_PROMPT_COMMAND } = await import("../src/backend/local-shell.ts");
+test("docker exec reads the hook from a heredoc, with no PROMPT_COMMAND in its environment", async () => {
+  const { bashRcfile } = await import("../src/backend/local-shell.ts");
   const { dockerExecArgs } = await import("../src/backend/terminal-manager.ts");
   const args = dockerExecArgs("web1");
-  const i = args.indexOf("-e");
-  assert.equal(args[i + 1], `PROMPT_COMMAND=${EXIT_CODE_PROMPT_COMMAND}`);
-  assert.ok(i < args.indexOf("web1"));
+  assert.deepEqual(args.slice(0, 5), ["exec", "-it", "web1", "sh", "-c"]);
+  assert.ok(!args.includes("-e"));
+  const bootstrap = args[5]!;
+  assert.ok(bootstrap.includes(`exec bash --rcfile /dev/fd/3 -i 3<<'SHELLDESK_RC'\nexec 3<&-\n${bashRcfile("interactive")}SHELLDESK_RC\n`));
+  assert.ok(bootstrap.includes("\nexec bash -i\n"));
+  assert.ok(bootstrap.endsWith("\nexec sh -i"));
+});
+
+test("the login rcfile reports exit codes ahead of the user's own unexported prompt hooks", { skip: process.platform === "win32" }, async () => {
+  const { execFileSync: run } = await import("node:child_process");
+  const { bashRcfile } = await import("../src/backend/local-shell.ts");
+  const home = await mkdtemp(join(TMP, "shelldesk-rc-home-"));
+  try {
+    await writeFile(join(home, ".bash_profile"), "PROMPT_COMMAND='echo user=$?'\n");
+    const rc = join(home, "rc");
+    await writeFile(rc, bashRcfile("login"));
+    // Interactive bash runs PROMPT_COMMAND before each prompt even without a terminal.
+    const out = run("bash", ["--rcfile", rc, "-i"], {
+      input: "false\nprintenv PROMPT_COMMAND || echo unexported\n",
+      env: { HOME: home, PATH: process.env.PATH ?? "" },
+      encoding: "utf8",
+      stdio: ["pipe", "pipe", "ignore"],
+    });
+    // The host's /etc/profile may print too.
+    assert.ok(out.endsWith("\x1b]133;D;1\x07user=1\nunexported\n\x1b]133;D;0\x07user=0\n"), JSON.stringify(out));
+  } finally {
+    await rm(home, { recursive: true, force: true });
+  }
 });

@@ -52,15 +52,15 @@ import {
   resolveLocalShell,
   resolveLocalWorkingDirectory,
   sanitizeChildEnv,
-  EXIT_CODE_PROMPT_COMMAND,
-  localPtyExtraEnv,
+  bashRcfile,
+  usesBashRcfile,
 } from "./local-shell.ts";
 import { sshConfigOrEmpty } from "./ssh-config.ts";
 import { connectionKey, openControlSocket } from "./ssh-multiplex.ts";
 import { chmodSync, rmSync } from "node:fs";
-import { readFile } from "node:fs/promises";
+import { mkdtemp, readFile, writeFile } from "node:fs/promises";
 import { join } from "node:path";
-import { homedir } from "node:os";
+import { homedir, tmpdir } from "node:os";
 import { promisify } from "node:util";
 
 /* ------------------------------------------------------------------ */
@@ -99,17 +99,25 @@ export function backendWorkingDirectory(): string {
   return homedir();
 }
 
-/** Use Bash history when the container has Bash; preserve sh-only images. */
+/**
+ * Use Bash history when the container has Bash; preserve sh-only images. Bash reads the exit-code
+ * hook from a heredoc on fd 3 so nothing is written into the container; without /dev/fd it starts unhooked.
+ */
 export function dockerExecArgs(containerId: string): string[] {
   const shellBootstrap = [
     // Containers often set no locale; an image that sets its own keeps it. A glibc image
     // without C.UTF-8 would warn on every command, so leave it alone there.
     `[ -n "$LANG" ] || { command -v locale >/dev/null 2>&1 && ! locale -a 2>/dev/null | grep -qiE '^C\\.utf-?8$'; } || export LANG=C.UTF-8`,
-    "if command -v bash >/dev/null 2>&1; then exec bash -i; fi",
+    "if command -v bash >/dev/null 2>&1; then",
+    "if [ -e /dev/fd/0 ]; then exec bash --rcfile /dev/fd/3 -i 3<<'SHELLDESK_RC'",
+    `exec 3<&-\n${bashRcfile("interactive")}SHELLDESK_RC`,
+    "fi",
+    "exec bash -i",
+    "fi",
     "printf '\\r\\nShellDesk: Bash is not installed; arrow-key command history is unavailable in this container.\\r\\n'",
     "exec sh -i",
-  ].join("; ");
-  return ["exec", "-it", "-e", `PROMPT_COMMAND=${EXIT_CODE_PROMPT_COMMAND}`, containerId, "sh", "-c", shellBootstrap];
+  ].join("\n");
+  return ["exec", "-it", containerId, "sh", "-c", shellBootstrap];
 }
 
 /** node-pty does not throw for a missing binary (the child just exits 1), so check first. */
@@ -181,7 +189,6 @@ interface PtyCommand {
   args: string[];
   name: string;
   cwd: string;
-  env?: Record<string, string>;
   /** Removes the temporary files the process needs. */
   cleanup?: () => void;
 }
@@ -207,13 +214,18 @@ async function prepareCommand(
   }
   if (profile.type === "local") {
     const shell = resolveLocalShell(profile.shellPath);
-    return {
-      file: shell,
-      args: buildLocalPtyArgs(shell),
-      env: localPtyExtraEnv(shell),
-      name: "xterm-256color",
-      cwd: resolveLocalWorkingDirectory(profile.workingDirectory),
-    };
+    const local = { file: shell, name: "xterm-256color", cwd: resolveLocalWorkingDirectory(profile.workingDirectory) };
+    if (!usesBashRcfile(shell)) return { ...local, args: buildLocalPtyArgs(shell) };
+    const directory = await mkdtemp(join(tmpdir(), "shelldesk-rc-"));
+    const cleanup = () => rmSync(directory, { recursive: true, force: true });
+    const rcfile = join(directory, "bashrc");
+    try {
+      await writeFile(rcfile, bashRcfile("login"), { mode: 0o600 });
+    } catch (error) {
+      cleanup();
+      throw error;
+    }
+    return { ...local, args: buildLocalPtyArgs(shell, process.platform, rcfile), cleanup };
   }
   const knownHosts = await createVerifiedKnownHosts(profile);
   const config = await sshConfigOrEmpty(profile);
@@ -307,7 +319,7 @@ export function registerTerminalManagerHandlers(
         cols,
         rows,
         cwd: command.cwd,
-        env: { ...buildLocalShellEnv(), ...command.env },
+        env: buildLocalShellEnv(),
       });
     } catch (err) {
       return failed(err);

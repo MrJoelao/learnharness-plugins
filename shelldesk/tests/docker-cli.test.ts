@@ -5,7 +5,6 @@ import { join } from "node:path";
 import { test, type TestContext } from "node:test";
 import type { PluginBackendContext } from "learnharness-plugin-api";
 import { registerConnectionManagerHandlers } from "../src/backend/connection-manager.ts";
-import { EXIT_CODE_PROMPT_COMMAND } from "../src/backend/local-shell.ts";
 import { executeTargetCommand } from "../src/backend/target-exec.ts";
 import { registerTerminalManagerHandlers } from "../src/backend/terminal-manager.ts";
 
@@ -101,7 +100,7 @@ for (const { name, input, prefix } of cases) {
     assert.ok(targeted[0]!.startsWith(`${start}ps `), targeted[0]);
     assert.ok(targeted[1]!.startsWith(`${start}ps `), targeted[1]);
     assert.ok(targeted[2]!.startsWith(`${start}exec box `), targeted[2]);
-    assert.deepEqual(ptyArgs[0]!.slice(0, prefix.length + 5), [...prefix, "exec", "-it", "-e", `PROMPT_COMMAND=${EXIT_CODE_PROMPT_COMMAND}`, "box"]);
+    assert.deepEqual(ptyArgs[0]!.slice(0, prefix.length + 3), [...prefix, "exec", "-it", "box"]);
   });
 }
 
