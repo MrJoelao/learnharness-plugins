@@ -14,6 +14,9 @@ I test unitari coprono logica pura e input di sicurezza. Le verifiche che richie
 - [ ] Pannello flottante: pill, espansione, minimizzazione, fullscreen e ripristino non chiudono la shell.
 - [ ] Senza connessione non compare la barra di stato; con la barra laterale chiusa il pulsante per riaprirla è visibile e, su macOS, non è coperto dai semafori.
 - [ ] Disconnect termina le sessioni del profilo solo nella workspace corrente (l'eliminazione del profilo in tutte); uscita dalla workspace e chiusura finestra la conservano e la riaprono con l'output recente.
+- [ ] Terminale bash locale: con «Includi l’output recente del terminale» attivo, `false` tre volte con argomenti diversi fa comparire la pillola del suggerimento e il dialog «Contesto» non mostra l'avviso «Integrazione shell (OSC 133) non rilevata». `printenv PROMPT_COMMAND` non stampa nulla. Con `PROMPT_COMMAND='echo hook'` in `~/.bashrc` compare `hook` a ogni prompt e i codici di uscita restano rilevati. Variabili di `~/.bash_profile` o `~/.profile` sono presenti nella sessione.
+- [ ] Container Docker con bash: codici di uscita rilevati come sopra e nessun file nuovo nel container (per esempio in `/tmp`). Container senza bash: parte `sh` con il messaggio sulla cronologia e i codici di uscita restano sconosciuti.
+- [ ] SSH con password e due terminali sulla stessa connessione: chiudi il primo; «Verifica» di un lab check funziona ancora tramite il secondo.
 
 ## Documenti, AI e lifecycle
 
@@ -39,10 +42,21 @@ I test unitari coprono logica pura e input di sicurezza. Le verifiche che richie
 ## Apprendimento attivo
 
 - [ ] Lab check: la scheda compare subito dopo il messaggio dell'assistente che la propone. Dopo uscita dalla workspace e dopo un riavvio del backend torna nella stessa posizione.
-- [ ] «Verifica» mostra l'esito sulla scheda e invia in chat un messaggio con titolo ed esito, mai l'output atteso. Se l'assistente sta rispondendo, il messaggio parte solo quando ha finito; con più verifiche nel frattempo parte solo l'ultima.
+- [ ] «Verifica» mostra l'esito sulla scheda: superata in verde, non superata in arancione, errore di esecuzione in rosso; «Verifica in corso…», strumento non disponibile e comando rifiutato senza colore di stato.
+- [ ] Dopo «Verifica» l'esito compare nel composer (titolo ed esito, mai l'output atteso), con il cursore alla fine e niente inviato. Con una bozza già scritta l'esito va a capo sotto la bozza; ripetendo la stessa verifica la riga non viene duplicata. Lo stesso vale mentre l'assistente risponde e durante la dettatura.
+- [ ] Chiedi all'assistente di correggere una verifica già proposta con lo stesso id: la scheda esistente si aggiorna al suo posto (testo nuovo, suggerimento nascosto, esito azzerato) e «Verifica» esegue il nuovo comando.
 - [ ] Suggerimento: tre comandi falliti di fila in bash locale o Docker fanno comparire la pillola sopra il composer. Cliccandola parte la richiesta con l'errore allegato anche se l'output del terminale è escluso. Con il pannello AI chiuso compare invece un punto sul pulsante dell'assistente.
+- [ ] Pillola del suggerimento con la barra laterale stretta: il motivo viene troncato e «Chiedi un indizio» resta visibile. Mentre l'assistente risponde l'azione è disattivata e il tooltip dice «Disponibile quando l’assistente ha finito». Con un lettore di schermo il suggerimento viene annunciato una sola volta.
+- [ ] Lo stesso comando fallito due volte nomina quel comando; tre comandi diversi falliti mostrano «Diversi comandi falliti di fila». Ctrl+C e `grep` senza corrispondenze non fanno comparire la pillola.
 - [ ] Dopo una verifica superata o fallita, il dialog «Contesto» elenca le righe del profilo di studio.
-- [ ] Impostazioni, «Azzera profilo di studio»: dopo la conferma il dialog «Contesto» non mostra più righe del profilo, in nessuna workspace.
+- [ ] Impostazioni, «Azzera profilo di studio»: dopo la conferma il dialog «Contesto», anche se già aperto, non mostra più righe del profilo subito, senza un nuovo invio, in nessuna workspace.
+
+## Assistente
+
+- [ ] Modalità didattica: cambiarla dal chip nella workspace A non cambia la workspace B. Cambiare «Modalità didattica predefinita» nelle impostazioni cambia solo le workspace che non hanno mai scelto dal chip; la risposta segue la modalità mostrata dal chip.
+- [ ] Cancella chat: il cestino mostra la pillola «Cancella chat?» e il focus passa su di essa; Invio cancella. Esc o un secondo clic sul cestino annullano. Dopo 4 secondi senza conferma la pillola sparisce e il focus torna al cestino.
+- [ ] I tre puntini di attesa spariscono appena compare testo in streaming o uno strumento in esecuzione.
+- [ ] Tema scuro e chiaro: il focus da tastiera sul pulsante di invio è visibile; il pulsante copia sta dentro il messaggio senza coprire il testo; la pillola «Cancella chat?» ha la stessa altezza dei pulsanti a icona.
 
 ## Build
 
