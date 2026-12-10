@@ -96,7 +96,7 @@ test("tool calls extract the main argument per tool", () => {
     ["web_search", "nginx 502"],
     ["web_fetch", "https://example.com/doc"],
     ["read_pdf", "pages: 1-3 · question: ports"],
-    ["mystery", '{"foo":1,"bar":"x"}'],
+    ["mystery", "foo: 1 · bar: x"],
   ]);
 });
 

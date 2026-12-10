@@ -1388,6 +1388,7 @@
 }
 
 .lh-root .slp-assistant-panel {
+  position: relative;
   display: flex;
   flex-direction: column;
   height: 100%;
@@ -1443,6 +1444,167 @@
 .lh-root .slp-assistant-close[aria-disabled="true"] {
   opacity: 0.45;
   cursor: not-allowed;
+}
+
+.lh-root .slp-assistant-context-btn {
+  position: relative;
+}
+
+.lh-root .slp-assistant-context-btn[data-empty="true"] {
+  opacity: 0.6;
+}
+
+.lh-root .slp-assistant-panel .copilot-btn-mode {
+  position: relative;
+  flex: 0 0 24px;
+  width: 24px;
+  padding: 0;
+  justify-content: center;
+}
+
+.lh-root .slp-assistant-panel .copilot-btn-mode:hover:not(:disabled):not([aria-disabled="true"]) .slp-assistant-mode-icon.is-active {
+  color: var(--foreground);
+}
+
+.lh-root .slp-assistant-panel .copilot-btn-mode .slp-assistant-mode-icon svg {
+  width: 14px;
+  height: 14px;
+}
+
+.lh-root .slp-assistant-tip {
+  position: absolute;
+  z-index: 5;
+  box-sizing: border-box;
+  width: max-content;
+  max-width: min(240px, calc(100% - 16px));
+  padding: 8px 12px;
+  border: 1px solid var(--border);
+  border-radius: var(--radius-md, 8px);
+  background: var(--background);
+  color: var(--muted-foreground);
+  font-family: var(--font-sans);
+  font-size: var(--text-xs, 11px);
+  line-height: 1.4;
+  opacity: 0;
+  translate: 0 4px;
+  visibility: hidden;
+  pointer-events: none;
+  transition: opacity 150ms ease, translate 150ms cubic-bezier(0.16, 1, 0.3, 1), visibility 0s linear 150ms;
+}
+
+.lh-root .slp-assistant-tip.is-visible {
+  opacity: 1;
+  translate: 0 0;
+  visibility: visible;
+  transition: opacity 150ms ease, translate 150ms cubic-bezier(0.16, 1, 0.3, 1), visibility 0s;
+}
+
+.lh-root .slp-assistant-tip-title {
+  color: var(--foreground);
+  font-weight: 600;
+}
+
+@media (prefers-reduced-motion: reduce) {
+  .lh-root .slp-assistant-tip,
+  .lh-root .slp-assistant-tip.is-visible {
+    transition: none;
+    translate: 0 0;
+  }
+}
+
+.lh-root .slp-assistant-toolbar-start {
+  display: flex;
+  align-items: center;
+  gap: 4px;
+  margin-right: auto;
+}
+
+.lh-root .slp-assistant-toolbar-actions {
+  display: flex;
+  align-items: center;
+  gap: 4px;
+  max-width: 0;
+  overflow: hidden;
+  visibility: hidden;
+  transition: max-width 260ms cubic-bezier(0.16, 1, 0.3, 1), visibility 0s linear 260ms;
+}
+
+.lh-root .slp-assistant-toolbar-actions > .slp-assistant-close {
+  flex: 0 0 32px;
+  opacity: 0;
+  scale: 0.5;
+  transition: opacity 160ms ease, scale 260ms cubic-bezier(0.16, 1, 0.3, 1), background-color 150ms ease, color 150ms ease;
+}
+
+.lh-root .slp-assistant-more {
+  transition: opacity 160ms ease, scale 260ms cubic-bezier(0.16, 1, 0.3, 1), width 260ms cubic-bezier(0.16, 1, 0.3, 1), background-color 150ms ease, color 150ms ease;
+}
+
+.lh-root .slp-assistant-panel.slp-assistant-fullscreen:not(.slp-exiting-fullscreen) .slp-assistant-more {
+  width: 0;
+  opacity: 0;
+  scale: 0.5;
+  overflow: hidden;
+  visibility: hidden;
+  pointer-events: none;
+  transition: opacity 120ms ease, scale 200ms ease, width 260ms cubic-bezier(0.16, 1, 0.3, 1), visibility 0s linear 260ms;
+}
+
+.lh-root .slp-assistant-panel.slp-assistant-fullscreen:not(.slp-exiting-fullscreen) .slp-assistant-toolbar-actions {
+  max-width: 68px;
+  visibility: visible;
+  transition: max-width 260ms cubic-bezier(0.16, 1, 0.3, 1), visibility 0s;
+}
+
+.lh-root .slp-assistant-panel.slp-assistant-fullscreen:not(.slp-exiting-fullscreen) .slp-assistant-toolbar-actions > .slp-assistant-close {
+  opacity: 1;
+  scale: 1;
+}
+
+.lh-root .slp-assistant-panel.slp-assistant-fullscreen:not(.slp-exiting-fullscreen) .slp-assistant-toolbar-actions > .slp-assistant-close:nth-child(1) { transition-delay: 60ms; }
+.lh-root .slp-assistant-panel.slp-assistant-fullscreen:not(.slp-exiting-fullscreen) .slp-assistant-toolbar-actions > .slp-assistant-close:nth-child(2) { transition-delay: 100ms; }
+
+@media (prefers-reduced-motion: reduce) {
+  .lh-root .slp-assistant-toolbar-actions,
+  .lh-root .slp-assistant-toolbar-actions > .slp-assistant-close,
+  .lh-root .slp-assistant-more {
+    transition: none !important;
+  }
+}
+
+.lh-root .slp-assistant-mode-icon {
+  position: absolute;
+  inset: 0;
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  opacity: 0;
+  rotate: -90deg;
+  scale: 0.5;
+  transition: opacity 180ms ease, rotate 260ms cubic-bezier(0.16, 1, 0.3, 1), scale 260ms cubic-bezier(0.16, 1, 0.3, 1);
+  pointer-events: none;
+}
+
+.lh-root .slp-assistant-mode-icon.is-active {
+  opacity: 1;
+  rotate: 0deg;
+  scale: 1;
+}
+
+.lh-root .slp-assistant-mode-icon:not(.is-active) {
+  rotate: 90deg;
+}
+
+@media (prefers-reduced-motion: reduce) {
+  .lh-root .slp-assistant-mode-icon {
+    transition: opacity 1ms;
+    rotate: 0deg;
+    scale: 1;
+  }
+}
+
+.lh-root .slp-assistant-context-btn.is-open {
+  background: var(--accent);
 }
 
 .lh-root .slp-assistant-open-btn[hidden] {
@@ -1651,52 +1813,281 @@
 .lh-root .slp-assistant-tools {
   display: flex;
   flex-direction: column;
-  gap: 4px;
-  margin-bottom: 8px;
+  gap: 0;
+  align-self: flex-start;
+  max-width: 94%;
+  min-width: 0;
 }
 
-.lh-root .slp-assistant-tool {
-  border: 1px solid var(--border);
-  border-radius: var(--radius-sm);
-  background: var(--background);
+.lh-root .slp-assistant-tools[hidden] {
+  display: none;
+}
+
+.lh-root .slp-visually-hidden {
+  position: absolute;
+  width: 1px;
+  height: 1px;
+  overflow: hidden;
+  clip-path: inset(50%);
+  white-space: nowrap;
+}
+
+.lh-root .slp-tool-step {
+  min-width: 0;
   color: var(--muted-foreground);
-  font-size: var(--text-xs);
+  font-size: var(--text-sm);
+  line-height: 1.4;
 }
 
-.lh-root .slp-assistant-tool > summary {
+.lh-root .slp-tool-step-head {
   display: flex;
-  align-items: baseline;
+  align-items: center;
   gap: 8px;
+  width: 100%;
+  min-height: 28px;
   padding: 4px 8px;
+  margin: 0 -8px;
+  border: 0;
+  border-radius: var(--radius-sm);
+  background: transparent;
+  color: inherit;
+  font: inherit;
+  text-align: left;
   cursor: pointer;
+  transition: color 0.15s ease, background-color 0.15s ease;
 }
 
-.lh-root .slp-assistant-tool-name {
+.lh-root .slp-tool-step-head:hover,
+.lh-root .slp-tool-step-head:focus-visible {
+  background: var(--accent);
+  color: var(--foreground);
+}
+
+.lh-root .slp-tool-step[data-expandable="false"] .slp-tool-step-head {
+  cursor: default;
+}
+
+.lh-root .slp-tool-step[data-expandable="false"] .slp-tool-step-head:hover {
+  background: transparent;
+  color: inherit;
+}
+
+.lh-root .slp-tool-step-icon,
+.lh-root .slp-tool-step-state,
+.lh-root .slp-tool-step-chevron {
+  display: inline-flex;
+  flex: 0 0 16px;
+  align-items: center;
+  justify-content: center;
+  width: 16px;
+  height: 16px;
+}
+
+.lh-root .slp-tool-step-label {
+  flex: 0 0 auto;
   color: var(--foreground);
   white-space: nowrap;
 }
 
-.lh-root .slp-assistant-tool[data-status="error"] .slp-assistant-tool-status {
-  color: var(--lh-error);
+.lh-root .slp-tool-step[data-state="running"] .slp-tool-step-label,
+.lh-root .slp-tool-step[data-state="declined"] .slp-tool-step-label {
+  color: var(--muted-foreground);
 }
 
-.lh-root .slp-assistant-tool-arg {
+.lh-root .slp-tool-step-target {
+  flex: 1 1 0;
   min-width: 0;
   overflow: hidden;
-  font-family: var(--font-mono, monospace);
+  font-family: var(--font-mono);
+  font-size: var(--text-xs);
   text-overflow: ellipsis;
   white-space: nowrap;
 }
 
-.lh-root .slp-assistant-tool-body {
+.lh-root .slp-tool-step-badge {
+  flex: 0 0 auto;
+  font-family: var(--font-mono);
+  font-size: var(--text-xs);
+  font-variant-numeric: tabular-nums;
+  white-space: nowrap;
+}
+
+.lh-root .slp-tool-step-badge[hidden] {
+  display: none;
+}
+
+.lh-root .slp-tool-step-badge[data-tone="error"] {
+  color: var(--lh-error);
+}
+
+.lh-root .slp-tool-step[data-state="ok"] .slp-tool-step-state {
+  color: var(--lh-success);
+}
+
+.lh-root .slp-tool-step[data-state="error"] .slp-tool-step-state {
+  color: var(--lh-error);
+}
+
+.lh-root .slp-tool-step[data-state="waiting"] .slp-tool-step-state {
+  color: var(--lh-warning);
+}
+
+.lh-root .slp-tool-step-spinner {
+  width: 12px;
+  height: 12px;
+  border: 2px solid var(--border);
+  border-top-color: var(--foreground);
+  border-radius: 50%;
+  animation: slp-tool-step-spin 0.8s linear infinite;
+}
+
+@keyframes slp-tool-step-spin {
+  to { transform: rotate(360deg); }
+}
+
+.lh-root .slp-tool-step-chevron {
+  transition: transform 0.15s ease;
+}
+
+.lh-root .slp-tool-step.is-open .slp-tool-step-chevron {
+  transform: rotate(90deg);
+}
+
+.lh-root .slp-tool-step[data-expandable="false"] .slp-tool-step-chevron {
+  visibility: hidden;
+}
+
+.lh-root .slp-tool-step-panel {
+  display: grid;
+  grid-template-rows: 0fr;
+  visibility: hidden;
+  transition: grid-template-rows 0.18s ease, visibility 0s linear 0.18s;
+}
+
+.lh-root .slp-tool-step.is-open .slp-tool-step-panel {
+  grid-template-rows: 1fr;
+  visibility: visible;
+  transition: grid-template-rows 0.18s ease, visibility 0s;
+}
+
+.lh-root .slp-tool-step-panel-inner {
+  min-height: 0;
+  overflow: hidden;
+}
+
+.lh-root .slp-tool-step-body {
+  display: flex;
+  flex-direction: column;
+  gap: 8px;
+  margin: 4px 0 8px 7px;
+  padding: 4px 0 4px 16px;
+  border-left: 1px solid var(--border);
+}
+
+.lh-root .slp-tool-step-section {
+  display: flex;
+  flex-direction: column;
+  gap: 4px;
+  min-width: 0;
+}
+
+.lh-root .slp-tool-step-section-title {
+  color: var(--muted-foreground);
+  font-size: var(--text-xs);
+}
+
+.lh-root .slp-tool-step-pre {
+  max-height: 160px;
   margin: 0;
-  padding: 4px 8px;
-  border-top: 1px solid var(--border);
-  font-family: var(--font-mono, monospace);
+  overflow: auto;
+  color: var(--foreground);
+  font-family: var(--font-mono);
+  font-size: var(--text-xs);
   white-space: pre-wrap;
   overflow-wrap: anywhere;
-  max-height: 200px;
-  overflow: auto;
+  scrollbar-width: thin;
+  scrollbar-color: var(--border) transparent;
+}
+
+.lh-root .slp-tool-step-text {
+  color: var(--foreground);
+  font-family: var(--font-mono);
+  font-size: var(--text-xs);
+}
+
+.lh-root .slp-tool-step-note {
+  font-size: var(--text-xs);
+}
+
+.lh-root .slp-tool-step-links {
+  display: flex;
+  flex-direction: column;
+  gap: 4px;
+  margin: 0;
+  padding: 0;
+  list-style: none;
+}
+
+.lh-root .slp-tool-step-link {
+  display: flex;
+  align-items: baseline;
+  gap: 8px;
+  min-height: 24px;
+  padding: 4px 8px;
+  margin: 0 -8px;
+  border-radius: var(--radius-sm);
+  color: var(--foreground);
+  text-decoration: none;
+  transition: background-color 0.15s ease;
+}
+
+.lh-root .slp-tool-step-link:hover,
+.lh-root .slp-tool-step-link:focus-visible {
+  background: var(--accent);
+}
+
+.lh-root .slp-tool-step-link-title {
+  flex: 1 1 auto;
+  min-width: 0;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+
+.lh-root .slp-tool-step-link-host {
+  flex: 0 1 auto;
+  min-width: 0;
+  overflow: hidden;
+  color: var(--muted-foreground);
+  font-size: var(--text-xs);
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+
+.lh-root .slp-tool-step-link-icon {
+  display: inline-flex;
+  flex: 0 0 12px;
+  align-self: center;
+  color: var(--muted-foreground);
+}
+
+.lh-root .slp-tool-step-actions {
+  display: flex;
+  gap: 8px;
+}
+
+@media (prefers-reduced-motion: reduce) {
+  .lh-root .slp-tool-step-head,
+  .lh-root .slp-tool-step-chevron,
+  .lh-root .slp-tool-step-panel,
+  .lh-root .slp-tool-step.is-open .slp-tool-step-panel,
+  .lh-root .slp-tool-step-link {
+    transition: none;
+  }
+
+  .lh-root .slp-tool-step-spinner {
+    animation-duration: 2.4s;
+  }
 }
 
 .lh-root .slp-assistant-pending-list {
