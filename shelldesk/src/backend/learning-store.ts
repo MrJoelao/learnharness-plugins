@@ -59,8 +59,12 @@ async function writeToDisk(dataDirectory: string, profile: LearnerProfile): Prom
 const queues = new Map<string, Promise<unknown>>();
 
 function serialize<T>(workspaceId: string, task: () => Promise<T>): Promise<T> {
-  const run = (queues.get(workspaceId) ?? Promise.resolve()).then(task);
-  queues.set(workspaceId, run.catch(() => undefined));
+  const run = (queues.get(workspaceId) ?? Promise.resolve()).then(task, task);
+  const tail = run.catch(() => undefined);
+  queues.set(workspaceId, tail);
+  void tail.then(() => {
+    if (queues.get(workspaceId) === tail) queues.delete(workspaceId);
+  });
   return run;
 }
 

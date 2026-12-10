@@ -208,6 +208,18 @@ test("concurrent updates to one workspace do not lose writes", async () => {
   });
 });
 
+test("two concurrent updates to one workspace both apply", async () => {
+  await withDataDir(async (dir) => {
+    const [first, second] = await Promise.all([
+      updateProfile(dir, "ws_abc", NOW, (p) => applyLabCheckEvent(p, { checkId: "a", title: "a", passed: true, at: NOW })),
+      updateProfile(dir, "ws_abc", NOW, (p) => applyLabCheckEvent(p, { checkId: "b", title: "b", passed: true, at: NOW })),
+    ]);
+    assert.equal(first.ok && second.ok, true);
+    const loaded = await readProfile(dir, "ws_abc", NOW);
+    assert.equal(loaded.ok && loaded.value.labChecks.map((c) => c.checkId).sort().join(","), "a,b");
+  });
+});
+
 test("deleteProfile resets the workspace profile and is idempotent", async () => {
   await withDataDir(async (dir) => {
     await updateProfile(dir, "ws_abc", NOW, (p) => p);
