@@ -2233,6 +2233,74 @@
 
 .lh-root .slp-assistant-panel .copilot-btn-pill-mic:hover:not(:disabled):not([aria-disabled="true"]) { color: var(--foreground); }
 .lh-root .slp-assistant-panel .copilot-btn-pill-mic.is-recording { color: var(--lh-error); }
+
+.lh-root .slp-assistant-panel .is-dictating .copilot-composer-input { display: none; }
+
+.lh-root .slp-assistant-panel .slp-dictation-bar {
+  display: flex;
+  flex: 1 1 auto;
+  align-items: center;
+  gap: 8px;
+  min-width: 0;
+  min-height: 40px;
+}
+.lh-root .slp-assistant-panel .slp-dictation-bar[hidden] { display: none; }
+.lh-root .slp-assistant-panel .slp-dictation-bar,
+.lh-root .slp-assistant-panel .copilot-composer:not(.is-dictating) .copilot-composer-input {
+  animation: slp-dictation-fade-in 160ms ease-out;
+}
+.lh-root .slp-assistant-panel .slp-dictation-bar.is-leaving {
+  opacity: 0;
+  transition: opacity 160ms ease-in;
+}
+.lh-root .slp-assistant-panel .slp-dictation-bar.is-leaving .slp-dictation-meter > span {
+  transform: scaleY(0);
+  transition: transform 160ms ease-in, height 60ms linear;
+}
+@keyframes slp-dictation-fade-in {
+  from { opacity: 0; }
+}
+@keyframes slp-dictation-cell-in {
+  from { transform: scaleY(0); opacity: 0; }
+}
+
+.lh-root .slp-assistant-panel .slp-dictation-dot {
+  flex-shrink: 0;
+  width: 6px;
+  height: 6px;
+  border-radius: 9999px;
+  background: var(--lh-error);
+  animation: slp-dictation-pulse 2s cubic-bezier(0.4, 0, 0.6, 1) infinite;
+}
+@keyframes slp-dictation-pulse {
+  50% { opacity: 0.5; }
+}
+
+.lh-root .slp-assistant-panel .slp-dictation-meter {
+  display: flex;
+  flex: 1 1 auto;
+  align-items: center;
+  gap: 2px;
+  min-width: 0;
+  height: 16px;
+}
+.lh-root .slp-assistant-panel .slp-dictation-meter > span {
+  flex: 1 1 0;
+  min-width: 0;
+  height: 2px;
+  border-radius: 9999px;
+  background: color-mix(in srgb, var(--lh-error) 70%, transparent);
+  transition: height 60ms linear;
+  animation: slp-dictation-cell-in 200ms ease-out calc(var(--i, 0) * 6ms) backwards;
+}
+
+@media (prefers-reduced-motion: reduce) {
+  .lh-root .slp-assistant-panel .slp-dictation-dot,
+  .lh-root .slp-assistant-panel .slp-dictation-bar,
+  .lh-root .slp-assistant-panel .slp-dictation-meter > span,
+  .lh-root .slp-assistant-panel .copilot-composer .copilot-composer-input { animation: none; }
+  .lh-root .slp-assistant-panel .slp-dictation-meter > span { transition: none; }
+}
 .lh-root .slp-assistant-panel .copilot-btn-pill-mic:disabled,
 .lh-root .slp-assistant-panel .copilot-btn-pill-mic[aria-disabled="true"] { opacity: 0.5; cursor: default; }
 

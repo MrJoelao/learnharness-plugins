@@ -290,6 +290,17 @@ export function mountAssistant(options: MountAssistantOptions): { dispose(): voi
   const composerFooter = document.createElement("div");
   composerFooter.className = "copilot-composer-footer lh-no-drag";
   composerFooter.append(modelHost, thinkingHost, modeHost);
+  const dictationBar = document.createElement("div");
+  dictationBar.className = "slp-dictation-bar lh-no-drag";
+  dictationBar.hidden = true;
+  const dictationDot = document.createElement("span");
+  dictationDot.className = "slp-dictation-dot";
+  dictationDot.setAttribute("aria-hidden", "true");
+  const dictationMeter = document.createElement("div");
+  dictationMeter.className = "slp-dictation-meter";
+  dictationMeter.setAttribute("aria-hidden", "true");
+  dictationBar.append(dictationDot, dictationMeter);
+  composerSurface.insertBefore(dictationBar, composerActions);
   const contextBody = document.createElement("div");
   contextBody.className = "slp-assistant-context-body";
   const contextPanel = document.createElement("div");
@@ -653,7 +664,85 @@ export function mountAssistant(options: MountAssistantOptions): { dispose(): voi
   });
 
   let dictationActive = false;
+  let dictationStopping = false;
   let lastDictationError: string | null = null;
+  const METER_CELLS = 48;
+  const METER_TICK_MS = 60;
+  let meterLevels: number[] = new Array(METER_CELLS).fill(0);
+  let meterCells: HTMLSpanElement[] = [];
+  let meterTimer: ReturnType<typeof setInterval> | undefined;
+  let meterResize: ResizeObserver | undefined;
+  const fitMeter = () => {
+    const count = Math.max(8, Math.min(METER_CELLS, Math.floor(dictationMeter.clientWidth / 4)));
+    if (count === meterCells.length) return;
+    meterCells = Array.from({ length: count }, (_, i) => {
+      const cell = document.createElement("span");
+      cell.style.setProperty("--i", String(i));
+      return cell;
+    });
+    dictationMeter.replaceChildren(...meterCells);
+    paintMeter();
+  };
+  const paintMeter = () => {
+    const visible = meterLevels.slice(-meterCells.length);
+    meterCells.forEach((cell, i) => { cell.style.height = `${2 + Math.round((visible[i] ?? 0) * 14)}px`; });
+  };
+  const rmsToMeter = (rms: number) => {
+    if (!(rms > 0)) return 0;
+    return Math.max(0, Math.min(1, (20 * Math.log10(rms) + 50) / 40));
+  };
+  const startMicMeter = () => {
+    if (meterTimer) return;
+    meterLevels = new Array(METER_CELLS).fill(0);
+    meterResize = new ResizeObserver(fitMeter);
+    meterResize.observe(dictationMeter);
+    fitMeter();
+    meterTimer = setInterval(() => {
+      meterLevels = [...meterLevels.slice(1), rmsToMeter(dictationHandle.getLevel?.() ?? 0)];
+      paintMeter();
+    }, METER_TICK_MS);
+  };
+  const stopMicMeter = () => {
+    clearInterval(meterTimer);
+    meterTimer = undefined;
+    meterResize?.disconnect();
+    meterResize = undefined;
+  };
+  const DICTATION_BAR_EXIT_MS = 160;
+  const composerPlaceholder = composerInput.placeholder;
+  let dictationBarShown = false;
+  let dictationBarExitTimer: ReturnType<typeof setTimeout> | undefined;
+  const setDictationBar = (show: boolean) => {
+    if (show === dictationBarShown) return;
+    dictationBarShown = show;
+    clearTimeout(dictationBarExitTimer);
+    if (show) {
+      dictationBar.classList.remove("is-leaving");
+      dictationBar.hidden = false;
+      composerHost.classList.add("is-dictating");
+      startMicMeter();
+      return;
+    }
+    stopMicMeter();
+    dictationBar.classList.add("is-leaving");
+    const reduceMotion = window.matchMedia("(prefers-reduced-motion: reduce)").matches;
+    dictationBarExitTimer = setTimeout(() => {
+      dictationBar.hidden = true;
+      dictationBar.classList.remove("is-leaving");
+      composerHost.classList.remove("is-dictating");
+      meterCells = [];
+      dictationMeter.replaceChildren();
+    }, reduceMotion ? 0 : DICTATION_BAR_EXIT_MS);
+  };
+  const stopDictation = () => {
+    if (!dictationActive || dictationStopping) return;
+    setDictationBar(false);
+    dictationHandle.toggle();
+  };
+  widgetSignal.addEventListener("abort", () => {
+    stopMicMeter();
+    clearTimeout(dictationBarExitTimer);
+  }, { once: true });
   const dictationHandle = ctx.ui.mountDictation(dictationHost, {
     onTranscript(text) {
       draft = `${draft}${draft && !draft.endsWith(" ") ? " " : ""}${text}`;
@@ -663,6 +752,9 @@ export function mountAssistant(options: MountAssistantOptions): { dispose(): voi
     },
     onStateChange(state) {
       dictationActive = state.active;
+      dictationStopping = state.phase === "stopping";
+      setDictationBar(state.phase === "connecting" || state.phase === "recording");
+      composerInput.placeholder = dictationStopping ? "Trascrizione in corso…" : composerPlaceholder;
       dictationButton.classList.toggle("is-recording", state.active);
       dictationButton.setAttribute("aria-pressed", String(state.active));
       dictationButton.setAttribute("aria-label", state.active ? "Ferma dettatura" : "Avvia dettatura vocale");
@@ -673,7 +765,8 @@ export function mountAssistant(options: MountAssistantOptions): { dispose(): voi
   }, { signal: widgetSignal });
   dictationButton.addEventListener("click", () => {
     if (dictationButton.getAttribute("aria-disabled") === "true") return;
-    dictationHandle.toggle();
+    if (dictationActive) stopDictation();
+    else dictationHandle.toggle();
   }, { signal: widgetSignal });
   composerInput.addEventListener("input", () => {
     draft = composerInput.value;
@@ -699,6 +792,11 @@ export function mountAssistant(options: MountAssistantOptions): { dispose(): voi
       return;
     }
     if (!contextPanel.hidden) return;
+    if (dictationActive) {
+      event.preventDefault();
+      stopDictation();
+      return;
+    }
     if (!busy) return;
     event.preventDefault();
     void stop();
