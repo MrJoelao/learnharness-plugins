@@ -5,7 +5,6 @@ import type {
   PluginModelValue,
 } from "learnharness-plugin-api";
 import { parseProjectedAgentSnapshot, visibleMessages, type ProjectedAgentSnapshot, type ProjectedToolCall } from "../../core/agent-messages.ts";
-import { extractShellCommandSuggestions, validateInsertableCommand } from "../../core/assistant-actions.ts";
 import { shouldShowTyping } from "../../core/assistant-typing.ts";
 import { filterModels } from "../../core/model-search.ts";
 import { assistantContextChipLabel, buildAssistantPrompt, describeAssistantContext, formatContextSource, pickAttachedEpisodes, type TerminalContext } from "../../core/assistant-context.ts";
@@ -21,7 +20,6 @@ import {
 import type { TerminalEpisode } from "../../core/terminal-episodes.ts";
 import { createTerminalObserver, formatStuckHint, type StuckSignal } from "../../core/terminal-observer.ts";
 import type { ActiveDocumentContext } from "../../types/pdf.ts";
-import type { SessionId } from "../../types/terminal.ts";
 import { shouldShowEmptyReplyNote } from "../../core/assistant-empty-reply.ts";
 import { classifyFailure, EMPTY_STREAK_STATE, recordFailure, shouldEscalate, type ClassifiedFailure, type StreakState } from "../../core/assistant-failure.ts";
 import { isRetryDeadEnd, retryPathOf } from "../../core/assistant-retry.ts";
@@ -30,13 +28,9 @@ import { mountFullscreenPortal } from "../fullscreen-portal.ts";
 import { appendOutcomeToDraft, describeOutcomeForChat, type Reply } from "../../core/learning-view.ts";
 import { mountLabCheckCards } from "../learning/lab-check-cards.ts";
 import { copyText } from "./clipboard.ts";
+import { mountMessageBody, type MessageBody, type TerminalCommandTarget } from "./message-body.ts";
 import { mountFailureBlock } from "./failure-block.ts";
 import { mountToolStepList, type ToolStepList } from "./tool-steps.ts";
-
-interface TerminalCommandTarget {
-  getSessionId(): SessionId | null;
-  insertText(text: string, expectedSessionId: SessionId): { ok: boolean; error?: string };
-}
 
 interface AssistantEntry {
   role: "user" | "assistant";
@@ -47,13 +41,10 @@ interface AssistantEntry {
   element: HTMLElement;
   emptyNote?: HTMLElement;
   toolFailNote?: HTMLElement;
-  markdown?: ReturnType<PluginFrontendContext["ui"]["mountMarkdown"]>;
+  body?: MessageBody;
   toolsHost?: HTMLElement;
   toolList?: ToolStepList;
-  actionHost?: HTMLElement;
-  actionRenderedForText?: string;
   copyButton?: HTMLButtonElement;
-  terminalSessionId?: SessionId | null;
 }
 
 const ICON_SEND =
@@ -370,7 +361,6 @@ export function mountAssistant(options: MountAssistantOptions): { dispose(): voi
   let clearArmTimer: ReturnType<typeof setTimeout> | undefined;
   let awaitingToolIds: ReadonlySet<string> = new Set();
   let lastPendingKey = "";
-  let lastTerminalSessionId: SessionId | null = null;
   let retryDeadEnd = false;
   /** Episodes attached to the last send, so a resend of a stuck-hint prompt keeps them. */
   let lastSentEpisodes: readonly TerminalEpisode[] | undefined;
@@ -384,7 +374,6 @@ export function mountAssistant(options: MountAssistantOptions): { dispose(): voi
   let sessionFailure: ClassifiedFailure | null = null;
   const feedbackTimers = new Set<ReturnType<typeof setTimeout>>();
   const renderedEntries: AssistantEntry[] = [];
-  const commandActionHandles: Array<ReturnType<PluginFrontendContext["ui"]["mountButton"]>> = [];
   const pendingActionHandles: Array<ReturnType<PluginFrontendContext["ui"]["mountButton"]>> = [];
   const widgetAc = new AbortController();
   const widgetSignal = AbortSignal.any ? AbortSignal.any([signal, widgetAc.signal]) : signal;
@@ -819,13 +808,13 @@ export function mountAssistant(options: MountAssistantOptions): { dispose(): voi
   initSession();
 
   function disposeEntry(entry: AssistantEntry): void {
-    entry.markdown?.dispose();
+    entry.body?.dispose();
     entry.toolList?.dispose();
     entry.toolsHost?.remove();
     entry.element.remove();
   }
 
-  function createEntry(role: "user" | "assistant", text: string, toolCalls?: ProjectedToolCall[]): AssistantEntry {
+  function createEntry(role: "user" | "assistant", text: string, complete: boolean, askedFor: string | null, toolCalls?: ProjectedToolCall[]): AssistantEntry {
     const entryEl = document.createElement("article");
     entryEl.className = `slp-assistant-message slp-assistant-message--${role}`;
     if (role === "user") {
@@ -837,8 +826,6 @@ export function mountAssistant(options: MountAssistantOptions): { dispose(): voi
     toolsHost.className = "slp-assistant-tools";
     const markdownHost = document.createElement("div");
     markdownHost.className = "slp-assistant-markdown";
-    const actionHost = document.createElement("div");
-    actionHost.className = "slp-assistant-command-actions";
     const copyButton = document.createElement("button");
     copyButton.type = "button";
     copyButton.className = "slp-assistant-copy lh-no-drag";
@@ -852,9 +839,14 @@ export function mountAssistant(options: MountAssistantOptions): { dispose(): voi
     const toolFailNote = document.createElement("p");
     toolFailNote.className = "slp-assistant-tool-fail-note";
     toolFailNote.hidden = true;
-    entryEl.append(markdownHost, emptyNote, toolFailNote, actionHost, copyButton);
+    entryEl.append(markdownHost, emptyNote, toolFailNote, copyButton);
     entryEl.hidden = text.trim() === "";
-    const md = ctx.ui.mountMarkdown(markdownHost, { text }, { signal: widgetSignal });
+    const body = mountMessageBody(markdownHost, {
+      ctx,
+      signal: widgetSignal,
+      getTerminal: getTerminalCommandTarget,
+    });
+    body.update(text, complete, askedFor);
     messages.insertBefore(entryEl, pendingContainer);
     messages.insertBefore(toolsHost, entryEl);
     const entry: AssistantEntry = {
@@ -865,16 +857,14 @@ export function mountAssistant(options: MountAssistantOptions): { dispose(): voi
       element: entryEl,
       emptyNote,
       toolFailNote,
-      markdown: md,
+      body,
       toolsHost,
       toolList: mountToolStepList(toolsHost, {
         ctx,
         signal: widgetSignal,
         revealLabCheck: (toolCallId) => labChecks?.reveal(toolCallId),
       }),
-      actionHost,
       copyButton,
-      terminalSessionId: lastTerminalSessionId ?? getTerminalCommandTarget()?.getSessionId() ?? null,
     };
     syncToolCalls(entry, toolCalls ?? []);
     copyButton.addEventListener("click", () => void copyEntry(entry), { signal: widgetSignal });
@@ -948,11 +938,15 @@ export function mountAssistant(options: MountAssistantOptions): { dispose(): voi
       if (removed) disposeEntry(removed);
     }
 
+    // Each reply inherits the terminal its question was asked for.
+    let askedFor: string | null = null;
     for (let i = 0; i < nextMessages.length; i++) {
       const msg = nextMessages[i]!;
+      if (msg.role === "user") askedFor = msg.terminalTarget ?? null;
       let entry = renderedEntries[i];
+      const complete = !busy || i < nextMessages.length - 1;
       if (!entry) {
-        entry = createEntry(msg.role, msg.text, msg.toolCalls);
+        entry = createEntry(msg.role, msg.text, complete, askedFor, msg.toolCalls);
         renderedEntries.push(entry);
       } else if (msg.role === "user") {
         if (entry.text !== msg.text) {
@@ -962,9 +956,9 @@ export function mountAssistant(options: MountAssistantOptions): { dispose(): voi
       } else {
         if (entry.text !== msg.text) {
           entry.text = msg.text;
-          entry.markdown?.update({ text: msg.text });
           if (entry.copyButton) entry.copyButton.hidden = !msg.text;
         }
+        entry.body?.update(msg.text, complete, askedFor);
         syncToolCalls(entry, msg.toolCalls ?? []);
       }
 
@@ -981,11 +975,6 @@ export function mountAssistant(options: MountAssistantOptions): { dispose(): voi
           entry.toolFailNote.hidden = toolNote === null;
         }
         entry.element.hidden = msg.text.trim() === "" && !showNote && toolNote === null;
-      }
-
-      if (msg.role === "assistant" && !busy && msg.text && entry.actionRenderedForText !== msg.text) {
-        entry.actionRenderedForText = msg.text;
-        renderCommandActions(entry);
       }
     }
 
@@ -1137,7 +1126,6 @@ export function mountAssistant(options: MountAssistantOptions): { dispose(): voi
         agentSessionId = result.snapshot.sessionId;
         publishPreferences();
         for (const entry of renderedEntries.splice(0)) disposeEntry(entry);
-        for (const handle of commandActionHandles.splice(0)) handle.dispose();
         lastPendingKey = "";
         lastSentEpisodes = undefined;
         failureBlock.hideSendError();
@@ -1268,77 +1256,18 @@ export function mountAssistant(options: MountAssistantOptions): { dispose(): voi
     };
   }
 
-  function renderCommandActions(entry: AssistantEntry): void {
-    if (!entry.actionHost) return;
-    entry.actionHost.innerHTML = "";
-    const commands = extractShellCommandSuggestions(entry.text);
-    if (commands.length === 0) return;
-    const label = document.createElement("div");
-    label.className = "slp-assistant-actions-title";
-    label.textContent = "Comandi suggeriti · inserisci manualmente nel terminale";
-    entry.actionHost.appendChild(label);
-
-    for (const suggestion of commands) {
-      const row = document.createElement("div");
-      row.className = "slp-assistant-command-row";
-      const code = document.createElement("code");
-      code.textContent = suggestion.command;
-      row.appendChild(code);
-      const controls = document.createElement("div");
-      controls.className = "slp-assistant-command-controls";
-      const feedback = document.createElement("span");
-      feedback.className = "slp-assistant-command-feedback";
-      row.append(controls, feedback);
-      entry.actionHost.appendChild(row);
-
-      const copyHandle = ctx.ui.mountButton(controls, {
-        label: "Copia",
-        variant: "outline",
-        size: "xs",
-        onClick: async () => {
-          feedback.textContent = await copyText(suggestion.command) ? "Comando copiato." : "Copia non riuscita.";
-        },
-      }, { signal: widgetSignal });
-      commandActionHandles.push(copyHandle);
-
-      const expectedSessionId = entry.terminalSessionId ?? null;
-      const activeSessionId = getTerminalCommandTarget()?.getSessionId() ?? null;
-      const insertValidation = validateInsertableCommand(suggestion.command);
-      const insertHandle = ctx.ui.mountButton(controls, {
-        label: "Inserisci nel terminale",
-        variant: "secondary",
-        size: "xs",
-        disabled: !expectedSessionId || activeSessionId !== expectedSessionId || !insertValidation.ok,
-        title: !expectedSessionId
-          ? "Apri una sessione terminale pronta per inserire il comando."
-          : activeSessionId !== expectedSessionId
-            ? "La sessione è cambiata dopo la richiesta. Non inserire questo comando; invia una nuova domanda."
-            : insertValidation.ok ? "Inserisce il comando senza inviarlo." : insertValidation.reason,
-        onClick: () => {
-          if (!expectedSessionId) return;
-          const terminal = getTerminalCommandTarget();
-          if (!terminal) {
-            feedback.textContent = "Apri una sessione terminale prima di inserire il comando.";
-            return;
-          }
-          const result = terminal.insertText(suggestion.command, expectedSessionId);
-          feedback.textContent = result.ok ? "Inserito senza invio." : result.error ?? "Inserimento non riuscito.";
-        },
-      }, { signal: widgetSignal });
-      commandActionHandles.push(insertHandle);
-    }
-  }
-
   function publishPreferences(): void {
     onPreferencesChange?.(getPreferences());
   }
 
   function assembleContext(question: string, attachedEpisodes?: readonly TerminalEpisode[]) {
     const selection = currentContextSelection(true, attachedEpisodes);
+    const terminalTargetKey = getTerminalCommandTarget()?.getTarget()?.key;
     const built = buildAssistantPrompt({
       question,
       systemPrompt: contextSettings.systemPrompt,
       ...selection,
+      ...(terminalTargetKey ? { terminalTargetKey } : {}),
     });
     const pdfContext = contextSettings.includePdf && selection.pdf ? getActiveDocument({ light: true }) : null;
     refreshContextPreview(true);
@@ -1403,7 +1332,6 @@ export function mountAssistant(options: MountAssistantOptions): { dispose(): voi
     resume: boolean;
   }): Promise<boolean> {
     const { userMessage, pdfContext, unsentDraft, resume } = request;
-    lastTerminalSessionId = getTerminalCommandTarget()?.getSessionId() ?? null;
     busy = true;
     stopRequested = false;
     runId += 1;
@@ -1595,10 +1523,9 @@ export function mountAssistant(options: MountAssistantOptions): { dispose(): voi
     unsubscribeLearningReset();
     dictationHandle.dispose();
     for (const entry of renderedEntries) {
-      entry.markdown?.dispose();
+      entry.body?.dispose();
       entry.toolList?.dispose();
     }
-    for (const handle of commandActionHandles) handle.dispose();
     for (const handle of pendingActionHandles) handle.dispose();
     root.remove();
   }

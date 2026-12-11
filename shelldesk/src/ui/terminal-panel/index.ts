@@ -26,6 +26,8 @@ import type {
 import { TOPIC_TERM_DATA, TOPIC_TERM_STATUS } from "../../types/terminal.ts";
 import { createSessionFeed } from "../../core/terminal-reattach.ts";
 import { canHandleEscape, nextEscapePanelState } from "../../core/terminal-panel-state.ts";
+import { validateInsertableCommand } from "../../core/assistant-actions.ts";
+import { terminalTargetKey, type TerminalTarget } from "../../core/terminal-target.ts";
 import {
   getTerminalDockOrigin,
   nearestTerminalDock,
@@ -74,11 +76,13 @@ export interface TerminalPanelHandle {
   onEpisodesChange(listener: () => void): () => void;
   /** Last working directory reported by the shell, if any. */
   getCwd(): string | null;
-  /** Insert one line only into the exact session captured by the caller. */
-  getSessionId(): SessionId | null;
   /** Apply persisted terminal preferences without remounting the panel. */
   updateSettings(settings: TerminalPanelSettings): void;
-  insertText(text: string, expectedSessionId: SessionId): { ok: boolean; error?: string };
+  /** What the live session runs on, or null while it is not connected. */
+  getTarget(): TerminalTarget | null;
+  /** Type one line into the live session without submitting it, then reveal and focus the terminal.
+   * With `expectedTarget`, refuses when the open terminal runs somewhere else. */
+  insertText(text: string, expectedTarget: string | null): { ok: boolean; error?: string };
   /** Tear down the panel UI, optionally closing the backend PTY session. */
   dispose(closeSession?: boolean): void;
 }
@@ -970,17 +974,23 @@ export function mountTerminalPanel(
             : "Session error";
   }
 
-  function updateTargetLabel(): void {
-    const target = titleGroup.querySelector(".slp-tp-target") as HTMLElement;
-    if (!target) return;
+  function targetLabel(): string {
     const profile = connection.profile;
-    const label =
-      connection.type === "docker"
-        ? `Docker · ${(profile as { displayName: string }).displayName}${containerId ? ` › ${containerId.slice(0, 12)}` : ""}`
-        : connection.type === "local"
-          ? `Locale · ${profile.displayName}`
-          : `SSH · ${(profile as { username: string; host: string }).username}@${(profile as { host: string }).host}`;
-    target.textContent = label;
+    return connection.type === "docker"
+      ? `Docker · ${(profile as { displayName: string }).displayName}${containerId ? ` › ${containerId.slice(0, 12)}` : ""}`
+      : connection.type === "local"
+        ? `Locale · ${profile.displayName}`
+        : `SSH · ${(profile as { username: string; host: string }).username}@${(profile as { host: string }).host}`;
+  }
+
+  const shellTarget: TerminalTarget = {
+    key: terminalTargetKey({ type: connection.type, profileId: connection.profile.id, containerId }),
+    label: targetLabel(),
+  };
+
+  function updateTargetLabel(): void {
+    const element = titleGroup.querySelector(".slp-tp-target") as HTMLElement;
+    if (element) element.textContent = shellTarget.label;
   }
 
   /* ---------------------------------------------------------------- */
@@ -1051,19 +1061,23 @@ export function mountTerminalPanel(
     getCwd() {
       return sessionId ? episodes.get(sessionId).currentCwd() : null;
     },
-    getSessionId() {
-      return !disposed && sessionStatus === "ready" ? sessionId : null;
-    },
     updateSettings(settings) {
       panelSettings = settings;
       scheduleAutoHide();
     },
-    insertText(text, expectedSessionId) {
-      if (disposed || sessionStatus !== "ready" || !sessionId) return { ok: false, error: "Il terminale non è connesso." };
-      if (sessionId !== expectedSessionId) return { ok: false, error: "La sessione terminale è cambiata. Genera o seleziona di nuovo il comando." };
-      if (/[\r\n\u0000-\u001f\u007f]/.test(text)) return { ok: false, error: "L’inserimento diretto accetta un solo comando su una riga." };
-      if (!text.trim() || text.length > 2_000) return { ok: false, error: "Il comando è vuoto o troppo lungo." };
-      xtermInstance?.paste(text);
+    getTarget() {
+      return !disposed && sessionStatus === "ready" && sessionId ? shellTarget : null;
+    },
+    insertText(text, expectedTarget) {
+      if (disposed || sessionStatus !== "ready" || !sessionId || !xtermInstance) return { ok: false, error: "Il terminale non è connesso." };
+      if (expectedTarget && expectedTarget !== shellTarget.key) {
+        return { ok: false, error: `Il comando è stato suggerito per un altro terminale, non per ${shellTarget.label}. Copialo se vuoi usarlo qui.` };
+      }
+      const invalid = validateInsertableCommand(text);
+      if (!invalid.ok) return { ok: false, error: invalid.reason };
+      xtermInstance.paste(text);
+      if (panelState === "pill" || panelState === "minimized") setState("expanded");
+      xtermInstance.focus();
       return { ok: true };
     },
     dispose,

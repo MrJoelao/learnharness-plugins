@@ -3,6 +3,7 @@
 import { DEFAULT_ASSISTANT_SYSTEM_PROMPT } from "./assistant-settings.ts";
 import { redactSensitiveText } from "./redact.ts";
 import { formatEpisodesForPrompt, type TerminalEpisode } from "./terminal-episodes.ts";
+import { formatTerminalTargetMarker } from "./terminal-target.ts";
 
 export interface TerminalContext {
   target: string;
@@ -26,6 +27,8 @@ export interface AssistantContextInput {
   systemPrompt?: string;
   /** Episodes the user explicitly attached to this one request (e.g. via the stuck hint), sent even when includeTerminal is off. */
   attachedEpisodes?: readonly TerminalEpisode[];
+  /** Key of the open terminal, recorded so suggested commands can be checked against it. */
+  terminalTargetKey?: string;
 }
 
 export interface AssistantContextResult {
@@ -235,6 +238,9 @@ export function buildAssistantPrompt(input: AssistantContextInput): AssistantCon
   if (learning) {
     sections.push(`<learner_context>\n${neutralizeClosingTags(redactSensitiveText(learning).slice(0, MAX_LEARNING_CHARS))}\n</learner_context>`);
   }
+
+  const targetMarker = input.terminalTargetKey ? formatTerminalTargetMarker(input.terminalTargetKey) : "";
+  if (targetMarker) sections.push(targetMarker);
 
   const system = input.systemPrompt ?? DEFAULT_ASSISTANT_SYSTEM_PROMPT;
 

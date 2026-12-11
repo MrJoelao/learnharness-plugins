@@ -1,5 +1,6 @@
 import { isRecord } from "./assistant-settings.ts";
 import { redactSensitiveText } from "./redact.ts";
+import { parseTerminalTargetMarker } from "./terminal-target.ts";
 import { extractExitCode, extractToolArtifacts, type ToolArtifact } from "./tool-artifacts.ts";
 
 export const MAX_TOOL_ARGS_CHARS = 200;
@@ -31,6 +32,8 @@ export interface ProjectedAssistantMessage {
   toolCalls?: ProjectedToolCall[];
   /** The model run behind this assistant message ended in an error. */
   failed?: true;
+  /** User messages only: key of the terminal the question was asked for. */
+  terminalTarget?: string;
 }
 
 export interface ProjectedPendingCommand {
@@ -71,6 +74,7 @@ function isProjectedAssistantMessage(value: unknown): value is ProjectedAssistan
     && (value.role === "user" || value.role === "assistant")
     && typeof value.text === "string"
     && (value.failed === undefined || value.failed === true)
+    && (value.terminalTarget === undefined || typeof value.terminalTarget === "string")
     && (value.toolCalls === undefined || (Array.isArray(value.toolCalls) && value.toolCalls.every(isProjectedToolCall)));
 }
 
@@ -157,7 +161,7 @@ export function extractUserQuestionText(rawText: string): string {
   const trimmed = rawText.trim();
   const prefix = "User question:\n";
   const body = trimmed.startsWith(prefix) ? trimmed.slice(prefix.length) : trimmed;
-  const contextMarker = body.search(/\n\n<(?:active_pdf|active_document|terminal_output|learner_context)\b/);
+  const contextMarker = body.search(/\n\n<(?:active_pdf|active_document|terminal_output|learner_context|terminal_target)\b/);
   return (contextMarker >= 0 ? body.slice(0, contextMarker) : body).trim();
 }
 
@@ -238,7 +242,8 @@ export function projectAgentSnapshot(snapshot: {
       const { text } = extractTextFromContent(raw.content);
       const clean = extractUserQuestionText(text);
       if (clean) {
-        projected.push({ role: "user", text: clean });
+        const terminalTarget = parseTerminalTargetMarker(text);
+        projected.push({ role: "user", text: clean, ...(terminalTarget ? { terminalTarget } : {}) });
       }
       currentAssistant = null;
       activeTool = undefined;

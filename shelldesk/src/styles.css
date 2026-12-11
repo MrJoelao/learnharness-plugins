@@ -1760,52 +1760,57 @@
   font-size: var(--text-xs);
 }
 
-.lh-root .slp-assistant-command-actions {
+.lh-root .slp-assistant-markdown {
   display: flex;
   flex-direction: column;
-  gap: 8px;
-  margin-top: 12px;
-  padding-top: 8px;
-  border-top: 1px solid var(--border);
+  gap: 16px;
 }
 
-.lh-root .slp-assistant-command-actions:empty {
+.lh-root .slp-assistant-markdown:empty {
   display: none;
 }
 
-.lh-root .slp-assistant-actions-title {
-  color: var(--muted-foreground);
-  font-size: var(--text-xs);
+/* Shell commands: the host code block with copy/insert in its top-right corner. */
+.lh-root .slp-assistant-shell-block {
+  position: relative;
 }
 
-.lh-root .slp-assistant-command-row {
+/* The host fence carries its own vertical margin; the segment gap owns spacing. */
+.lh-root .slp-assistant-shell-block [data-streamdown="code-block"] {
+  margin-block: 0;
+}
+
+/* Keep long commands from running under the actions. */
+.lh-root .slp-assistant-shell-block [data-streamdown="code-block-body"] {
+  padding-right: 64px;
+}
+
+.lh-root .slp-assistant-shell-actions {
+  position: absolute;
+  /* Centres the 24px icons on the first code line (host body: 20px line, 12px padding). */
+  top: 16px;
+  right: 12px;
   display: flex;
-  flex-direction: column;
-  gap: 8px;
-  padding: 8px;
-  border: 1px solid var(--border);
-  border-radius: var(--radius-md);
-  background: var(--background);
+  gap: 4px;
+  -webkit-app-region: no-drag;
 }
 
-.lh-root .slp-assistant-command-row code {
-  overflow: auto;
-  white-space: pre-wrap;
-  overflow-wrap: anywhere;
+.lh-root .slp-assistant-shell-actions button {
+  color: var(--muted-foreground);
+}
+
+.lh-root .slp-assistant-shell-actions button:not(:disabled):hover {
   color: var(--foreground);
-  font-family: var(--font-mono);
-  font-size: var(--text-sm);
 }
 
-.lh-root .slp-assistant-command-controls {
-  display: flex;
-  flex-wrap: wrap;
-  gap: 8px;
-}
-
-.lh-root .slp-assistant-command-feedback {
+.lh-root .slp-assistant-shell-feedback {
+  margin: 4px 0 0;
   color: var(--muted-foreground);
   font-size: var(--text-xs);
+}
+
+.lh-root .slp-assistant-shell-feedback[hidden] {
+  display: none;
 }
 
 .lh-root .slp-assistant-tools {
