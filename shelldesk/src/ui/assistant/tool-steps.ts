@@ -196,6 +196,7 @@ export function mountToolStepList(host: HTMLElement, options: ToolStepListOption
     step.target.hidden = view.target === "";
     step.badge.hidden = view.badge === null;
     step.badge.textContent = view.badge?.text ?? "";
+    step.badge.title = view.badge?.text ?? "";
     step.badge.dataset.tone = view.badge?.tone ?? "neutral";
 
     const bodyKey = JSON.stringify(view);

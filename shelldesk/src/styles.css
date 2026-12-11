@@ -1743,15 +1743,33 @@
   line-height: 1.5;
 }
 
+/* The host inline code (14px + 2px padding + border) is taller than a
+   12.5px line, so pills on consecutive lines overlapped. Sized to the
+   prose so each pill stays inside its own line box. */
+.lh-root .slp-assistant-markdown [data-streamdown="inline-code"] {
+  font-size: 0.9em;
+  line-height: inherit;
+  padding: 0 0.35em;
+  border-radius: var(--radius-sm, 4px);
+  box-decoration-break: clone;
+  -webkit-box-decoration-break: clone;
+}
+
 .lh-root .slp-assistant-message--user {
   align-self: flex-end;
   background: var(--accent);
   white-space: pre-wrap;
 }
 
+/* Chat style: only the user's turns sit in a card; the assistant's reply
+   reads as plain prose across the column. */
 .lh-root .slp-assistant-message--assistant {
-  align-self: flex-start;
-  background: var(--card);
+  align-self: stretch;
+  max-width: none;
+  padding: 0;
+  border: 0;
+  border-radius: 0;
+  background: transparent;
 }
 
 .lh-root .slp-assistant-note {
@@ -1888,7 +1906,10 @@
 
 .lh-root .slp-tool-step-label {
   flex: 0 0 auto;
+  max-width: 60%;
+  overflow: hidden;
   color: var(--foreground);
+  text-overflow: ellipsis;
   white-space: nowrap;
 }
 
@@ -1907,8 +1928,13 @@
   white-space: nowrap;
 }
 
+/* The page list may be long: it shrinks with an ellipsis so the state
+   icon and the chevron stay pinned to the right in a narrow panel. */
 .lh-root .slp-tool-step-badge {
-  flex: 0 0 auto;
+  flex: 0 1 auto;
+  min-width: 0;
+  overflow: hidden;
+  text-overflow: ellipsis;
   font-family: var(--font-mono);
   font-size: var(--text-xs);
   font-variant-numeric: tabular-nums;
@@ -3059,7 +3085,15 @@ html.lh-electron[data-lh-platform="darwin"] .lh-root .cm-status-bar {
 
 /* Streaming: typing indicator, stop/send, copy, armed clear, SR-only status */
 .lh-root .slp-assistant-message--assistant { position: relative; }
-.lh-root .slp-assistant-message--assistant:has(> .slp-assistant-copy:not([hidden])) { padding-bottom: 40px; }
+.lh-root .slp-assistant-message--assistant:has(> .slp-assistant-copy:not([hidden])) { padding-bottom: 32px; }
+/* Without a card the copy action sits under the reply, at its start. */
+.lh-root .slp-assistant-message--assistant > .slp-assistant-copy {
+  right: auto;
+  left: 0;
+  bottom: 0;
+  border-color: transparent;
+  background: transparent;
+}
 
 .lh-root .slp-assistant-empty-reply {
   margin: 0;
