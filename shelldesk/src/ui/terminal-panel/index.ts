@@ -375,13 +375,8 @@ export function mountTerminalPanel(
 
     term.onData((data: string) => {
       if (!terminalHasFocus || !sessionId || disposed) return;
-      episodes.get(sessionId).ingestInput(data);
-      checkEpisodes();
-      if (data !== "\u001b") {
-        void ctx.call("term-input", { sessionId, data });
-        return;
-      }
-      void ctx.call("term-input", { sessionId, data });
+      sendInput(sessionId, data);
+      if (data !== "\u001b") return;
       if (panelSettings.escapeBehavior === "terminal") return;
       const now = performance.now();
       if (!canHandleEscape(now, lastEscapeAt)) return;
@@ -465,6 +460,12 @@ export function mountTerminalPanel(
       );
       feed.bind("", 0);
     }
+  }
+
+  function sendInput(id: SessionId, data: string): void {
+    episodes.get(id).ingestInput(data);
+    checkEpisodes();
+    void ctx.call("term-input", { sessionId: id, data });
   }
 
   function fitIfVisible(): void {
@@ -1075,7 +1076,8 @@ export function mountTerminalPanel(
       }
       const invalid = validateInsertableCommand(text);
       if (!invalid.ok) return { ok: false, error: invalid.reason };
-      xtermInstance.paste(text);
+      // Straight to the session: xterm input is dropped while the chat, not the terminal, has focus.
+      sendInput(sessionId, text);
       if (panelState === "pill" || panelState === "minimized") setState("expanded");
       xtermInstance.focus();
       return { ok: true };
