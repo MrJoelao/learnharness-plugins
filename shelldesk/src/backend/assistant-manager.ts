@@ -35,6 +35,7 @@ import { isSafeId } from "../core/safe-id.ts";
 import { buildChatHistory } from "../core/chat-history.ts";
 import { createSingleFlight } from "../core/single-flight.ts";
 import { classifyReadOnlyCommand, parseLabCheck, pipelineCommands } from "../core/lab-checks.ts";
+import { checksWithin, isTurnCut, isUserMessageCut, toolCallIdsOf } from "../core/chat-cut.ts";
 import { deleteSessionChecks, MAX_STORED_CHECKS, readSessionChecks, writeSessionChecks, type StoredLabCheck } from "./lab-check-store.ts";
 import type { AssistantWorkers } from "./assistant-workers.ts";
 import { getActiveConnection } from "./connection-manager.ts";
@@ -88,6 +89,12 @@ interface AgentResetInput {
   sessionId?: unknown;
   /** Delete the current chat instead of keeping it in the history. */
   discard?: unknown;
+}
+
+interface AgentCutInput {
+  sessionId?: unknown;
+  /** Raw history messages to keep, from the start. */
+  messageCount?: unknown;
 }
 
 interface AgentOpenInput {
@@ -627,6 +634,30 @@ export function registerAssistantHandlers(ctx: PluginBackendContext, { workers }
     }
   }
 
+  /** Keep only the lab checks whose proposing call is still in the history of `to`. */
+  async function carryChecks(from: string, to: string, messages: readonly unknown[], keepUnplaced: boolean): Promise<void> {
+    const kept = checksWithin([...(await checksOf(from)).values()], toolCallIdsOf(messages), keepUnplaced);
+    if (from === to && kept.length === sessionChecks.get(from)?.size) return;
+    sessionChecks.set(to, new Map(kept.map((entry) => [entry.check.id, entry])));
+    if (kept.length > 0) await writeSessionChecks(ctx.dataDirectory, to, kept);
+    else await deleteSessionChecks(ctx.dataDirectory, to);
+  }
+
+  /** The saved chat a cut applies to, or the reason it cannot be cut now. */
+  function cuttableSession(input: AgentCutInput, method: "fork" | "rewind"): { snapshot: PluginAgentSnapshot; count: number } | { error: string } {
+    if (typeof ctx.agents[method] !== "function") return { error: "Aggiorna LearnHarness per usare questa funzione." };
+    if (!isSafeId(input.sessionId) || typeof input.messageCount !== "number") return { error: "Messaggio non valido." };
+    let snapshot: PluginAgentSnapshot;
+    try {
+      snapshot = ctx.agents.get(input.sessionId);
+    } catch {
+      return { error: "Questa chat non esiste più." };
+    }
+    if (!isOwnSession(snapshot)) return { error: "Chat non valida." };
+    if (snapshot.status === "running") return { error: "Attendi che l’assistente finisca di rispondere." };
+    return { snapshot, count: input.messageCount };
+  }
+
   async function createSession(): Promise<PluginAgentSnapshot> {
     const definitionId = `${AGENT_DEFINITION_PREFIX}${randomUUID()}`;
     await ensureDefinition({ definitionId });
@@ -687,6 +718,42 @@ export function registerAssistantHandlers(ctx: PluginBackendContext, { workers }
       try {
         await deleteSession(input.sessionId);
         return { ok: true };
+      } catch (error) {
+        return { ok: false, error: error instanceof Error ? error.message : String(error) };
+      }
+    }),
+
+    ctx.handle("ai-agent-branch", async (raw) => {
+      const target = cuttableSession((raw ?? {}) as AgentCutInput, "fork");
+      if ("error" in target) return { ok: false, error: target.error };
+      const { snapshot: source, count } = target;
+      if (!isTurnCut(source.messages, count)) return { ok: false, error: "Non si può diramare da questo messaggio." };
+      const definitionId = `${AGENT_DEFINITION_PREFIX}${randomUUID()}`;
+      let branch: PluginAgentSnapshot;
+      try {
+        await ensureDefinition({ definitionId });
+        branch = ctx.agents.fork(source.id, { definitionId, messageCount: count });
+      } catch (error) {
+        releaseDefinition(definitionId);
+        return { ok: false, error: error instanceof Error ? error.message : String(error) };
+      }
+      owners.set(definitionId, branch.id);
+      await carryChecks(source.id, branch.id, branch.messages, false);
+      await leaveSession(source.id);
+      subscribeSession(branch.id);
+      return { ok: true, snapshot: projectAgentSnapshot(branch) };
+    }),
+
+    ctx.handle("ai-agent-rewind", async (raw) => {
+      const target = cuttableSession((raw ?? {}) as AgentCutInput, "rewind");
+      if ("error" in target) return { ok: false, error: target.error };
+      const { snapshot: current, count } = target;
+      if (!isUserMessageCut(current.messages, count)) return { ok: false, error: "Questo messaggio non si può più modificare." };
+      try {
+        const rewound = ctx.agents.rewind(current.id, count);
+        await carryChecks(current.id, current.id, rewound.messages, true);
+        subscribeSession(current.id);
+        return { ok: true, snapshot: projectAgentSnapshot(rewound) };
       } catch (error) {
         return { ok: false, error: error instanceof Error ? error.message : String(error) };
       }

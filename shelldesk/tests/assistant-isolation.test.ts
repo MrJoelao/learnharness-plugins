@@ -64,6 +64,18 @@ async function setup() {
         return snap;
       },
       list: () => [...sessions.values()],
+      fork(id: string, options: { definitionId: string; messageCount: number }) {
+        if (!definitions.has(options.definitionId)) throw new Error("unavailable");
+        const source = sessions.get(id)!;
+        const snap = { ...source, id: `s${++counter}`, definitionId: options.definitionId, messages: source.messages.slice(0, options.messageCount) } as PluginAgentSnapshot;
+        sessions.set(snap.id, snap);
+        return snap;
+      },
+      rewind(id: string, messageCount: number) {
+        const snap = sessions.get(id)!;
+        snap.messages.splice(messageCount);
+        return snap;
+      },
       delete(id: string) {
         if (!sessions.delete(id)) throw new Error(`Plugin agent session not found: ${id}`);
       },
@@ -311,4 +323,53 @@ test("ai-agent-delete removes a chat and its lab checks for good", async () => {
   assert.deepEqual(((await s.call("lab-check-list", { sessionId: id })) as { checks: unknown[] }).checks, []);
   assert.deepEqual(((await s.call("ai-agent-history")) as HistoryResult).entries, []);
   assert.deepEqual(await s.call("ai-agent-delete", { sessionId: id }), { ok: true }, "deleting twice is harmless");
+});
+
+type CutResult = { ok: boolean; error?: string; snapshot: { sessionId: string; messages: { role: string; text: string }[] } };
+type CheckList = { checks: { id: string }[] };
+
+/** One turn whose reply proposed lab check `checkId` through tool call `callId`. */
+async function answeredTurn(s: Awaited<ReturnType<typeof setup>>, id: string, question: string, callId: string, checkId: string): Promise<void> {
+  await s.send(id, { userMessage: question });
+  const def = s.definitions.get(s.sessions.get(id)!.definitionId)!;
+  const tool = def.tools?.find((t) => t.name === "propose_lab_check") as ExecutableTool;
+  await tool.execute(callId, { id: checkId, title: "t", objective: "o", hint: "h", verificationCommand: "test -f /tmp/x" }, new AbortController().signal);
+  (s.sessions.get(id)!.messages as unknown[]).push(
+    { role: "assistant", content: [{ type: "toolCall", id: callId, name: "propose_lab_check", arguments: {} }] },
+    { role: "toolResult", toolCallId: callId, content: [] },
+    { role: "assistant", content: [{ type: "text", text: `risposta a ${question}` }] },
+  );
+}
+
+test("ai-agent-branch copies the chat up to a reply, with its lab checks, and switches to it", async () => {
+  const s = await setup();
+  const id = await initSession(s);
+  await answeredTurn(s, id, "uno", "call-1", "check-1");
+  await answeredTurn(s, id, "due", "call-2", "check-2");
+  const sourceDefinition = s.sessions.get(id)!.definitionId;
+  const branched = (await s.call("ai-agent-branch", { sessionId: id, messageCount: 4 })) as CutResult;
+  assert.equal(branched.ok, true);
+  const branch = branched.snapshot.sessionId;
+  assert.notEqual(branch, id);
+  assert.deepEqual(branched.snapshot.messages.map((m) => m.text), ["uno", "risposta a uno"]);
+  assert.equal(s.sessions.get(id)!.messages.length, 8, "the source chat is untouched");
+  assert.ok(!s.definitions.has(sourceDefinition), "the chat left behind releases its definition");
+  assert.ok(s.definitions.has(s.sessions.get(branch)!.definitionId), "the branch can run");
+  assert.deepEqual(((await s.call("lab-check-list", { sessionId: branch })) as CheckList).checks.map((c) => c.id), ["check-1"]);
+  assert.deepEqual(((await s.call("lab-check-list", { sessionId: id })) as CheckList).checks.map((c) => c.id), ["check-1", "check-2"]);
+  assert.equal(((await s.call("ai-agent-branch", { sessionId: id, messageCount: 2 })) as CutResult).ok, false, "a branch never splits a turn");
+});
+
+test("ai-agent-rewind cuts before a user message and drops the lab checks after it", async () => {
+  const s = await setup();
+  const id = await initSession(s);
+  await answeredTurn(s, id, "uno", "call-1", "check-1");
+  await answeredTurn(s, id, "due", "call-2", "check-2");
+  const rewound = (await s.call("ai-agent-rewind", { sessionId: id, messageCount: 4 })) as CutResult;
+  assert.equal(rewound.ok, true);
+  assert.deepEqual(rewound.snapshot.messages.map((m) => m.text), ["uno", "risposta a uno"]);
+  assert.deepEqual(((await s.call("lab-check-list", { sessionId: id })) as CheckList).checks.map((c) => c.id), ["check-1"]);
+  assert.equal(((await s.call("ai-agent-rewind", { sessionId: id, messageCount: 1 })) as CutResult).ok, false, "only before a user message");
+  s.sessions.get(id)!.status = "running";
+  assert.deepEqual(await s.call("ai-agent-rewind", { sessionId: id, messageCount: 0 }), { ok: false, error: "Attendi che l’assistente finisca di rispondere." });
 });

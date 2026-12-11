@@ -32,6 +32,7 @@ import { mountMessageBody, type MessageBody, type TerminalCommandTarget } from "
 import { mountChatHistory } from "./chat-history.ts";
 import { mountFailureBlock } from "./failure-block.ts";
 import { mountToolStepList, type ToolStepList } from "./tool-steps.ts";
+import { createUserMessage, type UserMessage } from "./user-message.ts";
 
 interface AssistantEntry {
   role: "user" | "assistant";
@@ -46,6 +47,11 @@ interface AssistantEntry {
   toolsHost?: HTMLElement;
   toolList?: ToolStepList;
   copyButton?: HTMLButtonElement;
+  branchButton?: HTMLButtonElement;
+  user?: UserMessage;
+  /** Raw history range behind the message: edits cut at the start, branches at the end. */
+  historyStart?: number;
+  historyEnd?: number;
 }
 
 const ICON_SEND =
@@ -56,6 +62,8 @@ const ICON_COPY =
   '<svg width="12" height="12" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><rect width="14" height="14" x="8" y="8" rx="2"/><path d="M4 16c-1.1 0-2-.9-2-2V4c0-1.1.9-2 2-2h10c1.1 0 2 .9 2 2"/></svg>';
 const ICON_CHECK =
   '<svg width="12" height="12" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M20 6 9 17l-5-5"/></svg>';
+const ICON_BRANCH =
+  '<svg width="12" height="12" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><line x1="6" x2="6" y1="3" y2="15"/><circle cx="18" cy="6" r="3"/><circle cx="6" cy="18" r="3"/><path d="M18 9a9 9 0 0 1-9 9"/></svg>';
 const ICON_ATTRS = 'width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"';
 
 const MODE_ICONS: Record<AssistantPedagogicalMode, string> = {
@@ -963,6 +971,7 @@ export function mountAssistant(options: MountAssistantOptions): { dispose(): voi
   initSession();
 
   function disposeEntry(entry: AssistantEntry): void {
+    entry.user?.dispose();
     entry.body?.dispose();
     entry.toolList?.dispose();
     entry.toolsHost?.remove();
@@ -973,9 +982,18 @@ export function mountAssistant(options: MountAssistantOptions): { dispose(): voi
     const entryEl = document.createElement("article");
     entryEl.className = `slp-assistant-message slp-assistant-message--${role}`;
     if (role === "user") {
-      entryEl.textContent = text;
-      messages.insertBefore(entryEl, pendingContainer);
-      return { role, text, toolsKey: "", hasRunningTool: false, element: entryEl };
+      const entry: AssistantEntry = { role, text, toolsKey: "", hasRunningTool: false, element: entryEl };
+      const user = createUserMessage(text, {
+        ctx,
+        signal: widgetSignal,
+        edit: (next) => editFrom(entry, next),
+        remove: () => removeFrom(entry),
+        hasFollowing: () => renderedEntries.at(-1) !== entry,
+      });
+      entry.user = user;
+      entry.element = user.element;
+      messages.insertBefore(user.element, pendingContainer);
+      return entry;
     }
     const toolsHost = document.createElement("div");
     toolsHost.className = "slp-assistant-tools";
@@ -987,6 +1005,13 @@ export function mountAssistant(options: MountAssistantOptions): { dispose(): voi
     copyButton.hidden = !text;
     copyButton.innerHTML = ICON_COPY;
     setCopyLabel(copyButton, false);
+    const branchButton = document.createElement("button");
+    branchButton.type = "button";
+    branchButton.className = "slp-assistant-copy slp-assistant-branch lh-no-drag";
+    branchButton.hidden = !text;
+    branchButton.innerHTML = ICON_BRANCH;
+    branchButton.title = "Dirama in una nuova chat";
+    branchButton.setAttribute("aria-label", "Dirama in una nuova chat da questa risposta");
     const emptyNote = document.createElement("p");
     emptyNote.className = "slp-assistant-empty-reply";
     emptyNote.textContent = "Il modello non ha restituito alcun testo.";
@@ -994,7 +1019,7 @@ export function mountAssistant(options: MountAssistantOptions): { dispose(): voi
     const toolFailNote = document.createElement("p");
     toolFailNote.className = "slp-assistant-tool-fail-note";
     toolFailNote.hidden = true;
-    entryEl.append(markdownHost, emptyNote, toolFailNote, copyButton);
+    entryEl.append(markdownHost, emptyNote, toolFailNote, copyButton, branchButton);
     entryEl.hidden = text.trim() === "";
     const body = mountMessageBody(markdownHost, {
       ctx,
@@ -1020,9 +1045,11 @@ export function mountAssistant(options: MountAssistantOptions): { dispose(): voi
         revealLabCheck: (toolCallId) => labChecks?.reveal(toolCallId),
       }),
       copyButton,
+      branchButton,
     };
     syncToolCalls(entry, toolCalls ?? []);
     copyButton.addEventListener("click", () => void copyEntry(entry), { signal: widgetSignal });
+    branchButton.addEventListener("click", () => void branchFrom(entry), { signal: widgetSignal });
     return entry;
   }
 
@@ -1106,16 +1133,24 @@ export function mountAssistant(options: MountAssistantOptions): { dispose(): voi
       } else if (msg.role === "user") {
         if (entry.text !== msg.text) {
           entry.text = msg.text;
-          entry.element.textContent = msg.text;
+          entry.user?.update(msg.text);
         }
       } else {
         if (entry.text !== msg.text) {
           entry.text = msg.text;
           if (entry.copyButton) entry.copyButton.hidden = !msg.text;
+          if (entry.branchButton) entry.branchButton.hidden = !msg.text;
         }
         entry.body?.update(msg.text, complete, askedFor);
         syncToolCalls(entry, msg.toolCalls ?? []);
       }
+
+      entry.historyStart = msg.historyStart;
+      entry.historyEnd = msg.historyEnd;
+      const isLast = i === nextMessages.length - 1;
+      entry.user?.setLocked(busy || msg.historyStart === undefined);
+      // A reply still waiting for a command approval cannot be split off yet.
+      entry.branchButton?.setAttribute("aria-disabled", String(busy || (isLast && waitingForInput) || msg.historyEnd === undefined));
 
       if (msg.role === "assistant" && entry.emptyNote) {
         const showNote = shouldShowEmptyReplyNote({
@@ -1317,6 +1352,74 @@ export function mountAssistant(options: MountAssistantOptions): { dispose(): voi
     }
     srAnnouncer.textContent = "Nuova chat.";
     composerInput.focus();
+  }
+
+  type CutResult = { ok: boolean; error?: string; snapshot?: ProjectedAgentSnapshot };
+
+  /** Cut the history right before a user message; the view follows the shorter chat. */
+  async function rewindTo(entry: AssistantEntry): Promise<string | null> {
+    if (busy) return "Attendi la fine della risposta.";
+    if (!agentSessionId || entry.historyStart === undefined) return "Questo messaggio non si può più modificare.";
+    try {
+      const result = await ctx.call<CutResult>("ai-agent-rewind", { sessionId: agentSessionId, messageCount: entry.historyStart });
+      if (disposed) return null;
+      if (!result.ok || !result.snapshot) return result.error || "Impossibile modificare la chat.";
+      lastSentEpisodes = undefined;
+      failureBlock.hideSendError();
+      applySnapshot(result.snapshot);
+      return null;
+    } catch (error) {
+      return errorText(error) || "Impossibile modificare la chat.";
+    }
+  }
+
+  async function editFrom(entry: AssistantEntry, text: string): Promise<string | null> {
+    if (!modelValue) return "Seleziona prima un modello AI.";
+    const blocked = blockingFailure();
+    if (blocked) return blocked.title;
+    const error = await rewindTo(entry);
+    if (error || disposed) return error;
+    const sent = await send({ override: text });
+    // The message was already cut from the chat: whatever the agent did not take goes back to the composer.
+    if (!sent && !disposed) {
+      restoreUnsentDraft(text);
+      composerInput.focus();
+    }
+    return null;
+  }
+
+  async function removeFrom(entry: AssistantEntry): Promise<string | null> {
+    const error = await rewindTo(entry);
+    if (disposed) return null;
+    if (error) {
+      rejectSend(error, "Messaggio non eliminato");
+      return error;
+    }
+    srAnnouncer.textContent = "Messaggio eliminato.";
+    composerInput.focus();
+    return null;
+  }
+
+  async function branchFrom(entry: AssistantEntry): Promise<void> {
+    const button = entry.branchButton;
+    if (!button || button.getAttribute("aria-disabled") === "true" || !agentSessionId || entry.historyEnd === undefined) return;
+    button.setAttribute("aria-disabled", "true");
+    try {
+      const result = await ctx.call<CutResult>("ai-agent-branch", { sessionId: agentSessionId, messageCount: entry.historyEnd });
+      if (disposed) return;
+      if (!result.ok || !result.snapshot) {
+        button.setAttribute("aria-disabled", "false");
+        rejectSend(result.error || "Impossibile diramare la chat.");
+        return;
+      }
+      showSession(result.snapshot);
+      srAnnouncer.textContent = "Chat diramata: stai scrivendo nella nuova chat.";
+      composerInput.focus();
+    } catch (error) {
+      if (disposed) return;
+      button.setAttribute("aria-disabled", "false");
+      rejectSend(errorText(error) || "Impossibile diramare la chat.");
+    }
   }
 
   async function openSavedChat(id: string): Promise<string | null> {
@@ -1720,6 +1823,7 @@ export function mountAssistant(options: MountAssistantOptions): { dispose(): voi
     unsubscribeLearningReset();
     dictationHandle.dispose();
     for (const entry of renderedEntries) {
+      entry.user?.dispose();
       entry.body?.dispose();
       entry.toolList?.dispose();
     }

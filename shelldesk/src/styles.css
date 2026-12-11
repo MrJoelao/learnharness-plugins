@@ -3097,6 +3097,130 @@ html.lh-electron[data-lh-platform="darwin"] .lh-root .cm-status-bar {
   background: transparent;
 }
 
+.lh-root .slp-assistant-message--assistant > .slp-assistant-branch { left: 28px; }
+.lh-root .slp-assistant-copy[aria-disabled="true"] {
+  cursor: default;
+  color: color-mix(in srgb, var(--muted-foreground) 50%, transparent);
+}
+
+/* User turn: the bubble, with edit and delete beside it on hover or focus. */
+.lh-root .slp-assistant-user-turn {
+  display: flex;
+  align-self: flex-end;
+  align-items: flex-end;
+  gap: 4px;
+  max-width: 94%;
+  min-width: 0;
+}
+.lh-root .slp-assistant-user-turn > .slp-assistant-message--user {
+  max-width: none;
+  min-width: 0;
+}
+.lh-root .slp-assistant-user-actions {
+  display: flex;
+  flex: none;
+  align-items: center;
+  gap: 4px;
+  opacity: 0;
+  transition: opacity 150ms ease;
+}
+.lh-root .slp-assistant-user-actions[hidden] { display: none; }
+.lh-root .slp-assistant-user-turn:hover .slp-assistant-user-actions,
+.lh-root .slp-assistant-user-turn.is-armed .slp-assistant-user-actions,
+.lh-root .slp-assistant-user-actions:focus-within { opacity: 1; }
+.lh-root .slp-assistant-user-turn.is-editing { width: 94%; }
+.lh-root .slp-assistant-user-turn.is-editing .slp-assistant-user-actions { display: none; }
+.lh-root .slp-assistant-user-turn.is-editing > .slp-assistant-message--user {
+  flex: 1 1 auto;
+  display: flex;
+  flex-direction: column;
+  gap: 8px;
+  border-color: color-mix(in srgb, var(--foreground) 25%, var(--border));
+  white-space: normal;
+}
+
+.lh-root .slp-assistant-msg-action {
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  width: 24px;
+  height: 24px;
+  padding: 0;
+  border: 0;
+  border-radius: 9999px;
+  background: transparent;
+  color: var(--muted-foreground);
+  cursor: pointer;
+  transition: color 150ms ease, background-color 150ms ease;
+  -webkit-app-region: no-drag;
+}
+.lh-root .slp-assistant-msg-action:hover,
+.lh-root .slp-assistant-msg-action:focus-visible {
+  outline: none;
+  background: var(--accent);
+  color: var(--foreground);
+}
+.lh-root .slp-assistant-user-delete:hover { color: var(--lh-error); }
+.lh-root .slp-assistant-user-confirm {
+  --pill: 24px;
+  border: 1px solid color-mix(in srgb, var(--lh-error) 50%, var(--border));
+  background: transparent;
+  color: var(--lh-error);
+  font-family: inherit;
+  font-size: var(--text-xs);
+  white-space: nowrap;
+  cursor: pointer;
+  -webkit-app-region: no-drag;
+}
+.lh-root .slp-assistant-user-confirm:hover,
+.lh-root .slp-assistant-user-confirm:focus-visible {
+  outline: none;
+  background: color-mix(in srgb, var(--lh-error) 12%, transparent);
+}
+.lh-root .slp-assistant-msg-action[aria-disabled="true"],
+.lh-root .slp-assistant-user-confirm[aria-disabled="true"] { cursor: default; opacity: 0.5; }
+
+.lh-root .slp-assistant-edit-input {
+  box-sizing: border-box;
+  width: 100%;
+  min-height: 24px;
+  margin: 0;
+  padding: 0;
+  border: 0;
+  background: transparent;
+  color: var(--foreground);
+  font: inherit;
+  line-height: 1.5;
+  resize: none;
+  scrollbar-width: thin;
+  scrollbar-color: var(--border) transparent;
+}
+.lh-root .slp-assistant-edit-input:focus,
+.lh-root .slp-assistant-edit-input:focus-visible { outline: none; }
+.lh-root .slp-assistant-edit-note,
+.lh-root .slp-assistant-edit-error {
+  margin: 0;
+  font-size: var(--text-xs);
+  line-height: 1.4;
+}
+.lh-root .slp-assistant-edit-note { color: var(--muted-foreground); }
+.lh-root .slp-assistant-edit-error { color: var(--lh-error); }
+.lh-root .slp-assistant-edit-note[hidden],
+.lh-root .slp-assistant-edit-error[hidden] { display: none; }
+.lh-root .slp-assistant-edit-actions {
+  display: flex;
+  justify-content: flex-end;
+  gap: 8px;
+}
+
+@media (hover: none) {
+  .lh-root .slp-assistant-user-actions { opacity: 1; }
+}
+@media (prefers-reduced-motion: reduce) {
+  .lh-root .slp-assistant-user-actions,
+  .lh-root .slp-assistant-msg-action { transition: none; }
+}
+
 .lh-root .slp-assistant-empty-reply {
   margin: 0;
   color: var(--muted-foreground);

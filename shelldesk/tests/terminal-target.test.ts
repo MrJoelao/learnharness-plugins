@@ -32,7 +32,7 @@ test("the prompt records the target last, and the projected question hides it", 
     pending: [],
     messages: [{ role: "user", content: [{ type: "text", text: userMessage }] }],
   });
-  assert.deepEqual(snapshot.messages[0], { role: "user", text: "come entro in lab2?", terminalTarget: "docker:p1:3f2a9c" });
+  assert.deepEqual(snapshot.messages[0], { role: "user", text: "come entro in lab2?", terminalTarget: "docker:p1:3f2a9c", historyStart: 0, historyEnd: 1 });
   assert.deepEqual(parseProjectedAgentSnapshot(snapshot)?.messages[0]?.terminalTarget, "docker:p1:3f2a9c");
 });
 

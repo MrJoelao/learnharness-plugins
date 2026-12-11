@@ -34,6 +34,9 @@ export interface ProjectedAssistantMessage {
   failed?: true;
   /** User messages only: key of the terminal the question was asked for. */
   terminalTarget?: string;
+  /** Raw history range [historyStart, historyEnd) behind this message: where an edit or a branch cuts. */
+  historyStart?: number;
+  historyEnd?: number;
 }
 
 export interface ProjectedPendingCommand {
@@ -69,12 +72,18 @@ function isProjectedToolCall(value: unknown): value is ProjectedToolCall {
     && typeof value.args === "string" && isProjectedToolOutcome(value.outcome);
 }
 
+function isHistoryIndex(value: unknown): value is number {
+  return typeof value === "number" && Number.isSafeInteger(value) && value >= 0;
+}
+
 function isProjectedAssistantMessage(value: unknown): value is ProjectedAssistantMessage {
   return isRecord(value)
     && (value.role === "user" || value.role === "assistant")
     && typeof value.text === "string"
     && (value.failed === undefined || value.failed === true)
     && (value.terminalTarget === undefined || typeof value.terminalTarget === "string")
+    && (value.historyStart === undefined || isHistoryIndex(value.historyStart))
+    && (value.historyEnd === undefined || isHistoryIndex(value.historyEnd))
     && (value.toolCalls === undefined || (Array.isArray(value.toolCalls) && value.toolCalls.every(isProjectedToolCall)));
 }
 
@@ -203,11 +212,11 @@ export function projectAgentSnapshot(snapshot: {
     }
   }
 
-  const appendAssistant = (content: unknown, failed = false): void => {
+  const appendAssistant = (content: unknown, index: number, failed = false): void => {
     const { text, toolCalls } = extractTextFromContent(content);
     if (failed && currentAssistant) currentAssistant.failed = true;
     if (!currentAssistant) {
-      currentAssistant = { role: "assistant", text: "", toolCalls: [] };
+      currentAssistant = { role: "assistant", text: "", toolCalls: [], historyStart: index, historyEnd: snapshot.messages.length };
       projected.push(currentAssistant);
       if (failed) currentAssistant.failed = true;
     }
@@ -236,23 +245,24 @@ export function projectAgentSnapshot(snapshot: {
     }
   };
 
-  for (const raw of snapshot.messages as RawMessage[]) {
-    if (!raw || typeof raw !== "object") continue;
+  (snapshot.messages as RawMessage[]).forEach((raw, index) => {
+    if (!raw || typeof raw !== "object") return;
     if (raw.role === "user") {
       const { text } = extractTextFromContent(raw.content);
       const clean = extractUserQuestionText(text);
+      if (currentAssistant) currentAssistant.historyEnd = index;
       if (clean) {
         const terminalTarget = parseTerminalTargetMarker(text);
-        projected.push({ role: "user", text: clean, ...(terminalTarget ? { terminalTarget } : {}) });
+        projected.push({ role: "user", text: clean, ...(terminalTarget ? { terminalTarget } : {}), historyStart: index, historyEnd: index + 1 });
       }
       currentAssistant = null;
       activeTool = undefined;
     } else if (raw.role === "assistant") {
-      appendAssistant(raw.content, raw.stopReason === "error");
+      appendAssistant(raw.content, index, raw.stopReason === "error");
     }
-  }
+  });
 
-  if (snapshot.partial) appendAssistant(snapshot.partial.content);
+  if (snapshot.partial) appendAssistant(snapshot.partial.content, snapshot.messages.length);
 
   if (snapshot.status !== "running") {
     activeTool = undefined;
