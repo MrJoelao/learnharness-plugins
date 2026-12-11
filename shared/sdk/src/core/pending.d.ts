@@ -50,11 +50,9 @@ export declare const QUESTION_TOOLS: readonly ["quiz", "probe", "ask_user_questi
  *  path and the dock must never disagree on what a tool is). The probe
  *  names fold onto their teach kinds — the dock is kind-driven. */
 export declare function toolQuestionKind(tool: string): "quiz" | "ask" | "explain";
-/** Tools fulfilled by background sub-agent jobs (W2/W6). */
-export declare const JOB_TOOLS: readonly ["research", "demo", "visual"];
 /** The tools a user may toggle off in settings — THE DEFINITIVE LIST
  *  (adjudicated 2026-09-19, P2 reconciliation: the sub-agent JOB tools
- *  only — research/demo/visual/pdf). Deliberately NOT toggleable, ever:
+ *  only — research/visual/pdf). Deliberately NOT toggleable, ever:
  *  quiz + ask_user_question (the prober's flow is graded-quiz brackets →
  *  probe_done; quiz-off would collapse the assessment and teaching
  *  doctrine is built on graded verification — the wedge danger), the
@@ -66,13 +64,13 @@ export declare const JOB_TOOLS: readonly ["research", "demo", "visual"];
  *  lenient for forward-compat. The names are the MODEL-FACING tool names
  *  (research, not researcher; pdf is the PDF-reader dispatch, sources v0
  *  2026-09). */
-export declare const TOGGLEABLE_TOOLS: readonly ["research", "demo", "visual", "pdf"];
+export declare const TOGGLEABLE_TOOLS: readonly ["research", "visual", "pdf"];
 /** The keys the settings WRITE side accepts in agent.tools: the plain
  *  toggleables PLUS the quizzing-mechanics switch (`explain: true` arms
  *  free-recall quizzing and drops the MC quiz — see quizMechanics in
  *  agent/tools.ts; owner 2026-09-27). `quiz` itself stays unwritable:
  *  mechanics-managed, never individually toggleable. */
-export declare const WRITABLE_TOOL_KEYS: readonly ["research", "demo", "visual", "pdf", "explain"];
+export declare const WRITABLE_TOOL_KEYS: readonly ["research", "visual", "pdf", "explain"];
 /** The resolved settings → factory seam shape (Platform wires chat-handler
  *  to pass this through from the settings record; storage and defaults are
  *  Platform's lane). JSON-native: a partial record keyed by tool name.

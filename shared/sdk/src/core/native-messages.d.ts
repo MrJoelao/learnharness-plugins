@@ -304,4 +304,8 @@ export type NativeInputCause = "learner" | "automatic" | "neutral" | "unrecogniz
 export declare function nativeInputCause(message: AgentMessage, history: readonly AgentMessage[]): NativeInputCause;
 /** Full persisted native record, including pre-compaction causes. Never guessed foreground. */
 export declare function reconstructRequestCause(messages: readonly LhMessage[]): ReconstructedCause;
+/** A clean conclusion at the tail owes the server's handoff, not an
+ * automatic client continuation. A later learner answer still owes its
+ * reaction, and a delivered handoff or subsequent turn ends this tail. */
+export declare function probeHandoffOwed(record: readonly LhMessage[]): boolean;
 export declare function needsContinuation(record: readonly LhMessage[]): boolean;

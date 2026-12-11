@@ -29,6 +29,7 @@ import { appendOutcomeToDraft, describeOutcomeForChat, type Reply } from "../../
 import { mountLabCheckCards } from "../learning/lab-check-cards.ts";
 import { copyText } from "./clipboard.ts";
 import { mountMessageBody, type MessageBody, type TerminalCommandTarget } from "./message-body.ts";
+import { mountChatHistory } from "./chat-history.ts";
 import { mountFailureBlock } from "./failure-block.ts";
 import { mountToolStepList, type ToolStepList } from "./tool-steps.ts";
 
@@ -69,6 +70,10 @@ const MODE_DESCRIPTIONS: Record<AssistantPedagogicalMode, string> = {
   copilot: "Risponde subito con comandi e aiuto operativo, senza domande guida.",
 };
 
+const NEW_CHAT_ICON = `<svg ${ICON_ATTRS}><path d="M12 3H5a2 2 0 0 0-2 2v14a2 2 0 0 0 2 2h14a2 2 0 0 0 2-2v-7"/><path d="M18.4 2.6a2.1 2.1 0 1 1 3 3L12 15l-4 1 1-4z"/></svg>`;
+const HISTORY_ICON = `<svg ${ICON_ATTRS}><path d="M3 12a9 9 0 1 0 9-9 9.75 9.75 0 0 0-6.74 2.74L3 8"/><path d="M3 3v5h5"/><path d="M12 7v5l4 2"/></svg>`;
+const TRASH_ICON = `<svg ${ICON_ATTRS}><path d="M3 6h18"/><path d="M19 6v14c0 1-1 2-2 2H7c-1 0-2-1-2-2V6"/><path d="M8 6V4c0-1 1-2 2-2h4c1 0 2 1 2 2v2"/></svg>`;
+const BACK_ICON = `<svg ${ICON_ATTRS}><path d="m12 19-7-7 7-7"/><path d="M19 12H5"/></svg>`;
 const CONTEXT_ICON = `<svg ${ICON_ATTRS}><path d="M12.83 2.18a2 2 0 0 0-1.66 0L2.6 6.08a1 1 0 0 0 0 1.83l8.58 3.91a2 2 0 0 0 1.66 0l8.58-3.9a1 1 0 0 0 0-1.83z"/><path d="m22 17.65-9.17 4.16a2 2 0 0 1-1.66 0L2 17.65"/><path d="m22 12.65-9.17 4.16a2 2 0 0 1-1.66 0L2 12.65"/></svg>`;
 
 const CLEAR_ARM_MS = 4000;
@@ -187,9 +192,25 @@ export function mountAssistant(options: MountAssistantOptions): { dispose(): voi
   moreButton.setAttribute("aria-haspopup", "menu");
   moreButton.innerHTML = MORE_ICON;
 
+  const newChatButton = document.createElement("button");
+  newChatButton.type = "button";
+  newChatButton.className = "slp-assistant-close lh-no-drag";
+  newChatButton.setAttribute("aria-label", "Nuova chat");
+  newChatButton.title = "Nuova chat";
+  newChatButton.setAttribute("aria-disabled", "true");
+  newChatButton.innerHTML = NEW_CHAT_ICON;
+
+  const historyButton = document.createElement("button");
+  historyButton.type = "button";
+  historyButton.className = "slp-assistant-close lh-no-drag";
+  historyButton.setAttribute("aria-label", "Cronologia chat");
+  historyButton.title = "Cronologia chat";
+  historyButton.setAttribute("aria-pressed", "false");
+  historyButton.innerHTML = HISTORY_ICON;
+
   const toolbarActions = document.createElement("div");
   toolbarActions.className = "slp-assistant-toolbar-actions lh-no-drag";
-  toolbarActions.append(contextHost, clearButton);
+  toolbarActions.append(newChatButton, clearButton, historyButton, contextHost);
 
   const toolbarStart = document.createElement("div");
   toolbarStart.className = "slp-assistant-toolbar-start lh-no-drag";
@@ -342,6 +363,9 @@ export function mountAssistant(options: MountAssistantOptions): { dispose(): voi
   srAnnouncer.className = "slp-assistant-sr-only";
   srAnnouncer.setAttribute("role", "status");
   root.append(messages, composerHost, srAnnouncer);
+  const historyHost = document.createElement("div");
+  historyHost.className = "slp-chat-history-host";
+  root.insertBefore(historyHost, messages);
 
   fullscreenPortal = mountFullscreenPortal(root, "slp-assistant-fullscreen", signal, (isFullscreen) => {
     fullscreenButton.title = isFullscreen ? "Esci da tutto schermo" : "Apri assistente a tutto schermo";
@@ -624,10 +648,43 @@ export function mountAssistant(options: MountAssistantOptions): { dispose(): voi
       label: "Altre azioni",
       preferredSide: "down",
       items: [
-        { key: "context", label: "Contesto inviato", onSelect: () => contextHost.click() },
-        { key: "clear", label: "Cancella chat", disabled: clearButton.getAttribute("aria-disabled") === "true", onSelect: () => clearButton.click() },
+        { key: "new", label: "Nuova chat", icon: NEW_CHAT_ICON, disabled: newChatButton.getAttribute("aria-disabled") === "true", onSelect: () => newChatButton.click() },
+        { key: "clear", label: "Cancella chat", icon: TRASH_ICON, disabled: clearButton.getAttribute("aria-disabled") === "true", onSelect: () => clearButton.click() },
+        chatHistory.isOpen()
+          ? { key: "history", label: "Torna alla chat", icon: BACK_ICON, onSelect: () => historyButton.click() }
+          : { key: "history", label: "Cronologia chat", icon: HISTORY_ICON, onSelect: () => historyButton.click() },
+        { key: "context", label: "Contesto inviato", icon: CONTEXT_ICON, onSelect: () => contextHost.click() },
       ],
     }, { signal: widgetSignal });
+  }, { signal: widgetSignal });
+
+  const chatHistory = mountChatHistory({
+    ctx,
+    signal: widgetSignal,
+    host: historyHost,
+    getCurrentId: () => agentSessionId,
+    lockReason: () => busy ? "Attendi la fine della risposta per cambiare chat." : null,
+    openChat: openSavedChat,
+    deleteCurrent: () => resetChat(true),
+    onVisibilityChange: (open) => {
+      root.classList.toggle("is-history-open", open);
+      historyButton.setAttribute("aria-pressed", String(open));
+      historyButton.classList.toggle("is-open", open);
+      if (open) {
+        setContextOpen(false);
+        closeModelPopover(false);
+      } else {
+        composerInput.focus();
+      }
+    },
+  });
+  historyButton.addEventListener("click", () => {
+    if (chatHistory.isOpen()) chatHistory.close(); else chatHistory.open();
+  }, { signal: widgetSignal });
+  newChatButton.addEventListener("click", () => {
+    if (newChatButton.getAttribute("aria-disabled") === "true") return;
+    chatHistory.close();
+    void startNewChat();
   }, { signal: widgetSignal });
 
   function setContextOpen(open: boolean): void {
@@ -1086,6 +1143,7 @@ export function mountAssistant(options: MountAssistantOptions): { dispose(): voi
       messages.insertBefore(empty, pendingContainer);
     }
     clearButton.setAttribute("aria-disabled", String(busy || !hasContent));
+    newChatButton.setAttribute("aria-disabled", String(busy || !hasContent));
 
     labChecks?.sync();
     syncTyping();
@@ -1214,25 +1272,66 @@ export function mountAssistant(options: MountAssistantOptions): { dispose(): voi
     }
   }
 
-  async function handleClearChat(): Promise<void> {
-    if (busy) return;
+  function showSession(snapshot: ProjectedAgentSnapshot): void {
+    agentSessionId = snapshot.sessionId;
+    publishPreferences();
+    for (const entry of renderedEntries.splice(0)) disposeEntry(entry);
+    lastPendingKey = "";
+    lastSentEpisodes = undefined;
+    stickToBottom = true;
+    failureBlock.hideSendError();
+    applySnapshot(snapshot);
+  }
+
+  /** Start an empty chat; with discard the current one is deleted instead of kept in the history. */
+  async function resetChat(discard: boolean): Promise<string | null> {
+    if (busy) return "Attendi la fine della risposta.";
+    const fallback = discard ? "Impossibile cancellare la chat." : "Impossibile creare una nuova chat.";
     try {
       const result = await ctx.call<{ ok: boolean; error?: string; snapshot?: ProjectedAgentSnapshot }>("ai-agent-reset", {
         sessionId: agentSessionId,
+        discard,
       });
+      if (disposed) return null;
       if (result.ok && result.snapshot) {
-        agentSessionId = result.snapshot.sessionId;
-        publishPreferences();
-        for (const entry of renderedEntries.splice(0)) disposeEntry(entry);
-        lastPendingKey = "";
-        lastSentEpisodes = undefined;
-        failureBlock.hideSendError();
-        applySnapshot(result.snapshot);
-      } else if (!result.ok) {
-        rejectSend(result.error || "Impossibile cancellare la chat.");
+        showSession(result.snapshot);
+        return null;
       }
+      return result.error || fallback;
     } catch (error) {
-      rejectSend(errorText(error));
+      return errorText(error) || fallback;
+    }
+  }
+
+  async function handleClearChat(): Promise<void> {
+    const error = await resetChat(true);
+    if (error && !disposed) rejectSend(error);
+  }
+
+  async function startNewChat(): Promise<void> {
+    const error = await resetChat(false);
+    if (disposed) return;
+    if (error) {
+      rejectSend(error);
+      return;
+    }
+    srAnnouncer.textContent = "Nuova chat.";
+    composerInput.focus();
+  }
+
+  async function openSavedChat(id: string): Promise<string | null> {
+    if (busy) return "Attendi la fine della risposta.";
+    try {
+      const result = await ctx.call<{ ok: boolean; error?: string; snapshot?: ProjectedAgentSnapshot }>("ai-agent-open", {
+        sessionId: id,
+        previousSessionId: agentSessionId,
+      });
+      if (disposed) return null;
+      if (!result.ok || !result.snapshot) return result.error || "Impossibile aprire la chat.";
+      showSession(result.snapshot);
+      return null;
+    } catch (error) {
+      return errorText(error) || "Impossibile aprire la chat.";
     }
   }
 

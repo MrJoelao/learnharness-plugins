@@ -58,7 +58,15 @@ async function setup() {
         if (!snap) throw new Error("unknown");
         return snap;
       },
-      async send(id: string) { return sessions.get(id)!; },
+      async send(id: string, text: string) {
+        const snap = sessions.get(id)!;
+        snap.messages.push({ role: "user", content: text, timestamp: 0 } as PluginAgentSnapshot["messages"][number]);
+        return snap;
+      },
+      list: () => [...sessions.values()],
+      delete(id: string) {
+        if (!sessions.delete(id)) throw new Error(`Plugin agent session not found: ${id}`);
+      },
       async answer(id: string, _toolCallId: string, text: string) {
         if (fail.nextAnswer) { fail.nextAnswer = false; throw new Error("answer failed"); }
         answers.push(text);
@@ -238,7 +246,7 @@ test("a lab check proposed while the session is reset is not persisted", async (
   await s.send(id, {});
   const def = s.definitions.get(s.sessions.get(id)!.definitionId)!;
   const pending = runTool(def, "propose_lab_check", { id: "c1", title: "t", objective: "o", hint: "h", verificationCommand: "test -f /tmp/x" });
-  await s.call("ai-agent-reset", { sessionId: id });
+  await s.call("ai-agent-reset", { sessionId: id, discard: true });
   const text = await pending;
   assert.match(text, /reset/);
   const listed = (await s.call("lab-check-list", { sessionId: id })) as { checks: unknown[] };
@@ -258,4 +266,49 @@ test("ai-agent-send applies a per-request pedagogical mode over the global defau
   const diff = (x: string, y: string) => x.split("\n").filter((line) => !y.split("\n").includes(line));
   for (const line of diff(copilot, socratic)) assert.ok(instructionsA.includes(line) && !instructionsB.includes(line));
   for (const line of diff(socratic, copilot)) assert.ok(instructionsB.includes(line) && !instructionsA.includes(line));
+});
+
+type HistoryResult = { ok: boolean; entries: { id: string; title: string }[] };
+
+test("a new chat keeps the previous one in the history, but drops a chat nobody wrote in", async () => {
+  const s = await setup();
+  const blank = await initSession(s);
+  const first = ((await s.call("ai-agent-reset", { sessionId: blank })) as InitResult).snapshot.sessionId;
+  assert.ok(!s.sessions.has(blank), "an unused chat is not kept");
+  await s.send(first, { userMessage: "Come configuro SSH?" });
+  const second = ((await s.call("ai-agent-reset", { sessionId: first })) as InitResult).snapshot.sessionId;
+  assert.ok(s.sessions.has(first), "the written chat is kept");
+  const history = (await s.call("ai-agent-history")) as HistoryResult;
+  assert.deepEqual(history.entries.map((e) => [e.id, e.title]), [[first, "Come configuro SSH?"]]);
+  assert.ok(!history.entries.some((e) => e.id === second), "the empty current chat is not listed yet");
+});
+
+test("ai-agent-open resumes a saved chat and releases the one it leaves", async () => {
+  const s = await setup();
+  const first = await initSession(s);
+  await s.send(first, { userMessage: "uno" });
+  const second = ((await s.call("ai-agent-reset", { sessionId: first })) as InitResult).snapshot.sessionId;
+  await s.send(second, { userMessage: "due" });
+  const secondDefinition = s.sessions.get(second)!.definitionId;
+  const opened = (await s.call("ai-agent-open", { sessionId: first, previousSessionId: second })) as InitResult;
+  assert.equal(opened.snapshot.sessionId, first);
+  assert.ok(s.definitions.has(s.sessions.get(first)!.definitionId), "the reopened chat can run again");
+  assert.ok(!s.definitions.has(secondDefinition), "the chat left behind releases its definition");
+  assert.ok(s.sessions.has(second), "but stays in the history");
+  assert.deepEqual(await s.call("ai-agent-open", { sessionId: "missing" }), { ok: false, error: "Questa chat non esiste più." });
+  assert.equal(((await s.call("ai-agent-open", { sessionId: "../x" })) as { ok: boolean }).ok, false);
+});
+
+test("ai-agent-delete removes a chat and its lab checks for good", async () => {
+  const s = await setup();
+  const id = await initSession(s);
+  await s.send(id, { userMessage: "da eliminare" });
+  const def = s.definitions.get(s.sessions.get(id)!.definitionId)!;
+  await runTool(def, "propose_lab_check", { id: "c1", title: "t", objective: "o", hint: "h", verificationCommand: "test -f /tmp/x" });
+  assert.deepEqual(await s.call("ai-agent-delete", { sessionId: id }), { ok: true });
+  assert.ok(!s.sessions.has(id));
+  assert.ok(!s.definitions.has(def.id));
+  assert.deepEqual(((await s.call("lab-check-list", { sessionId: id })) as { checks: unknown[] }).checks, []);
+  assert.deepEqual(((await s.call("ai-agent-history")) as HistoryResult).entries, []);
+  assert.deepEqual(await s.call("ai-agent-delete", { sessionId: id }), { ok: true }, "deleting twice is harmless");
 });

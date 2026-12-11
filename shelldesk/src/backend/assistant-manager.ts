@@ -32,6 +32,7 @@ import {
 import { condenseOutput, needsSummary } from "../core/output-summary.ts";
 import { decideRetry, retryErrorMessage } from "../core/assistant-retry.ts";
 import { isSafeId } from "../core/safe-id.ts";
+import { buildChatHistory } from "../core/chat-history.ts";
 import { createSingleFlight } from "../core/single-flight.ts";
 import { classifyReadOnlyCommand, parseLabCheck, pipelineCommands } from "../core/lab-checks.ts";
 import { deleteSessionChecks, MAX_STORED_CHECKS, readSessionChecks, writeSessionChecks, type StoredLabCheck } from "./lab-check-store.ts";
@@ -81,6 +82,18 @@ interface AgentAnswerInput {
 
 interface AgentSessionInput {
   sessionId?: unknown;
+}
+
+interface AgentResetInput {
+  sessionId?: unknown;
+  /** Delete the current chat instead of keeping it in the history. */
+  discard?: unknown;
+}
+
+interface AgentOpenInput {
+  sessionId?: unknown;
+  /** The chat the view is leaving. */
+  previousSessionId?: unknown;
 }
 
 function isThinkingLevel(value: unknown): value is NonNullable<PluginModelSpec["thinkingLevel"]> {
@@ -559,6 +572,61 @@ export function registerAssistantHandlers(ctx: PluginBackendContext, { workers }
     definitions.set(options.definitionId, { signature, unregister: ctx.agents.register(definition) });
   }
 
+  function isOwnSession(snapshot: PluginAgentSnapshot): boolean {
+    return snapshot.definitionId.startsWith(AGENT_DEFINITION_PREFIX);
+  }
+
+  /** Reattach a saved chat, or null when it is gone or belongs to someone else. */
+  async function resumeSession(sessionId: string): Promise<PluginAgentSnapshot | null> {
+    try {
+      const existing = ctx.agents.get(sessionId);
+      if (!isOwnSession(existing)) return null;
+      await ensureDefinition({ definitionId: existing.definitionId, sessionId: existing.id });
+      return await retireStalePending(existing);
+    } catch {
+      return null;
+    }
+  }
+
+  function detachSession(sessionId: string): void {
+    const definitionId = sessionDefinitionId(sessionId);
+    try {
+      ctx.agents.abort(sessionId);
+    } catch {
+      // Ignore missing session
+    }
+    unsubscribeSession(sessionId);
+    sessionContexts.delete(sessionId);
+    if (definitionId) releaseDefinition(definitionId);
+  }
+
+  /** Stop using a chat but keep it in the history; a chat nobody wrote in is not worth keeping. */
+  async function leaveSession(sessionId: string): Promise<void> {
+    let blank = false;
+    try {
+      blank = ctx.agents.get(sessionId).messages.length === 0;
+    } catch {
+      // Ignore missing session
+    }
+    if (!blank) {
+      detachSession(sessionId);
+      return;
+    }
+    // An empty chat left on disk is only clutter, never worth failing a new chat over.
+    await deleteSession(sessionId).catch(() => detachSession(sessionId));
+  }
+
+  async function deleteSession(sessionId: string): Promise<void> {
+    if (typeof ctx.agents.delete !== "function") throw new Error("Aggiorna LearnHarness per poter eliminare le chat.");
+    detachSession(sessionId);
+    await forgetChecks(sessionId);
+    try {
+      ctx.agents.delete(sessionId);
+    } catch (error) {
+      if (!/not found/i.test(error instanceof Error ? error.message : String(error))) throw error;
+    }
+  }
+
   async function createSession(): Promise<PluginAgentSnapshot> {
     const definitionId = `${AGENT_DEFINITION_PREFIX}${randomUUID()}`;
     await ensureDefinition({ definitionId });
@@ -587,21 +655,41 @@ export function registerAssistantHandlers(ctx: PluginBackendContext, { workers }
 
     ctx.handle("ai-agent-init", async (raw) => {
       const input = (raw ?? {}) as AgentInitInput;
-      let snapshot: PluginAgentSnapshot | null = null;
-      if (typeof input.sessionId === "string" && input.sessionId.trim()) {
-        try {
-          const existing = ctx.agents.get(input.sessionId);
-          if (existing.definitionId.startsWith(AGENT_DEFINITION_PREFIX)) {
-            await ensureDefinition({ definitionId: existing.definitionId, sessionId: existing.id });
-            snapshot = await retireStalePending(existing);
-          }
-        } catch {
-          snapshot = null;
-        }
-      }
+      let snapshot = typeof input.sessionId === "string" && input.sessionId.trim() ? await resumeSession(input.sessionId) : null;
       snapshot ??= await createSession();
       subscribeSession(snapshot.id);
       return { ok: true, snapshot: projectAgentSnapshot(snapshot) };
+    }),
+
+    ctx.handle("ai-agent-history", () => {
+      try {
+        return { ok: true, entries: buildChatHistory(ctx.agents.list().filter(isOwnSession)) };
+      } catch (error) {
+        return { ok: false, error: error instanceof Error ? error.message : String(error) };
+      }
+    }),
+
+    ctx.handle("ai-agent-open", async (raw) => {
+      const input = (raw ?? {}) as AgentOpenInput;
+      if (!isSafeId(input.sessionId)) return { ok: false, error: "Chat non valida." };
+      const snapshot = await resumeSession(input.sessionId);
+      if (!snapshot) return { ok: false, error: "Questa chat non esiste più." };
+      if (isSafeId(input.previousSessionId) && input.previousSessionId !== input.sessionId) {
+        await leaveSession(input.previousSessionId);
+      }
+      subscribeSession(snapshot.id);
+      return { ok: true, snapshot: projectAgentSnapshot(snapshot) };
+    }),
+
+    ctx.handle("ai-agent-delete", async (raw) => {
+      const input = (raw ?? {}) as AgentSessionInput;
+      if (!isSafeId(input.sessionId)) return { ok: false, error: "Chat non valida." };
+      try {
+        await deleteSession(input.sessionId);
+        return { ok: true };
+      } catch (error) {
+        return { ok: false, error: error instanceof Error ? error.message : String(error) };
+      }
     }),
 
     ctx.handle("ai-agent-send", async (raw) => {
@@ -751,18 +839,10 @@ export function registerAssistantHandlers(ctx: PluginBackendContext, { workers }
     }),
 
     ctx.handle("ai-agent-reset", async (raw) => {
-      const input = (raw ?? {}) as AgentSessionInput;
-      if (typeof input.sessionId === "string" && input.sessionId.trim()) {
-        const definitionId = sessionDefinitionId(input.sessionId);
-        try {
-          ctx.agents.abort(input.sessionId);
-        } catch {
-          // Ignore missing session
-        }
-        unsubscribeSession(input.sessionId);
-        sessionContexts.delete(input.sessionId);
-        await forgetChecks(input.sessionId);
-        if (definitionId) releaseDefinition(definitionId);
+      const input = (raw ?? {}) as AgentResetInput;
+      if (isSafeId(input.sessionId)) {
+        if (input.discard === true) await deleteSession(input.sessionId);
+        else await leaveSession(input.sessionId);
       }
       const snapshot = await createSession();
       subscribeSession(snapshot.id);

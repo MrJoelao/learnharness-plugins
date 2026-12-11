@@ -30,8 +30,9 @@
 import type { ThinkingLevel } from "@earendil-works/pi-agent-core";
 import type { CacheRetention } from "@earendil-works/pi-ai";
 import type { ModelRole } from "../../config.ts";
+import type { SyncProviderId } from "./contracts/sync.ts";
 import { type SearchEngineId } from "./search.ts";
-import { type DictationLanguage } from "./dictation.ts";
+import { type DictationEngineId, type DictationLanguage, type GroqDictationModel } from "./dictation.ts";
 import { type FileAccessSettings } from "./file-access.ts";
 import { type AppearanceColorOverrides } from "./themes.ts";
 /** The schema version this code understands. Bump ONLY for breaking shape
@@ -40,7 +41,7 @@ export declare const CURRENT_SETTINGS_VERSION = 1;
 /** The background-agent roles whose models the Agent settings expose.
  *  The conversation pair (prober/teacher) stays out — chat-controlled via
  *  the strong slot (one controller, the model picker). Tests pin the set. */
-export declare const BACKGROUND_MODEL_ROLES: readonly ["researcher", "demoBuilder", "visualMaker", "extractor", "auditor", "sideQuestion"];
+export declare const BACKGROUND_MODEL_ROLES: readonly ["researcher", "widgetBuilder", "visualMaker", "extractor", "auditor", "sideQuestion"];
 export type BackgroundModelRole = (typeof BACKGROUND_MODEL_ROLES)[number];
 /** A per-role model/thinking override — every field independent (absent
  *  field = that aspect falls back to config.ts's pin for the role). */
@@ -55,7 +56,7 @@ export interface RoleModelOverride {
 }
 /** The capability tiers a user can pin models into (owner-settled mapping):
  *  strong = prober + teacher (also the per-session default-teacher
- *  starting point); cheap = researcher, demo-builder, extractor, auditor,
+ *  starting point); cheap = researcher, widget-builder, extractor, auditor,
 ; vision = visual-maker + pdf-reader. Resolution per role:
  *  ROLE OVERRIDE → slot → factory pin. */
 export declare const MODEL_SLOTS: readonly ["strong", "cheap", "vision"];
@@ -237,12 +238,24 @@ export interface GeneralSettings {
     /** Session notes panel in chat (default ON). */
     notes?: boolean;
 }
-export type DictationProvider = "deepgram" | "codex" | "antigravity";
 /** One app-wide dictation preference, shared by every composer. */
 export interface DictationSettings {
+    /** Absent preserves existing Deepgram setups; selection is never inferred from other keys. */
+    engine?: DictationEngineId;
     language?: DictationLanguage;
-    provider?: DictationProvider;
+    customBaseUrl?: string;
+    customModel?: string;
+    groqModel?: GroqDictationModel;
 }
+/** Teaching preferences. Written by the server when a Teach session is
+ *  created; read by the client as the next session's preselection. */
+export interface TeachingSettings {
+    /** Style id of the most recently created Teach session. */
+    lastStyleId?: string;
+    /** Built-in style ids hidden/deleted by the user. */
+    hiddenBuiltinStyles?: string[];
+}
+export declare function sanitizeDictationSettings(raw: Record<string, unknown>): DictationSettings;
 /** Agent settings — everything about the non-conversation machinery. */
 export interface AgentSettings {
     /** Maximum simultaneous background-worker model requests (default 8).
@@ -294,6 +307,34 @@ export interface MdRenderingSettings {
     /** Color for *italic* spans (default #ffffff). */
     italicColor?: string | null;
 }
+/** The collapsible blocks whose starting state Appearance → Start expanded
+ *  sets (`expandByDefault` is the factory value) and whose chat shortcut
+ *  flips every block of the kind for the page load. The setting only adds
+ *  expansion: off/unset leaves each surface at its own default, and
+ *  `surfaceOpen` marks kinds where some surfaces start open on their own,
+ *  so the first shortcut press collapses rather than expands. */
+export declare const DISCLOSURES: {
+    readonly userThinking: {
+        readonly expandByDefault: false;
+        readonly surfaceOpen: true;
+        readonly action: "toggle-user-thinking";
+        readonly label: "Your thinking";
+    };
+    readonly why: {
+        readonly expandByDefault: false;
+        readonly surfaceOpen: false;
+        readonly action: "toggle-why";
+        readonly label: "Why explanations";
+    };
+    readonly agentThinking: {
+        readonly expandByDefault: false;
+        readonly surfaceOpen: false;
+        readonly action: "toggle-agent-thinking";
+        readonly label: "Agent thinking";
+    };
+};
+export type DisclosureKind = keyof typeof DISCLOSURES;
+export declare const DISCLOSURE_KINDS: DisclosureKind[];
 /** Appearance settings — theme, color overrides, type, markdown emphasis. */
 export interface AppearanceSettings {
     /** The active theme id (core/themes.ts presets or a custom file under
@@ -317,7 +358,20 @@ export interface AppearanceSettings {
     codeLigatures?: boolean;
     /** Session names in CMU Serif (default true — today's look). */
     sessionNameSerif?: boolean;
+    /** Session transcript maximum width in rem (TRANSCRIPT_WIDTH_MIN_REM–
+     *  TRANSCRIPT_WIDTH_MAX_REM, even steps). Absent = Full (no cap). Caps
+     *  everything in the transcript, centered; narrow windows keep the
+     *  column's own margins. It is also the adapted question card's limit. */
+    transcriptMaxWidth?: number;
+    /** Native questions adapt the bottom region's width/layout while
+     *  expanded (wide content; question/answers side by side). Default true. */
+    adaptiveQuestions?: boolean;
+    /** Single-line monospace rows in the session sidebar. Default false. */
+    compactSessionList?: boolean;
     mdRendering?: MdRenderingSettings;
+    /** Which DISCLOSURES kinds start expanded; an absent kind takes its
+     *  factory value. */
+    expandByDefault?: Partial<Record<DisclosureKind, boolean>>;
 }
 export type TopicGranularity = "fine" | "balanced" | "broad";
 export type TopicUnification = "strict" | "folder" | "global";
@@ -335,6 +389,13 @@ export interface TopicSettings {
     /** Optional custom directives or rules for the AI topic classifier. */
     customPrompt?: string;
 }
+/** Transcript width bounds (rem). The minimum is the default composer
+ *  width; the slider's top step before Full is the maximum. */
+export declare const TRANSCRIPT_WIDTH_MIN_REM = 46;
+export declare const TRANSCRIPT_WIDTH_MAX_REM = 120;
+export declare const TRANSCRIPT_WIDTH_STEP_REM = 2;
+/** A valid stored transcript width: an even integer rem inside the bounds. */
+export declare function isTranscriptMaxWidth(value: unknown): value is number;
 /** Knowledge-graph settings — a strict dependency ladder (owner decision
  *  2026-09-19): graph → embedding → clustering → labeling, each rung only
  *  meaningful when its parent is on (the UI grays dependents out; stored
@@ -405,6 +466,11 @@ export interface StudyTimeSettings {
     idleMinutes?: number;
     weekStart?: "monday" | "sunday";
 }
+export interface SyncSettings {
+    enabled?: boolean;
+    provider?: SyncProviderId;
+    autoSync?: boolean;
+}
 export interface PluginSourceRepo {
     id: string;
     url: string;
@@ -442,6 +508,7 @@ export interface UserSettings {
         enabled?: boolean;
     };
     agent?: AgentSettings;
+    teaching?: TeachingSettings;
     /** The strong/cheap/vision model slots (model slots wave, 2026-09-20). */
     models?: ModelsSettings;
     /** The custom OpenAI-compatible endpoint (non-secret config only). */
@@ -450,6 +517,7 @@ export interface UserSettings {
     graph?: GraphSettings;
     compaction?: CompactionSettings;
     studyTime?: StudyTimeSettings;
+    sync?: SyncSettings;
     pluginSources?: PluginSourcesSettings;
     [key: string]: unknown;
 }
@@ -471,17 +539,23 @@ export interface FactorySettings {
         proseFontSize: number;
         codeLigatures: boolean;
         sessionNameSerif: boolean;
+        /** null = Full (no transcript cap). */
+        transcriptMaxWidth: number | null;
+        adaptiveQuestions: boolean;
+        compactSessionList: boolean;
         mdRendering: {
             headingWeight: number;
             boldColor: string | null;
             italicColor: string | null;
         };
+        expandByDefault: Record<DisclosureKind, boolean>;
     };
     graph: Required<Omit<GraphSettings, "topics">> & {
         topics: Required<TopicSettings>;
     };
     compaction: Required<CompactionSettings>;
     studyTime: Required<StudyTimeSettings>;
+    sync: Required<SyncSettings>;
     pluginSources: {
         repositories: PluginSourceRepo[];
     };

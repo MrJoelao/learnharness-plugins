@@ -11,6 +11,8 @@ export declare const PATHS: {
     readonly graph: string;
     readonly materials: string;
     readonly study: string;
+    /** User-created teaching styles (<id>.md). */
+    readonly styles: string;
     /** Debug artifacts (env-gated): data/debug/provider-events/<chatId>.jsonl
      * raw provider stream recordings (src/agent/provider-events.ts). */
     readonly debug: string;
@@ -23,7 +25,7 @@ export type ThinkingLevel = "off" | "minimal" | "low" | "medium" | "high" | "xhi
 /** Every agent role in the app. The conversation pair (prober/teacher)
  *  resolves chat.model → strong slot; background roles resolve their own
  *  override → tier slot (core/settings-resolution.ts ROLE_SLOT). */
-export type ModelRole = "prober" | "teacher" | "researcher" | "demoBuilder" | "visualMaker" | "pdfReader" | "extractor" | "auditor" | "sideQuestion";
+export type ModelRole = "prober" | "teacher" | "researcher" | "widgetBuilder" | "visualMaker" | "pdfReader" | "extractor" | "auditor" | "sideQuestion";
 /**
  * The LIVE graph store (src/store/graph.ts) — owned by the app's extraction
  * pipeline. Line shapes: src/core/contracts.ts. CHAINS ARE THE STORED
@@ -106,6 +108,8 @@ export declare const PROMPTS_OVERRIDE_DIR: string;
  * active one by id (appearance.theme).
  */
 export declare const THEMES_DIR: string;
+/** Explicitly downloaded speech models; never packaged with the app. */
+export declare const DICTATION_MODELS_DIR: string;
 /**
  * THE AUTH/KEY STORE (auth-keys wave, 2026-09-19): BYOK provider keys in a
  * flat {VAR: value} JSON map — the SAME file the Electron app has always

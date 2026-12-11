@@ -85,7 +85,15 @@ async function assistantSetup(existingDirectory?: string) {
         return snap;
       },
       get(id: string) { const snap = sessions.get(id); if (!snap) throw new Error("unknown"); return snap; },
-      async send(id: string) { return sessions.get(id)!; },
+      async send(id: string, text: string) {
+        const snap = sessions.get(id)!;
+        snap.messages.push({ role: "user", content: text, timestamp: 0 } as PluginAgentSnapshot["messages"][number]);
+        return snap;
+      },
+      list: () => [...sessions.values()],
+      delete(id: string) {
+        if (!sessions.delete(id)) throw new Error(`Plugin agent session not found: ${id}`);
+      },
       async answer(id: string, _toolCallId: string, text: string) { answers.push(text); return sessions.get(id)!; },
       subscribe: () => () => {},
       abort() {},
@@ -143,7 +151,7 @@ test("proposed checks survive a backend restart and are deleted with the session
   assert.deepEqual((listed.checks as LabCheck[]).map((c) => c.id), [check.id]);
   assert.deepEqual(listed.toolCallIds, { [check.id]: "call-1" });
 
-  await restarted.call("ai-agent-reset", { sessionId: id });
+  await restarted.call("ai-agent-reset", { sessionId: id, discard: true });
   await new Promise((resolve) => setTimeout(resolve, 20));
   const again = await assistantSetup(s.dataDirectory);
   assert.deepEqual((await again.call("lab-check-list", { sessionId: id })).checks, []);

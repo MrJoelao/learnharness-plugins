@@ -46,7 +46,7 @@ test("assistant drawer can close from its header and reopen beside the PDF actio
   assert.match(assistant, /composerFooter\.append\(modelHost, thinkingHost, modeHost\);/);
   assert.match(assistant, /role", "tooltip"/);
   assert.match(assistant, /toolbar\.append\(toolbarStart, fullscreenButton, closeButton\);/);
-  assert.match(assistant, /toolbarActions\.append\(contextHost, clearButton\);/);
+  assert.match(assistant, /toolbarActions\.append\(newChatButton, clearButton, historyButton, contextHost\);/);
   assert.doesNotMatch(assistant, /contextBadge/);
   assert.match(styles, /\.slp-assistant-panel\.slp-assistant-fullscreen:not\(\.slp-exiting-fullscreen\) \.slp-assistant-more\s*\{[^}]*visibility:\s*hidden;/s);
   assert.match(styles, /\.lh-root \.slp-assistant-mode-icon\s*\{[^}]*transition:[^}]*rotate[^}]*scale/s);

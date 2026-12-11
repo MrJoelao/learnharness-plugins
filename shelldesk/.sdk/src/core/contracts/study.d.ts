@@ -37,6 +37,10 @@ export type StudyResult = {
     ok: false;
     status: 400 | 404;
     error: "chat_not_started" | "chat_not_found";
+} | {
+    ok: false;
+    status: 409;
+    error: "restore_in_progress";
 };
 export interface StudySummary {
     cards: {

@@ -194,6 +194,12 @@ export interface VisualToolInput {
     /** A learner image file to annotate (issue #363): the maker draws its
      *  marks on top of it instead of authoring a figure from scratch. */
     image?: string;
+    /** A page of the learner's PDF: the maker crops the figure the brief
+     *  names from it and annotates the crop. Never set with image. */
+    pdf?: {
+        path: string;
+        page: number;
+    };
 }
 export interface VisualResult {
     /** Complete SVG markup (verified by the maker looking at the render).
@@ -201,10 +207,19 @@ export interface VisualResult {
     svg: string;
     notes?: string;
     /** Present when the figure annotates a learner image: its absolute
-     *  path. Photos never invert, so the card hides the switch. */
+     *  path. Photos never invert, so the card hides the switch. From a PDF,
+     *  path is the PDF, page is 1-based, and crop (page fractions from the
+     *  top-left) is absent when the whole page was annotated. */
     image?: {
         path: string;
         snapshotId: string;
+        page?: number;
+        crop?: {
+            x: number;
+            y: number;
+            width: number;
+            height: number;
+        };
     };
 }
 /** The pdf-reader (sources v0, 2026-09): reads a learner-provided PDF on
@@ -226,7 +241,7 @@ export interface PdfResult {
     brief: string;
     /** Pages the reader actually READ — extract or render output entered the
      *  loop (the honest count for the UI badge; search-hit snippets don't
-     *  count — sources v1 split, 2026-09-19, after the "78 pages consulted"
+     *  count — after the "78 pages consulted"
      *  overstatement on a long-book search-first read). */
     pagesRead: number[];
     /** Every page whose content entered the loop, search-hit context lines

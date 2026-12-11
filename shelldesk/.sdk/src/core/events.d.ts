@@ -52,10 +52,23 @@ export interface ServerEvents {
     "side-chats-changed": {
         chatId: string;
     };
-    /** Plugin availability/lifecycle changed; refetch installed packages. */
-    "plugins-changed": Record<string, never>;
+    /** An inline widget's record changed (building, ready, failed).
+     *  Notify-then-fetch: GET /api/chats/:chatId/widgets/:widgetId. */
+    "widget-changed": {
+        chatId: string;
+        widgetId: string;
+    };
+    /** Plugin availability/lifecycle changed; refetch installed packages.
+     * Explicit false fences community execution before any refetch. */
+    "plugins-changed": {
+        communityEnabled?: boolean;
+    };
     /** Host workspaces changed (create, rename, delete, recover). */
     "workspaces-changed": Record<string, never>;
+    /** Cloud sync status, auth, or conflicts changed. */
+    "sync-changed": Record<string, never>;
+    /** User settings changed (e.g. after sync restore or settings update). */
+    "settings-changed": Record<string, never>;
     /** Live-only, plugin-scoped notifications. Reconnect requires snapshot resync. */
     "plugin-message": {
         pluginId: string;
@@ -67,7 +80,7 @@ export type ServerEventType = keyof ServerEvents;
 /** The vocabulary's runtime names — the client wires one listener per
  *  name (types are erased; this list is the single source of truth for
  *  what the SSE channel can carry). */
-export declare const SERVER_EVENT_TYPES: readonly ["turn-started", "turn-settled", "jobs-changed", "activity-changed", "chats-changed", "chat-organization-changed", "sources-changed", "subscriptions-changed", "record-changed", "compaction-changed", "side-chats-changed", "plugins-changed", "workspaces-changed", "plugin-message"];
+export declare const SERVER_EVENT_TYPES: readonly ["turn-started", "turn-settled", "jobs-changed", "activity-changed", "chats-changed", "chat-organization-changed", "sources-changed", "topics-changed", "subscriptions-changed", "record-changed", "compaction-changed", "side-chats-changed", "widget-changed", "plugins-changed", "workspaces-changed", "sync-changed", "settings-changed", "plugin-message"];
 /** One notification: distribute over the vocabulary so narrowing `type`
  * actually narrows its payload (including plugin-scoped messages). */
 export type ServerEvent<K extends ServerEventType = ServerEventType> = {

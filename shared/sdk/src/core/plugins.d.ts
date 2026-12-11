@@ -28,6 +28,8 @@ import type { PluginSubmissionInterceptor } from "./plugin-submissions.ts";
 export type * from "./plugin-submissions.ts";
 export declare const PLUGIN_API_VERSION: 1;
 export declare const PLUGIN_ID_PATTERN: RegExp;
+/** Catalog publication staging is never a plugin or plugin-data root. */
+export declare const COMMUNITY_STAGE_PREFIX = ".catalog-stage-";
 /** Release activation/mount resources; the host accepts synchronous or async cleanup. */
 export type PluginCleanup = () => void | Promise<void>;
 export interface PluginManifest {
@@ -53,10 +55,15 @@ export interface PluginInfo {
     /** Host-owned package provenance; never read from a plugin manifest. */
     origin: "core" | "community";
     manifest?: PluginManifest;
+    /** Verified catalog source for the installed build, not a manifest claim. */
+    repository?: string;
+    /** Plugin repository URL the installed build came from. */
+    storeSource?: string;
+    restartRequired?: boolean;
     enabled: boolean;
     status: "disabled" | "active" | "error";
     error?: string;
-    /** Changes only after server restart, not merely after enable/disable. */
+    /** Identifies the loaded build, not merely its enable/disable state. */
     revision: string;
 }
 export interface PluginNotification {
@@ -498,3 +505,5 @@ export interface PluginFrontendModule {
 }
 /** No loosely coercing malformed manifests or executing incompatible packages. */
 export declare function parsePluginManifest(value: unknown, folder: string, appVersion: string): PluginManifest;
+/** Structural validation for catalog discovery, independent of app compatibility. */
+export declare function parsePluginManifestStructure(value: unknown, folder: string): PluginManifest;

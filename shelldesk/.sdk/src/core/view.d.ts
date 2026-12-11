@@ -57,9 +57,17 @@ export interface LhViewPart extends Record<string, unknown> {
     output?: unknown;
     rawInput?: unknown;
     errorText?: string;
+    /** Text parts holding a ```widget-spec fence: the inputs of widgetId. */
+    widgetSource?: WidgetSource;
     /** Native result retained for public plugin renderers and readable fallbacks. */
     result?: Pick<ToolResultMessage, "content" | "details" | "isError">;
     data?: unknown;
+}
+/** Where a text part's widget fences sit in their native message:
+ *  `fenceOffset` widget fences precede this text (messageWidgetFences). */
+export interface WidgetSource {
+    messageTimestamp: number;
+    fenceOffset: number;
 }
 /** A view message: user (bubble) or assistant (one continuous run). */
 export interface LhViewMessage {

@@ -1559,7 +1559,7 @@
 }
 
 .lh-root .slp-assistant-panel.slp-assistant-fullscreen:not(.slp-exiting-fullscreen) .slp-assistant-toolbar-actions {
-  max-width: 68px;
+  max-width: 140px;
   visibility: visible;
   transition: max-width 260ms cubic-bezier(0.16, 1, 0.3, 1), visibility 0s;
 }
@@ -1571,6 +1571,8 @@
 
 .lh-root .slp-assistant-panel.slp-assistant-fullscreen:not(.slp-exiting-fullscreen) .slp-assistant-toolbar-actions > .slp-assistant-close:nth-child(1) { transition-delay: 60ms; }
 .lh-root .slp-assistant-panel.slp-assistant-fullscreen:not(.slp-exiting-fullscreen) .slp-assistant-toolbar-actions > .slp-assistant-close:nth-child(2) { transition-delay: 100ms; }
+.lh-root .slp-assistant-panel.slp-assistant-fullscreen:not(.slp-exiting-fullscreen) .slp-assistant-toolbar-actions > .slp-assistant-close:nth-child(3) { transition-delay: 140ms; }
+.lh-root .slp-assistant-panel.slp-assistant-fullscreen:not(.slp-exiting-fullscreen) .slp-assistant-toolbar-actions > .slp-assistant-close:nth-child(4) { transition-delay: 180ms; }
 
 @media (prefers-reduced-motion: reduce) {
   .lh-root .slp-assistant-toolbar-actions,
@@ -3208,6 +3210,192 @@ html.lh-electron[data-lh-platform="darwin"] .lh-root .cm-status-bar {
 .lh-root .slp-assistant-clear-confirm:focus-visible {
   outline: none;
   background: color-mix(in srgb, var(--lh-error) 12%, transparent);
+}
+
+/* Chat history: takes the place of the conversation and composer while open. */
+.lh-root .slp-assistant-panel.is-history-open > .slp-assistant-messages,
+.lh-root .slp-assistant-panel.is-history-open > .copilot-composer { display: none; }
+.lh-root .slp-assistant-panel:not(.is-history-open) > .slp-chat-history-host { display: none; }
+.lh-root .slp-assistant-toolbar .slp-assistant-close.is-open { background: var(--accent); color: var(--foreground); }
+
+.lh-root .slp-chat-history-host,
+.lh-root .slp-chat-history {
+  display: flex;
+  flex: 1 1 0;
+  flex-direction: column;
+  min-height: 0;
+}
+
+.lh-root .slp-chat-history[hidden] { display: none; }
+
+.lh-root .slp-chat-history {
+  animation: slp-chat-history-in 180ms cubic-bezier(0.16, 1, 0.3, 1);
+}
+
+@keyframes slp-chat-history-in {
+  from { opacity: 0; translate: 0 4px; }
+}
+
+.lh-root .slp-chat-history-header {
+  display: flex;
+  flex: 0 0 auto;
+  align-items: center;
+  gap: 8px;
+  padding: 0 16px 12px 8px;
+}
+
+.lh-root .slp-chat-history-search {
+  display: flex;
+  flex: 1 1 auto;
+  align-items: center;
+  gap: 8px;
+  min-width: 0;
+  height: 32px;
+  padding: 0 12px;
+  box-sizing: border-box;
+  border: 1px solid var(--border);
+  border-radius: var(--radius-md);
+  background: var(--background);
+  color: var(--muted-foreground);
+  cursor: text;
+  transition: border-color 150ms ease;
+}
+
+.lh-root .slp-chat-history-search:focus-within {
+  border-color: color-mix(in srgb, var(--foreground) 25%, var(--border));
+}
+
+.lh-root .slp-chat-history-search svg { flex: 0 0 auto; }
+
+.lh-root .slp-chat-history-search input {
+  flex: 1 1 auto;
+  min-width: 0;
+  height: 100%;
+  padding: 0;
+  border: 0;
+  background: transparent;
+  color: var(--foreground);
+  font: inherit;
+  font-size: var(--text-sm);
+  outline: none;
+  -webkit-app-region: no-drag;
+}
+
+.lh-root .slp-chat-history-search input::placeholder { color: var(--muted-foreground); }
+.lh-root .slp-chat-history-search input::-webkit-search-cancel-button { display: none; }
+
+.lh-root .slp-chat-history-list {
+  display: flex;
+  flex: 0 1 auto;
+  flex-direction: column;
+  gap: 8px;
+  min-height: 0;
+  margin: 0;
+  padding: 0 16px 16px;
+  list-style: none;
+  overflow-y: auto;
+  scrollbar-width: thin;
+  scrollbar-color: var(--border) transparent;
+}
+
+.lh-root .slp-chat-history-list:empty { display: none; }
+
+.lh-root .slp-chat-history-row {
+  display: flex;
+  align-items: center;
+  gap: 4px;
+  padding-right: 8px;
+  border: 1px solid var(--border);
+  border-radius: var(--radius-lg);
+  background: var(--card);
+  transition: background-color 150ms ease, border-color 150ms ease;
+}
+
+.lh-root .slp-chat-history-row:hover,
+.lh-root .slp-chat-history-row:focus-within { background: var(--accent); }
+
+.lh-root .slp-chat-history-row.is-current {
+  border-color: color-mix(in srgb, var(--foreground) 25%, var(--border));
+}
+
+.lh-root .slp-chat-history-open {
+  display: flex;
+  flex: 1 1 auto;
+  flex-direction: column;
+  align-items: flex-start;
+  gap: 4px;
+  min-width: 0;
+  padding: 12px 8px 12px 12px;
+  border: 0;
+  background: transparent;
+  color: var(--foreground);
+  font: inherit;
+  text-align: left;
+  cursor: pointer;
+  -webkit-app-region: no-drag;
+}
+
+.lh-root .slp-chat-history-open[aria-disabled="true"] { cursor: default; }
+.lh-root .slp-chat-history-open[aria-disabled="true"] .slp-chat-history-title { color: var(--muted-foreground); }
+.lh-root .slp-chat-history-open:focus-visible { outline: none; }
+
+.lh-root .slp-chat-history-title {
+  max-width: 100%;
+  overflow: hidden;
+  font-size: var(--text-sm);
+  font-weight: 500;
+  line-height: 1.4;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+
+.lh-root .slp-chat-history-meta {
+  color: var(--muted-foreground);
+  font-family: var(--font-mono);
+  font-size: var(--text-xs);
+  font-variant-numeric: tabular-nums;
+  line-height: 1.4;
+}
+
+.lh-root .slp-chat-history-delete { flex: 0 0 32px; }
+.lh-root .slp-chat-history-delete:hover:not([aria-disabled="true"]),
+.lh-root .slp-chat-history-delete:focus-visible { color: var(--lh-error); }
+.lh-root .slp-chat-history-delete[aria-disabled="true"] { opacity: 0.4; cursor: default; }
+
+.lh-root .slp-chat-history-confirm {
+  --pill: 28px;
+  flex: 0 0 auto;
+  margin: 0 2px;
+  border: 1px solid color-mix(in srgb, var(--lh-error) 50%, var(--border));
+  background: transparent;
+  color: var(--lh-error);
+  font-family: inherit;
+  font-size: var(--text-xs);
+  white-space: nowrap;
+  cursor: pointer;
+  animation: slp-assistant-pop 140ms cubic-bezier(0.16, 1, 0.3, 1);
+  -webkit-app-region: no-drag;
+}
+
+.lh-root .slp-chat-history-confirm:hover,
+.lh-root .slp-chat-history-confirm:focus-visible {
+  outline: none;
+  background: color-mix(in srgb, var(--lh-error) 12%, transparent);
+}
+
+.lh-root .slp-chat-history-status {
+  margin: 0;
+  padding: 24px 16px;
+  color: var(--muted-foreground);
+  font-size: var(--text-sm);
+  text-align: center;
+}
+
+.lh-root .slp-chat-history-status[hidden] { display: none; }
+
+@media (prefers-reduced-motion: reduce) {
+  .lh-root .slp-chat-history,
+  .lh-root .slp-chat-history-confirm { animation: none; }
 }
 
 .lh-root .slp-assistant-sr-only {
