@@ -22,6 +22,7 @@ import { createTerminalObserver, formatStuckHint, type StuckSignal } from "../..
 import type { ActiveDocumentContext } from "../../types/pdf.ts";
 import type { SessionId } from "../../types/terminal.ts";
 import { mountFullscreenPortal } from "../fullscreen-portal.ts";
+import { swapIcon } from "../icon-swap.ts";
 import { appendOutcomeToDraft, describeOutcomeForChat, type Reply } from "../../core/learning-view.ts";
 import { mountLabCheckCards } from "../learning/lab-check-cards.ts";
 import { mountToolStepList, type ToolStepList } from "./tool-steps.ts";
@@ -48,14 +49,14 @@ interface AssistantEntry {
 }
 
 const ICON_SEND =
-  '<svg width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M12 19V5"/><path d="m5 12 7-7 7 7"/></svg>';
+  '<svg width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.75" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M12 19V5"/><path d="m5 12 7-7 7 7"/></svg>';
 const ICON_STOP =
   '<svg width="16" height="16" viewBox="0 0 24 24" fill="currentColor" aria-hidden="true"><rect x="6" y="6" width="12" height="12" rx="2"/></svg>';
 const ICON_COPY =
-  '<svg width="12" height="12" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><rect width="14" height="14" x="8" y="8" rx="2"/><path d="M4 16c-1.1 0-2-.9-2-2V4c0-1.1.9-2 2-2h10c1.1 0 2 .9 2 2"/></svg>';
+  '<svg width="12" height="12" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.75" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><rect width="14" height="14" x="8" y="8" rx="2"/><path d="M4 16c-1.1 0-2-.9-2-2V4c0-1.1.9-2 2-2h10c1.1 0 2 .9 2 2"/></svg>';
 const ICON_CHECK =
-  '<svg width="12" height="12" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M20 6 9 17l-5-5"/></svg>';
-const ICON_ATTRS = 'width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"';
+  '<svg width="12" height="12" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.75" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M20 6 9 17l-5-5"/></svg>';
+const ICON_ATTRS = 'width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.75" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"';
 
 const MODE_ICONS: Record<AssistantPedagogicalMode, string> = {
   socratic: `<svg ${ICON_ATTRS}><path d="M21.42 10.922a1 1 0 0 0-.019-1.838L12.83 5.18a2 2 0 0 0-1.66 0L2.6 9.08a1 1 0 0 0 0 1.832l8.57 3.908a2 2 0 0 0 1.66 0z"/><path d="M22 10v6"/><path d="M6 12.5V16a6 3 0 0 0 12 0v-3.5"/></svg>`,
@@ -93,7 +94,7 @@ function createChipChevron(): HTMLSpanElement {
   const chevron = document.createElement("span");
   chevron.className = "copilot-chip-chevron";
   chevron.innerHTML =
-    '<svg width="12" height="12" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="m6 9 6 6 6-6"/></svg>';
+    '<svg width="12" height="12" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.75" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="m6 9 6 6 6-6"/></svg>';
   return chevron;
 }
 
@@ -143,7 +144,7 @@ export function mountAssistant(options: MountAssistantOptions): { dispose(): voi
   clearButton.title = "Cancella chat";
   clearButton.setAttribute("aria-disabled", "true");
   clearButton.innerHTML =
-    '<svg width="15" height="15" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M3 6h18"/><path d="M19 6v14c0 1-1 2-2 2H7c-1 0-2-1-2-2V6"/><path d="M8 6V4c0-1 1-2 2-2h4c1 0 2 1 2 2v2"/></svg>';
+    '<svg width="15" height="15" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.75" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M3 6h18"/><path d="M19 6v14c0 1-1 2-2 2H7c-1 0-2-1-2-2V6"/><path d="M8 6V4c0-1 1-2 2-2h4c1 0 2 1 2 2v2"/></svg>';
 
   const fullscreenButton = document.createElement("button");
   fullscreenButton.type = "button";
@@ -151,7 +152,7 @@ export function mountAssistant(options: MountAssistantOptions): { dispose(): voi
   fullscreenButton.setAttribute("aria-label", "Apri assistente a tutto schermo");
   fullscreenButton.title = "Apri assistente a tutto schermo";
   fullscreenButton.innerHTML =
-    '<svg width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M8 3H5a2 2 0 0 0-2 2v3m13-5h3a2 2 0 0 1 2 2v3M3 16v3a2 2 0 0 0 2 2h3m13-5v3a2 2 0 0 1-2 2h-3"/></svg>';
+    '<svg width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.75" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M8 3H5a2 2 0 0 0-2 2v3m13-5h3a2 2 0 0 1 2 2v3M3 16v3a2 2 0 0 0 2 2h3m13-5v3a2 2 0 0 1-2 2h-3"/></svg>';
 
   const closeButton = document.createElement("button");
   closeButton.type = "button";
@@ -159,7 +160,7 @@ export function mountAssistant(options: MountAssistantOptions): { dispose(): voi
   closeButton.setAttribute("aria-label", "Chiudi assistente AI");
   closeButton.title = "Chiudi assistente AI";
   closeButton.innerHTML =
-    '<svg width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="m18 6-12 12M6 6l12 12"/></svg>';
+    '<svg width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.75" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="m18 6-12 12M6 6l12 12"/></svg>';
   closeButton.addEventListener("click", () => {
     if (fullscreenPortal?.isFullscreen()) fullscreenPortal.setFullscreen(false);
     onClose?.();
@@ -275,7 +276,7 @@ export function mountAssistant(options: MountAssistantOptions): { dispose(): voi
   dictationButton.setAttribute("aria-label", "Avvia dettatura vocale");
   dictationButton.title = "Dettatura vocale";
   dictationButton.innerHTML =
-    '<svg width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><rect x="9" y="2" width="6" height="12" rx="3"/><path d="M5 10v1a7 7 0 0 0 14 0v-1M12 18v4m-4 0h8"/></svg>';
+    '<svg width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.75" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><rect x="9" y="2" width="6" height="12" rx="3"/><path d="M5 10v1a7 7 0 0 0 14 0v-1M12 18v4m-4 0h8"/></svg>';
   const actionButton = document.createElement("button");
   actionButton.type = "button";
   actionButton.className = "slp-assistant-send lh-no-drag";
@@ -315,7 +316,7 @@ export function mountAssistant(options: MountAssistantOptions): { dispose(): voi
   hintClose.type = "button";
   hintClose.className = "slp-assistant-hint-close";
   hintClose.setAttribute("aria-label", "Nascondi suggerimento");
-  hintClose.innerHTML = '<svg xmlns="http://www.w3.org/2000/svg" width="12" height="12" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M18 6 6 18"/><path d="m6 6 12 12"/></svg>';
+  hintClose.innerHTML = '<svg xmlns="http://www.w3.org/2000/svg" width="12" height="12" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.75" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M18 6 6 18"/><path d="m6 6 12 12"/></svg>';
   hintPill.append(hintSend, hintClose);
   composerHost.append(hintPill, composerSurface, composerFooter, contextPanel);
   const srAnnouncer = document.createElement("div");
@@ -327,9 +328,9 @@ export function mountAssistant(options: MountAssistantOptions): { dispose(): voi
     fullscreenButton.title = isFullscreen ? "Esci da tutto schermo" : "Apri assistente a tutto schermo";
     fullscreenButton.setAttribute("aria-label", fullscreenButton.title);
     fullscreenButton.setAttribute("aria-pressed", String(isFullscreen));
-    fullscreenButton.innerHTML = isFullscreen
-      ? '<svg width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M8 3v5H3m13-5v5h5M3 16h5v5m13-5h-5v5"/></svg>'
-      : '<svg width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M8 3H5a2 2 0 0 0-2 2v3m13-5h3a2 2 0 0 1 2 2v3M3 16v3a2 2 0 0 0 2 2h3m13-5v3a2 2 0 0 1-2 2h-3"/></svg>';
+    swapIcon(fullscreenButton, isFullscreen
+      ? '<svg width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.75" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M8 3v5H3m13-5v5h5M3 16h5v5m13-5h-5v5"/></svg>'
+      : '<svg width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.75" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M8 3H5a2 2 0 0 0-2 2v3m13-5h3a2 2 0 0 1 2 2v3M3 16v3a2 2 0 0 0 2 2h3m13-5v3a2 2 0 0 1-2 2h-3"/></svg>');
   });
   fullscreenButton.addEventListener("click", () => {
     fullscreenPortal?.setFullscreen(!fullscreenPortal.isFullscreen());
@@ -655,7 +656,8 @@ export function mountAssistant(options: MountAssistantOptions): { dispose(): voi
     const label = copied ? "Risposta copiata" : "Copia risposta";
     button.title = label;
     button.setAttribute("aria-label", label);
-    button.innerHTML = copied ? ICON_CHECK : ICON_COPY;
+    const swapped = button.classList.contains("is-copied") !== copied;
+    swapIcon(button, copied ? ICON_CHECK : ICON_COPY, swapped);
     button.classList.toggle("is-copied", copied);
   }
 
@@ -1191,8 +1193,9 @@ export function mountAssistant(options: MountAssistantOptions): { dispose(): voi
   function syncActionButton(): void {
     const label = busy ? "Interrompi generazione" : "Invia messaggio";
     if (actionButton.dataset.mode !== (busy ? "stop" : "send")) {
+      const firstRender = actionButton.dataset.mode === undefined;
       actionButton.dataset.mode = busy ? "stop" : "send";
-      actionButton.innerHTML = busy ? ICON_STOP : ICON_SEND;
+      swapIcon(actionButton, busy ? ICON_STOP : ICON_SEND, !firstRender);
     }
     actionButton.title = busy ? "Interrompi (Esc)" : label;
     actionButton.setAttribute("aria-label", label);

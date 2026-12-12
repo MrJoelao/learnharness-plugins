@@ -254,7 +254,7 @@ When rendering drawers, modals, or readmes (inspired by the LearnHarness Study H
   background-color: color-mix(in srgb, var(--background) 80%, transparent);
   backdrop-filter: blur(8px);
   -webkit-backdrop-filter: blur(8px);
-  border: 1px solid color-mix(in srgb, var(--border) 60%, transparent);
+  border: 1px solid var(--border);
   color: var(--muted-foreground);
   box-shadow: 0 1px 2px rgba(0, 0, 0, 0.05);
   cursor: pointer;

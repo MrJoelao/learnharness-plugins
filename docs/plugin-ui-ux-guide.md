@@ -54,7 +54,7 @@ LearnHarness uses CSS variables that dynamically adapt to the active theme (Dark
 | `--foreground` | High-contrast primary text and icons | `#e6e6e6` |
 | `--card` | Raised containers, panels, toolbars | `#1c1c1c` |
 | `--card-foreground` | Text on card surfaces | `#e6e6e6` |
-| `--border` | Hairline dividers and container outlines | `#434343` |
+| `--border` | Hairline dividers and container outlines. Default is `color-mix(in oklab, var(--foreground) 12%, transparent)`; a user-set custom border colour in Settings overrides it. Use plain `var(--border)` for resting lines. | `color-mix(in oklab, var(--foreground) 12%, transparent)` |
 | `--primary` | Primary action button, focused indicator | `#e6e6e6` (off-white) |
 | `--primary-foreground`| Text inside primary buttons | `#141414` (dark) |
 | `--muted` | Subdued surface (pills, secondary containers) | `#1c1c1c` |
