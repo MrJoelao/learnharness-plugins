@@ -90,10 +90,10 @@
  */
 
 .lh-root .slp-terminal-panel {
-  --slp-panel-radius: 14px;
+  --slp-panel-radius: var(--lh-radius-xl, 14px);
   --slp-panel-bg: color-mix(in srgb, var(--card) 95%, transparent);
   --slp-panel-border: 1px solid var(--border);
-  --slp-panel-shadow: 0 8px 32px rgba(0, 0, 0, 0.35), 0 2px 8px rgba(0, 0, 0, 0.2);
+  --slp-panel-shadow: var(--lh-shadow-2xl, 0 8px 32px rgba(0, 0, 0, 0.35), 0 2px 8px rgba(0, 0, 0, 0.2));
 
   position: fixed;
   bottom: 24px;
@@ -105,8 +105,8 @@
   border: var(--slp-panel-border);
   border-radius: var(--slp-panel-radius);
   box-shadow: var(--slp-panel-shadow);
-  backdrop-filter: blur(16px);
-  -webkit-backdrop-filter: blur(16px);
+  backdrop-filter: blur(var(--lh-blur-lg, 16px));
+  -webkit-backdrop-filter: blur(var(--lh-blur-lg, 16px));
   display: flex;
   flex-direction: column;
   overflow: hidden;
@@ -163,7 +163,7 @@
   top: var(--slp-bubble-y, calc(100dvh - 42px));
   bottom: auto;
   transform: translate(-50%, -50%);
-  border-radius: 22px;
+  border-radius: var(--lh-radius-pill, 22px);
   background: color-mix(in srgb, var(--card) 92%, transparent);
   box-shadow: var(--lh-shadow-lg, 0 8px 24px -8px rgba(0, 0, 0, 0.25));
   pointer-events: none;
@@ -182,7 +182,7 @@
   top: var(--slp-bubble-y, calc(100dvh - 42px));
   bottom: auto;
   transform: translate(-50%, -50%);
-  border-radius: 22px;
+  border-radius: var(--lh-radius-pill, 22px);
   background: color-mix(in srgb, var(--card) 92%, transparent);
   box-shadow: var(--lh-shadow-lg, 0 8px 24px -8px rgba(0, 0, 0, 0.25));
   opacity: 0.92;
@@ -226,12 +226,12 @@
   height: 44px;
   padding: 0;
   border: 1px solid var(--border);
-  border-radius: 9999px;
+  border-radius: var(--lh-radius-pill, 9999px);
   background: color-mix(in srgb, var(--card) 92%, transparent);
   color: var(--muted-foreground);
   box-shadow: var(--lh-shadow-lg, 0 8px 24px -8px rgba(0, 0, 0, 0.25));
-  backdrop-filter: blur(8px);
-  -webkit-backdrop-filter: blur(8px);
+  backdrop-filter: blur(var(--lh-blur-sm, 8px));
+  -webkit-backdrop-filter: blur(var(--lh-blur-sm, 8px));
   cursor: grab;
   outline: none;
   touch-action: none;
@@ -3267,7 +3267,7 @@ html.lh-electron[data-lh-platform="darwin"] .lh-root .cm-status-bar {
   height: 32px;
   padding: 0;
   border: 1px solid transparent;
-  border-radius: 9999px;
+  border-radius: var(--lh-radius-pill, 9999px);
   background: var(--primary);
   color: var(--primary-foreground);
   cursor: pointer;
