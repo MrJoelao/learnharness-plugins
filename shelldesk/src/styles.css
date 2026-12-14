@@ -917,37 +917,24 @@
   color: var(--primary);
 }
 
-.lh-root .slp-open-terminal-btn {
-  position: absolute;
-  right: 16px;
-  bottom: 16px;
-  z-index: 20;
-  height: 32px;
-  padding: 0 12px;
-  background: var(--card);
-  border: 1px solid var(--border);
-  border-radius: 9999px;
-  color: var(--primary);
-  font-size: var(--text-sm, 12.5px);
-  font-family: var(--font-sans, sans-serif);
-  cursor: pointer;
-  display: inline-flex;
-  align-items: center;
-  gap: 8px;
-  transition: background-color 0.12s ease, border-color 0.15s ease, scale 0.15s cubic-bezier(0.16, 1, 0.3, 1);
+/* The pill shown while no terminal session is open: same box as the terminal pill. */
+.lh-root .slp-terminal-launcher {
+  padding: 0;
+  font: inherit;
+  color: inherit;
+  text-align: left;
 }
 
-.lh-root .slp-open-terminal-btn:hover {
-  background: var(--accent);
+.lh-root .slp-terminal-launcher:hover {
+  border-color: color-mix(in srgb, var(--foreground) 25%, var(--border));
 }
 
-.lh-root .slp-open-terminal-btn:active:not(:disabled):not([aria-disabled="true"]) {
+.lh-root .slp-terminal-launcher:active {
   scale: 0.97;
 }
 
-.lh-root .slp-open-terminal-btn:focus-visible {
-  outline: none;
-  border-color: color-mix(in srgb, var(--foreground) 25%, var(--border));
+.lh-root .slp-terminal-launcher .slp-tp-toolbar {
+  width: 100%;
 }
 
 
@@ -2850,14 +2837,14 @@ html.lh-electron[data-lh-platform="darwin"] .lh-root .cm-status-bar {
     transition: none;
   }
   .lh-root .slp-tp-btn,
-  .lh-root .slp-open-terminal-btn,
+  .lh-root .slp-terminal-launcher,
   .lh-root .slp-assistant-close,
   .lh-root .slp-pdf-open-btn,
   .lh-root .slp-pdf-tb-btn {
     transition: none;
   }
   .lh-root .slp-tp-btn:active,
-  .lh-root .slp-open-terminal-btn:active,
+  .lh-root .slp-terminal-launcher:active,
   .lh-root .slp-assistant-close:active,
   .lh-root .slp-pdf-open-btn:active,
   .lh-root .slp-pdf-tb-btn:active {

@@ -16,7 +16,7 @@ test("assistant drawer can close from its header and reopen beside the PDF actio
   assert.match(main, /assistantContainer\.className = "slp-assistant-area slp-assistant-drawer"/);
   assert.match(main, /createElement\("textarea"\)/);
   assert.match(main, /editor\.maxLength = 5_000/);
-  assert.match(main, /key: "terminalAutoHideSeconds"/);
+  assert.doesNotMatch(main, /terminalAutoHideSeconds/);
   assert.match(main, /key: "terminalEscapeBehavior"/);
   assert.doesNotMatch(assistant, /Contesto che verrà inviato/);
   assert.doesNotMatch(assistant, /L’assistente può solo spiegare e proporre/);

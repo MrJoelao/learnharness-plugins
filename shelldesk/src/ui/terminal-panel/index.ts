@@ -94,9 +94,7 @@ export function mountTerminalPanel(
   signal: AbortSignal,
   /** Optional container ID for Docker sessions. */
   containerId?: string,
-  /** Called when auto-hide removes the terminal launcher. */
-  onAutoHide?: () => void,
-  initialSettings: TerminalPanelSettings = { autoHideSeconds: 0, escapeBehavior: "terminal" },
+  initialSettings: TerminalPanelSettings = { escapeBehavior: "terminal" },
   existingSessionId?: SessionId,
   workspaceId?: string,
 ): TerminalPanelHandle {
@@ -120,7 +118,6 @@ export function mountTerminalPanel(
   let panelTransitionEnd: ((event: TransitionEvent) => void) | null = null;
   let fullscreenAnimationEnd: ((event: AnimationEvent) => void) | null = null;
   let panelTransitioning = false;
-  let autoHideTimer: ReturnType<typeof setTimeout> | null = null;
   let panelSettings = initialSettings;
 
   /* ---------------------------------------------------------------- */
@@ -677,12 +674,10 @@ export function mountTerminalPanel(
       updateToolbarButtons();
       bubbleButton.disabled = false;
       portal.appendChild(minimizedWrapper);
-      scheduleAutoHide();
     });
   }
 
   function restoreFromBubble(next: PanelState): void {
-    clearAutoHideTimer();
     cancelFullscreenAnimation();
     minimizedWrapper.remove();
     panelState = next;
@@ -724,22 +719,6 @@ export function mountTerminalPanel(
     if (fullscreenAnimationEnd) panel.removeEventListener("animationend", fullscreenAnimationEnd);
     fullscreenAnimationEnd = null;
     panel.classList.remove("slp-entering-fullscreen");
-  }
-
-  function scheduleAutoHide(): void {
-    clearAutoHideTimer();
-    if (panelSettings.autoHideSeconds <= 0 || !minimizedWrapper.isConnected) return;
-    autoHideTimer = setTimeout(() => {
-      autoHideTimer = null;
-      minimizedWrapper.remove();
-      onAutoHide?.();
-    }, panelSettings.autoHideSeconds * 1_000);
-  }
-
-  function clearAutoHideTimer(): void {
-    if (autoHideTimer === null) return;
-    clearTimeout(autoHideTimer);
-    autoHideTimer = null;
   }
 
   function clearPanelTransition(): void {
@@ -1002,7 +981,6 @@ export function mountTerminalPanel(
     disposed = true;
     closeRequested = closeSession;
     clearPanelTransition();
-    clearAutoHideTimer();
     clearBubbleHoldTimer();
     cancelFullscreenAnimation();
 
@@ -1064,7 +1042,6 @@ export function mountTerminalPanel(
     },
     updateSettings(settings) {
       panelSettings = settings;
-      scheduleAutoHide();
     },
     getTarget() {
       return !disposed && sessionStatus === "ready" && sessionId ? shellTarget : null;

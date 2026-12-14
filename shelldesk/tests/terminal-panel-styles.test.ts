@@ -48,6 +48,6 @@ test("minimized terminal bubble can move and restores from its current corner", 
   assert.match(panel, /data !== "\\u001b"/);
   assert.doesNotMatch(panel, /data\.includes\("\\u001b"\)/);
   assert.match(panel, /panelSettings\.escapeBehavior === "terminal"/);
-  assert.match(panel, /scheduleAutoHide\(\)/);
+  assert.doesNotMatch(panel, /autoHide/i);
   assert.match(panel, /canHandleEscape\(now, lastEscapeAt\)/);
 });

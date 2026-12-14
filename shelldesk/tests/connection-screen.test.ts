@@ -77,6 +77,7 @@ test("a failed disconnect reports it and leaves the workspace usable", async () 
   const disconnect = main.match(/function handleDisconnect\([\s\S]*?\n      \}\n/)?.[0] ?? "";
 
   assert.match(disconnect, /connectionAttempt = new AbortController\(\);\s*showWorkspaceError\("Impossibile disconnettersi\./);
-  // The error hides "Apri Terminale"; dismissing it must bring the button back.
-  assert.match(main, /onClick: \(\) => \{\s*clearWorkspaceError\(\);\s*if \(!terminalPanel\) showOpenTerminalButton\(\);/);
+  // The error hides the terminal launcher pill; dismissing it must bring the pill back.
+  assert.match(main, /onClick: \(\) => \{\s*clearWorkspaceError\(\);\s*if \(!terminalPanel\) showTerminalLauncher\(\);/);
+  assert.doesNotMatch(main, /slp-open-terminal-btn/);
 });
