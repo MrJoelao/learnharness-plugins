@@ -25,11 +25,11 @@ test("minimized terminal bubble can move and restores from its current corner", 
   assert.match(styles, /\.lh-root \.slp-terminal-minimized\s*\{[^}]*top:\s*var\(--slp-bubble-y/);
   assert.match(styles, /\.lh-root \.slp-terminal-panel\[data-state="minimizing"\]\s*\{[^}]*left:\s*var\(--slp-bubble-x/);
   assert.match(styles, /\.lh-root \.slp-terminal-panel\[data-state="restoring"\]\s*\{[^}]*top:\s*var\(--slp-bubble-y/);
-  assert.match(styles, /\.lh-root \.slp-terminal-bubble\s*\{[^}]*width:\s*44px;[^}]*height:\s*44px;[^}]*border-radius:\s*9999px;/s);
+  assert.match(styles, /\.lh-root \.slp-terminal-bubble\s*\{[^}]*width:\s*44px;[^}]*height:\s*44px;[^}]*border-radius:\s*var\(--lh-radius-pill, 9999px\);/s);
   assert.match(styles, /@keyframes slp-terminal-bubble-enter/);
   assert.match(styles, /width 0\.24s cubic-bezier\(0\.16, 1, 0\.3, 1\)/);
   assert.match(styles, /animation: slp-terminal-bubble-enter 0\.18s/);
-  assert.match(styles, /\.lh-root \.slp-terminal-panel\[data-state="minimizing"\]\s*\{[^}]*width:\s*44px;[^}]*border-radius:\s*22px;/s);
+  assert.match(styles, /\.lh-root \.slp-terminal-panel\[data-state="minimizing"\]\s*\{[^}]*width:\s*44px;[^}]*border-radius:\s*var\(--lh-radius-pill, 22px\);/s);
   assert.doesNotMatch(styles, /\.lh-root \.slp-terminal-panel\[data-state="minimizing"\]\s*\{[^}]*opacity:\s*0;/s);
   assert.match(styles, /\.lh-root \.slp-terminal-panel\[data-state="restoring"\]\s*\{/);
   const minimizeTransition = panel.match(/panel\.setAttribute\("data-state", "minimizing"\);([\s\S]*?)watchPanelTransition/)?.[1] ?? "";
@@ -48,6 +48,6 @@ test("minimized terminal bubble can move and restores from its current corner", 
   assert.match(panel, /data !== "\\u001b"/);
   assert.doesNotMatch(panel, /data\.includes\("\\u001b"\)/);
   assert.match(panel, /panelSettings\.escapeBehavior === "terminal"/);
-  assert.match(panel, /scheduleAutoHide\(\)/);
+  assert.doesNotMatch(panel, /autoHide/i);
   assert.match(panel, /canHandleEscape\(now, lastEscapeAt\)/);
 });

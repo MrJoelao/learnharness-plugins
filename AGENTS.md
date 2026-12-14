@@ -90,7 +90,7 @@ Never invent random `font-size` pixel values. Use the declared ladder:
 **Never use hardcoded hex values** in plugin code:
 - `--background`: Primary canvas/viewport surface (`#141414` in dark).
 - `--card`: Raised containers, panels, toolbars (`#1C1C1C` in dark).
-- `--border`: Clean edges and dividers (`#434343` in dark).
+- `--border`: Clean edges and dividers (`color-mix(in oklab, var(--foreground) 12%, transparent)` by default; a user-set custom border colour in Settings overrides it). Use plain `var(--border)` for resting lines; do not mix it again at a percentage.
 - `--accent`: Hover surface (`#2A2A2A` in dark).
 - `--primary`: Off-white on dark, dark on light (`#E6E6E6` in dark).
 - `--primary-foreground`: Contrast text on primary (`#141414` in dark).

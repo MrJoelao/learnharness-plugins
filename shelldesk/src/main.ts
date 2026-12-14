@@ -4,6 +4,7 @@ import type { ContainerInfo } from "./types/connection.ts";
 import { mountConnectionManagerScreen } from "./ui/connection-manager/index.ts";
 import { mountConnectionStatusBar } from "./ui/connection-manager/status-bar.ts";
 import { mountTerminalPanel } from "./ui/terminal-panel/index.ts";
+import { mountTerminalLauncher, type TerminalLauncherHandle } from "./ui/terminal-panel/launcher.ts";
 import type { TerminalPanelHandle } from "./ui/terminal-panel/index.ts";
 import type { ListSessionsResult, SessionId, TerminalSession } from "./types/terminal.ts";
 import { pickSessions } from "./core/terminal-reattach.ts";
@@ -246,7 +247,7 @@ export function activate(ctx: PluginFrontendContext): () => void {
       let lastPdfState: PdfWorkspaceSavedState = { tabs: [], activeName: null };
       let pdfUnsubscribe: (() => void) | null = null;
       let pdfContainerRef: HTMLElement | null = null;
-      let terminalButton: HTMLButtonElement | null = null;
+      let terminalLauncher: TerminalLauncherHandle | null = null;
       let workspaceErrorDismiss: { dispose: () => void } | null = null;
       let workspaceErrorText = "";
       let persistTimer: ReturnType<typeof setTimeout> | null = null;
@@ -360,7 +361,7 @@ export function activate(ctx: PluginFrontendContext): () => void {
         pdfUnsubscribe?.();
         pdfUnsubscribe = null;
         pdfContainerRef = null;
-        terminalButton = null;
+        hideTerminalLauncher();
 
         // Tear down previous PDF workspace if switching away from connected state
         if (pdfAbortForwarder) context.signal.removeEventListener("abort", pdfAbortForwarder);
@@ -397,7 +398,7 @@ export function activate(ctx: PluginFrontendContext): () => void {
           assistantOpenButton.setAttribute("aria-label", "Apri assistente AI");
           assistantOpenButton.setAttribute("aria-expanded", String(assistantOpen));
           assistantOpenButton.title = "Apri assistente AI";
-          assistantOpenButton.innerHTML = '<svg width="14" height="14" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><rect x="3" y="4" width="18" height="16" rx="2"/><path d="M15 4v16"/><path d="m10 9-3 3 3 3"/></svg>';
+          assistantOpenButton.innerHTML = '<svg width="14" height="14" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.75" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><rect x="3" y="4" width="18" height="16" rx="2"/><path d="M15 4v16"/><path d="m10 9-3 3 3 3"/></svg>';
           assistantToggleButton = assistantOpenButton;
 
           pdfWorkspaceAc = new AbortController();
@@ -485,8 +486,7 @@ export function activate(ctx: PluginFrontendContext): () => void {
             assistantWidth = width;
             persistWorkspaceState();
           }, pdfWorkspaceAc.signal);
-          // Show open-terminal button as a floating action if terminal is not yet open
-          if (!terminalPanel) showOpenTerminalButton();
+          if (!terminalPanel) showTerminalLauncher();
         }
       }
 
@@ -551,8 +551,8 @@ export function activate(ctx: PluginFrontendContext): () => void {
       ): Promise<void> {
         return launchOnce(attemptSignal, async () => {
           await openTerminal(conn, attemptSignal, disconnectOnPickerCancel);
-          // The button was removed by the click, also when the picker was then cancelled.
-          if (!terminalPanel && !attemptSignal.aborted && !context.signal.aborted) showOpenTerminalButton();
+          // The launcher was removed by the click, also when the picker was then cancelled.
+          if (!terminalPanel && !attemptSignal.aborted && !context.signal.aborted) showTerminalLauncher();
         });
       }
 
@@ -612,7 +612,6 @@ export function activate(ctx: PluginFrontendContext): () => void {
           conn,
           context.signal,
           containerId,
-          showOpenTerminalButton,
           terminalPanelSettings,
           attach?.id,
           context.workspace.id,
@@ -620,8 +619,7 @@ export function activate(ctx: PluginFrontendContext): () => void {
         unsubscribeEpisodes?.();
         unsubscribeEpisodes = terminalPanel.onEpisodesChange(notifyContextListeners);
         notifyContextListeners();
-        terminalButton?.remove();
-        terminalButton = null;
+        hideTerminalLauncher();
       }
 
       function clearWorkspaceError(): void {
@@ -631,26 +629,24 @@ export function activate(ctx: PluginFrontendContext): () => void {
         workspaceArea.querySelector(".slp-workspace-error")?.remove();
       }
 
-      function showOpenTerminalButton(): void {
-        if (!pdfContainerRef || terminalButton || !activeConn || workspaceErrorText) return;
-        const openTermBtn = document.createElement("button");
-        openTermBtn.type = "button";
-        openTermBtn.className = "slp-open-terminal-btn lh-no-drag";
-        openTermBtn.innerHTML = `<svg width="14" height="14" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><polyline points="4 17 10 11 4 5"/><line x1="12" y1="19" x2="20" y2="19"/></svg> Apri Terminale`;
-        pdfContainerRef.appendChild(openTermBtn);
-        terminalButton = openTermBtn;
-        openTermBtn.addEventListener("click", () => {
+      /** The terminal pill shown while no session is open; clicking it opens one. */
+      function showTerminalLauncher(): void {
+        if (!pdfContainerRef || terminalLauncher || !activeConn || workspaceErrorText) return;
+        terminalLauncher = mountTerminalLauncher(root, () => {
           clearWorkspaceError();
+          hideTerminalLauncher();
           if (terminalPanel) terminalPanel.open();
           else if (activeConn) void launchTerminal(activeConn);
-          openTermBtn.remove();
-          terminalButton = null;
-        });
+        }, context.signal);
+      }
+
+      function hideTerminalLauncher(): void {
+        terminalLauncher?.dispose();
+        terminalLauncher = null;
       }
 
       function showWorkspaceError(message: string): void {
-        terminalButton?.remove();
-        terminalButton = null;
+        hideTerminalLauncher();
         workspaceErrorText = message;
         let errEl = workspaceArea.querySelector<HTMLElement>(".slp-workspace-error");
         if (!errEl) {
@@ -665,14 +661,14 @@ export function activate(ctx: PluginFrontendContext): () => void {
           workspaceArea.appendChild(errEl);
           workspaceErrorDismiss = ctx.ui.mountButton(dismissHost, {
             label: "Chiudi errore",
-            icon: '<svg width="14" height="14" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="m18 6-12 12M6 6l12 12"/></svg>',
+            icon: '<svg width="14" height="14" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.75" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="m18 6-12 12M6 6l12 12"/></svg>',
             iconOnly: true,
             variant: "ghost",
             size: "icon-xs",
             title: "Chiudi errore",
             onClick: () => {
               clearWorkspaceError();
-              if (!terminalPanel) showOpenTerminalButton();
+              if (!terminalPanel) showTerminalLauncher();
             },
           }, { signal: context.signal });
         }
@@ -800,17 +796,6 @@ function createSettingsRows(
       value: assistant.pedagogicalMode,
       options: ASSISTANT_PEDAGOGICAL_MODES.map((mode) => ({ value: mode.value, label: mode.label })),
       onChange: (value) => saveAssistant({ ...assistant, pedagogicalMode: normalizeAssistantPedagogicalMode(value) }),
-    },
-    {
-      key: "terminalAutoHideSeconds",
-      type: "number",
-      label: "Autoscomparsa della pillola terminale",
-      description: "Secondi prima che la bolla in basso a destra scompaia. Usa 0 per disattivare.",
-      value: terminal.autoHideSeconds,
-      min: 0,
-      max: 600,
-      step: 5,
-      onChange: (value) => saveTerminal({ ...terminal, autoHideSeconds: value }),
     },
     {
       key: "terminalEscapeBehavior",

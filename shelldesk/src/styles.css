@@ -7,6 +7,17 @@
 /* ------------------------------------------------------------------ */
 /* Workspace root                                                       */
 /* ------------------------------------------------------------------ */
+/* Viewport height for use inside var()/calc(), where a vh-then-dvh line pair cannot fall back. */
+.lh-root {
+  --slp-vh: 100vh;
+}
+
+@supports (height: 100dvh) {
+  .lh-root {
+    --slp-vh: 100dvh;
+  }
+}
+
 .lh-root.shelldesk-root {
   position: relative;
   display: flex;
@@ -14,7 +25,9 @@
   flex: 1 1 0;
   min-width: 0;
   min-height: 0;
+  height: 100vh;
   height: 100dvh;
+  min-height: 100vh;
   min-height: 100dvh;
   overflow: hidden;
 }
@@ -90,10 +103,10 @@
  */
 
 .lh-root .slp-terminal-panel {
-  --slp-panel-radius: 14px;
+  --slp-panel-radius: var(--lh-radius-xl, 14px);
   --slp-panel-bg: color-mix(in srgb, var(--card) 95%, transparent);
   --slp-panel-border: 1px solid var(--border);
-  --slp-panel-shadow: 0 8px 32px rgba(0, 0, 0, 0.35), 0 2px 8px rgba(0, 0, 0, 0.2);
+  --slp-panel-shadow: var(--lh-shadow-2xl, 0 8px 32px rgba(0, 0, 0, 0.35), 0 2px 8px rgba(0, 0, 0, 0.2));
 
   position: fixed;
   bottom: 24px;
@@ -105,8 +118,8 @@
   border: var(--slp-panel-border);
   border-radius: var(--slp-panel-radius);
   box-shadow: var(--slp-panel-shadow);
-  backdrop-filter: blur(16px);
-  -webkit-backdrop-filter: blur(16px);
+  backdrop-filter: blur(var(--lh-blur-lg, 16px));
+  -webkit-backdrop-filter: blur(var(--lh-blur-lg, 16px));
   display: flex;
   flex-direction: column;
   overflow: hidden;
@@ -145,7 +158,7 @@
 /* Expanded state: floating window */
 .lh-root .slp-terminal-panel[data-state="expanded"] {
   width: min(640px, calc(var(--slp-workspace-width, 100vw) - 48px));
-  height: min(400px, calc(var(--slp-workspace-height, 100dvh) - 48px));
+  height: min(400px, calc(var(--slp-workspace-height, var(--slp-vh)) - 48px));
   bottom: 24px;
   left: var(--slp-workspace-center-x, 50vw);
   right: auto;
@@ -160,10 +173,10 @@
   height: 44px;
   left: var(--slp-bubble-x, calc(100vw - 42px));
   right: auto;
-  top: var(--slp-bubble-y, calc(100dvh - 42px));
+  top: var(--slp-bubble-y, calc(var(--slp-vh) - 42px));
   bottom: auto;
   transform: translate(-50%, -50%);
-  border-radius: 22px;
+  border-radius: var(--lh-radius-pill, 22px);
   background: color-mix(in srgb, var(--card) 92%, transparent);
   box-shadow: var(--lh-shadow-lg, 0 8px 24px -8px rgba(0, 0, 0, 0.25));
   pointer-events: none;
@@ -179,10 +192,10 @@
   height: 44px;
   left: var(--slp-bubble-x, calc(100vw - 42px));
   right: auto;
-  top: var(--slp-bubble-y, calc(100dvh - 42px));
+  top: var(--slp-bubble-y, calc(var(--slp-vh) - 42px));
   bottom: auto;
   transform: translate(-50%, -50%);
-  border-radius: 22px;
+  border-radius: var(--lh-radius-pill, 22px);
   background: color-mix(in srgb, var(--card) 92%, transparent);
   box-shadow: var(--lh-shadow-lg, 0 8px 24px -8px rgba(0, 0, 0, 0.25));
   opacity: 0.92;
@@ -198,7 +211,7 @@
 .lh-root .slp-terminal-minimized {
   position: fixed;
   left: var(--slp-bubble-x, calc(100vw - 42px));
-  top: var(--slp-bubble-y, calc(100dvh - 42px));
+  top: var(--slp-bubble-y, calc(var(--slp-vh) - 42px));
   right: auto;
   bottom: auto;
   z-index: 40;
@@ -226,12 +239,12 @@
   height: 44px;
   padding: 0;
   border: 1px solid var(--border);
-  border-radius: 9999px;
+  border-radius: var(--lh-radius-pill, 9999px);
   background: color-mix(in srgb, var(--card) 92%, transparent);
   color: var(--muted-foreground);
   box-shadow: var(--lh-shadow-lg, 0 8px 24px -8px rgba(0, 0, 0, 0.25));
-  backdrop-filter: blur(8px);
-  -webkit-backdrop-filter: blur(8px);
+  backdrop-filter: blur(var(--lh-blur-sm, 8px));
+  -webkit-backdrop-filter: blur(var(--lh-blur-sm, 8px));
   cursor: grab;
   outline: none;
   touch-action: none;
@@ -285,7 +298,7 @@
   bottom: auto;
   transform: none;
   width: var(--slp-workspace-width, 100vw);
-  height: var(--slp-workspace-height, 100dvh);
+  height: var(--slp-workspace-height, var(--slp-vh));
   border-radius: 0;
   box-shadow: none;
   cursor: default;
@@ -305,7 +318,7 @@
     top: var(--slp-workspace-top, 0px);
     left: var(--slp-workspace-left, 0px);
     width: var(--slp-workspace-width, 100vw);
-    height: var(--slp-workspace-height, 100dvh);
+    height: var(--slp-workspace-height, var(--slp-vh));
     border-radius: 0;
     box-shadow: none;
   }
@@ -751,6 +764,7 @@
 
 .lh-root .slp-container-list {
   max-height: min(56vh, 320px);
+  max-height: min(56dvh, 320px);
   min-width: 0;
   display: flex;
   flex-direction: column;
@@ -917,37 +931,24 @@
   color: var(--primary);
 }
 
-.lh-root .slp-open-terminal-btn {
-  position: absolute;
-  right: 16px;
-  bottom: 16px;
-  z-index: 20;
-  height: 32px;
-  padding: 0 12px;
-  background: var(--card);
-  border: 1px solid var(--border);
-  border-radius: 9999px;
-  color: var(--primary);
-  font-size: var(--text-sm, 12.5px);
-  font-family: var(--font-sans, sans-serif);
-  cursor: pointer;
-  display: inline-flex;
-  align-items: center;
-  gap: 8px;
-  transition: background-color 0.12s ease, border-color 0.15s ease, scale 0.15s cubic-bezier(0.16, 1, 0.3, 1);
+/* The pill shown while no terminal session is open: same box as the terminal pill. */
+.lh-root .slp-terminal-launcher {
+  padding: 0;
+  font: inherit;
+  color: inherit;
+  text-align: left;
 }
 
-.lh-root .slp-open-terminal-btn:hover {
-  background: var(--accent);
+.lh-root .slp-terminal-launcher:hover {
+  border-color: color-mix(in srgb, var(--foreground) 25%, var(--border));
 }
 
-.lh-root .slp-open-terminal-btn:active:not(:disabled):not([aria-disabled="true"]) {
+.lh-root .slp-terminal-launcher:active {
   scale: 0.97;
 }
 
-.lh-root .slp-open-terminal-btn:focus-visible {
-  outline: none;
-  border-color: color-mix(in srgb, var(--foreground) 25%, var(--border));
+.lh-root .slp-terminal-launcher .slp-tp-toolbar {
+  width: 100%;
 }
 
 
@@ -1003,7 +1004,7 @@
   max-width: 220px;
   height: 40px;
   overflow: hidden;
-  border: 1px solid color-mix(in srgb, var(--border) 55%, transparent);
+  border: 1px solid var(--border);
   border-radius: var(--radius-md, 8px) var(--radius-md, 8px) 0 0;
   background: color-mix(in srgb, var(--background) 55%, var(--card));
   transition: background 150ms ease, color 150ms ease, border-color 150ms ease;
@@ -1016,7 +1017,6 @@
 
 .lh-root .slp-pdf-tab-item--active {
   height: 40px;
-  border-color: color-mix(in srgb, var(--border) 70%, transparent);
   background: var(--background);
   color: var(--primary);
 }
@@ -2175,7 +2175,7 @@
   margin-left: auto;
   margin-right: auto;
   padding: 4px 12px 12px;
-  border-top: 1px solid color-mix(in srgb, var(--border) 45%, transparent);
+  border-top: 1px solid var(--border);
   box-sizing: border-box;
   flex-shrink: 0;
 }
@@ -2416,7 +2416,6 @@
   height: 40px;
   padding: 0 8px;
   background: var(--card);
-  border-bottom-color: color-mix(in srgb, var(--border) 70%, transparent);
 }
 
 .lh-root .slp-pdf-tablist {
@@ -2425,6 +2424,35 @@
   padding: 0 4px;
   scroll-behavior: smooth;
   transition: gap 180ms ease;
+}
+
+/* Overflow-only edge fade: the PDF workspace toggles .is-overflowing on the tab bar and list. */
+.lh-root .slp-pdf-tabbar.is-overflowing,
+.lh-root .slp-pdf-tablist.is-overflowing {
+  -webkit-mask-image: linear-gradient(90deg, transparent, black 16px, black calc(100% - 16px), transparent);
+  mask-image: linear-gradient(90deg, transparent, black 16px, black calc(100% - 16px), transparent);
+}
+
+/* Icon swaps: swapIcon() adds .slp-icon-swap to a changed glyph until its animation ends. */
+.lh-root .slp-icon-swap {
+  animation: slp-icon-swap 180ms cubic-bezier(0.2, 0.8, 0.2, 1);
+}
+
+@keyframes slp-icon-swap {
+  from {
+    filter: blur(4px);
+    opacity: 0;
+  }
+  to {
+    filter: blur(0);
+    opacity: 1;
+  }
+}
+
+@media (prefers-reduced-motion: reduce) {
+  .lh-root .slp-icon-swap {
+    animation: none;
+  }
 }
 
 .lh-root .slp-pdf-tab-item {
@@ -2439,7 +2467,7 @@
   height: 40px;
   margin-inline-start: 0;
   overflow: hidden;
-  border: 1px solid color-mix(in srgb, var(--border) 55%, transparent);
+  border: 1px solid var(--border);
   border-radius: var(--radius-md, 8px) var(--radius-md, 8px) 0 0;
   background: color-mix(in srgb, var(--background) 55%, var(--card));
   transition: flex-basis 180ms ease, margin-inline-start 180ms ease, background 150ms ease, color 150ms ease, border-color 150ms ease;
@@ -2459,7 +2487,6 @@
 .lh-root .slp-pdf-tab-item--active:focus-within {
   z-index: 4;
   height: 40px;
-  border-color: color-mix(in srgb, var(--border) 70%, transparent);
   background: var(--background);
 }
 
@@ -2532,13 +2559,11 @@
   height: 40px;
   padding: 0 12px;
   background: var(--card);
-  border-bottom-color: color-mix(in srgb, var(--border) 70%, transparent);
 }
 
 .lh-root .slp-pdf-page-input,
 .lh-root .slp-pdf-zoom-select,
 .lh-root .slp-pdf-search {
-  border-color: color-mix(in srgb, var(--border) 72%, transparent);
   border-radius: var(--radius-md, 8px);
 }
 
@@ -2850,14 +2875,14 @@ html.lh-electron[data-lh-platform="darwin"] .lh-root .cm-status-bar {
     transition: none;
   }
   .lh-root .slp-tp-btn,
-  .lh-root .slp-open-terminal-btn,
+  .lh-root .slp-terminal-launcher,
   .lh-root .slp-assistant-close,
   .lh-root .slp-pdf-open-btn,
   .lh-root .slp-pdf-tb-btn {
     transition: none;
   }
   .lh-root .slp-tp-btn:active,
-  .lh-root .slp-open-terminal-btn:active,
+  .lh-root .slp-terminal-launcher:active,
   .lh-root .slp-assistant-close:active,
   .lh-root .slp-pdf-open-btn:active,
   .lh-root .slp-pdf-tb-btn:active {
@@ -2950,6 +2975,7 @@ html.lh-electron[data-lh-platform="darwin"] .lh-root .cm-status-bar {
   flex-direction: column;
   gap: 8px;
   max-height: min(320px, 50vh);
+  max-height: min(320px, 50dvh);
   padding: 12px;
   box-sizing: border-box;
   overflow: auto;
@@ -3267,7 +3293,7 @@ html.lh-electron[data-lh-platform="darwin"] .lh-root .cm-status-bar {
   height: 32px;
   padding: 0;
   border: 1px solid transparent;
-  border-radius: 9999px;
+  border-radius: var(--lh-radius-pill, 9999px);
   background: var(--primary);
   color: var(--primary-foreground);
   cursor: pointer;
