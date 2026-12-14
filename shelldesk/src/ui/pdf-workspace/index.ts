@@ -18,6 +18,7 @@ import type { PluginFrontendContext } from "learnharness-plugin-api";
 import { mountFullscreenPortal } from "../fullscreen-portal.ts";
 import { mountDocumentEditor, type DocumentEditorHandle } from "../document-editor.ts";
 import { confirmAction } from "../confirm-action.ts";
+import { swapIcon } from "../icon-swap.ts";
 import {
   clearCachedPdfs,
   deleteCachedPdf,
@@ -159,15 +160,24 @@ export function mountPdfWorkspace(
       tabList.style.removeProperty("--slp-pdf-tab-width");
       tabList.style.removeProperty("--slp-pdf-tab-gap");
       tabList.style.removeProperty("--slp-pdf-tab-overlap");
-      return;
+    } else {
+      const activeIndex = [...tabList.children].findIndex((item) => item.classList.contains("slp-pdf-tab-item--active"));
+      const { paddingLeft, paddingRight } = getComputedStyle(tabList);
+      const contentWidth = tabList.clientWidth - parseFloat(paddingLeft) - parseFloat(paddingRight);
+      const layout = calculateTabLayout(contentWidth, count, activeIndex);
+      tabList.style.setProperty("--slp-pdf-tab-width", `${layout.width}px`);
+      tabList.style.setProperty("--slp-pdf-tab-gap", `${layout.gap}px`);
+      tabList.style.setProperty("--slp-pdf-tab-overlap", `${-layout.overlap}px`);
     }
-    const activeIndex = [...tabList.children].findIndex((item) => item.classList.contains("slp-pdf-tab-item--active"));
-    const layout = calculateTabLayout(tabList.clientWidth, count, activeIndex);
-    tabList.style.setProperty("--slp-pdf-tab-width", `${layout.width}px`);
-    tabList.style.setProperty("--slp-pdf-tab-gap", `${layout.gap}px`);
-    tabList.style.setProperty("--slp-pdf-tab-overlap", `${-layout.overlap}px`);
+    syncTabOverflow();
   }
+  function syncTabOverflow(): void {
+    for (const el of [tabBar, tabList]) el.classList.toggle("is-overflowing", el.scrollWidth > el.clientWidth);
+  }
+  // Tab width, margin and gap are transitioned, so the measurement above can be stale.
+  tabList.addEventListener("transitionend", syncTabOverflow, { signal });
   const tabLayoutObserver = new ResizeObserver(syncTabLayout);
+  tabLayoutObserver.observe(tabBar);
   tabLayoutObserver.observe(tabList);
 
   const openBtn = document.createElement("button");
@@ -175,7 +185,7 @@ export function mountPdfWorkspace(
   openBtn.className = "slp-pdf-open-btn lh-no-drag";
   openBtn.setAttribute("aria-label", "Apri file");
   openBtn.title = "Apri file";
-  openBtn.innerHTML = `<svg width="14" height="14" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M14 2H6a2 2 0 0 0-2 2v16a2 2 0 0 0 2 2h12a2 2 0 0 0 2-2V8z"/><polyline points="14 2 14 8 20 8"/><line x1="12" y1="11" x2="12" y2="17"/><line x1="9" y1="14" x2="15" y2="14"/></svg>`;
+  openBtn.innerHTML = `<svg width="14" height="14" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.75" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M14 2H6a2 2 0 0 0-2 2v16a2 2 0 0 0 2 2h12a2 2 0 0 0 2-2V8z"/><polyline points="14 2 14 8 20 8"/><line x1="12" y1="11" x2="12" y2="17"/><line x1="9" y1="14" x2="15" y2="14"/></svg>`;
   tabBar.appendChild(openBtn);
   if (tabBarAction) tabBar.appendChild(tabBarAction);
 
@@ -191,7 +201,7 @@ export function mountPdfWorkspace(
   textToolbarLabel.className = "slp-text-toolbar-label";
   textToolbarLabel.textContent = "File di testo · UTF-8";
   const textFullscreenBtn = makeTbBtn(
-    '<svg width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M8 3H5a2 2 0 0 0-2 2v3m13-5h3a2 2 0 0 1 2 2v3M3 16v3a2 2 0 0 0 2 2h3m13-5v3a2 2 0 0 1-2 2h-3"/></svg>',
+    '<svg width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.75" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M8 3H5a2 2 0 0 0-2 2v3m13-5h3a2 2 0 0 1 2 2v3M3 16v3a2 2 0 0 0 2 2h3m13-5v3a2 2 0 0 1-2 2h-3"/></svg>',
     "Apri file a tutto schermo",
   );
   const textToolbarActions = document.createElement("div");
@@ -217,7 +227,7 @@ export function mountPdfWorkspace(
   root.appendChild(fileNotice);
   const dismissNoticeHandle = ctx.ui.mountButton(dismissNoticeHost, {
     label: "Chiudi avviso",
-    icon: '<svg width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="m18 6-12 12M6 6l12 12"/></svg>',
+    icon: '<svg width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.75" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="m18 6-12 12M6 6l12 12"/></svg>',
     iconOnly: true,
     variant: "ghost",
     size: "icon-xs",
@@ -227,7 +237,7 @@ export function mountPdfWorkspace(
 
   /* Page navigation */
   const prevBtn = makeTbBtn(
-    '<svg width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="m15 18-6-6 6-6"/></svg>',
+    '<svg width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.75" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="m15 18-6-6 6-6"/></svg>',
     "Pagina precedente",
   );
   const pageInput = document.createElement("input");
@@ -239,13 +249,13 @@ export function mountPdfWorkspace(
   ofLabel.className = "slp-pdf-of-label";
   ofLabel.textContent = "/ —";
   const nextBtn = makeTbBtn(
-    '<svg width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="m9 18 6-6-6-6"/></svg>',
+    '<svg width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.75" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="m9 18 6-6-6-6"/></svg>',
     "Pagina successiva",
   );
 
   /* Zoom */
   const zoomOutBtn = makeTbBtn(
-    '<svg width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><circle cx="11" cy="11" r="7"/><path d="m20 20-4-4m-8-5h6"/></svg>',
+    '<svg width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.75" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><circle cx="11" cy="11" r="7"/><path d="m20 20-4-4m-8-5h6"/></svg>',
     "Riduci zoom",
   );
   const zoomSelect = document.createElement("select");
@@ -258,15 +268,15 @@ export function mountPdfWorkspace(
     zoomSelect.appendChild(opt);
   }
   const zoomInBtn = makeTbBtn(
-    '<svg width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><circle cx="11" cy="11" r="7"/><path d="m20 20-4-4m-8-5h6m-3-3v6"/></svg>',
+    '<svg width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.75" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><circle cx="11" cy="11" r="7"/><path d="m20 20-4-4m-8-5h6m-3-3v6"/></svg>',
     "Aumenta zoom",
   );
   const fitWidthBtn = makeTbBtn(
-    '<svg width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M4 7h16M4 17h16M8 4 4 7l4 3m8 4 4 3-4 3"/></svg>',
+    '<svg width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.75" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M4 7h16M4 17h16M8 4 4 7l4 3m8 4 4 3-4 3"/></svg>',
     "Adatta larghezza",
   );
   const fullscreenBtn = makeTbBtn(
-    '<svg width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M8 3H5a2 2 0 0 0-2 2v3m13-5h3a2 2 0 0 1 2 2v3M3 16v3a2 2 0 0 0 2 2h3m13-5v3a2 2 0 0 1-2 2h-3"/></svg>',
+    '<svg width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.75" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M8 3H5a2 2 0 0 0-2 2v3m13-5h3a2 2 0 0 1 2 2v3M3 16v3a2 2 0 0 0 2 2h3m13-5v3a2 2 0 0 1-2 2h-3"/></svg>',
     "Apri PDF a tutto schermo",
   );
   fullscreenBtn.setAttribute("aria-disabled", "true");
@@ -282,14 +292,14 @@ export function mountPdfWorkspace(
     toolbar.appendChild(el);
   }
   const fullscreenPortal = mountFullscreenPortal(root, "slp-pdf-fullscreen", signal, (isFullscreen) => {
-    const exitIcon = '<svg width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M8 3v5H3m13-5v5h5M3 16h5v5m13-5h-5v5"/></svg>';
-    const enterIcon = '<svg width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M8 3H5a2 2 0 0 0-2 2v3m13-5h3a2 2 0 0 1 2 2v3M3 16v3a2 2 0 0 0 2 2h3m13-5v3a2 2 0 0 1-2 2h-3"/></svg>';
+    const exitIcon = '<svg width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.75" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M8 3v5H3m13-5v5h5M3 16h5v5m13-5h-5v5"/></svg>';
+    const enterIcon = '<svg width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.75" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M8 3H5a2 2 0 0 0-2 2v3m13-5h3a2 2 0 0 1 2 2v3M3 16v3a2 2 0 0 0 2 2h3m13-5v3a2 2 0 0 1-2 2h-3"/></svg>';
     const title = isFullscreen ? "Esci da tutto schermo" : "Apri tutto a schermo intero";
     for (const button of [fullscreenBtn, textFullscreenBtn]) {
       button.title = title;
       button.setAttribute("aria-label", title);
       button.setAttribute("aria-pressed", String(isFullscreen));
-      button.innerHTML = isFullscreen ? exitIcon : enterIcon;
+      swapIcon(button, isFullscreen ? exitIcon : enterIcon);
     }
   });
   const toggleFullscreen = () => fullscreenPortal.setFullscreen(!fullscreenPortal.isFullscreen());

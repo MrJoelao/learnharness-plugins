@@ -25,6 +25,7 @@ import type {
 } from "../../types/terminal.ts";
 import { TOPIC_TERM_DATA, TOPIC_TERM_STATUS } from "../../types/terminal.ts";
 import { createSessionFeed } from "../../core/terminal-reattach.ts";
+import { swapIcon } from "../icon-swap.ts";
 import { canHandleEscape, nextEscapePanelState } from "../../core/terminal-panel-state.ts";
 import { validateInsertableCommand } from "../../core/assistant-actions.ts";
 import { terminalTargetKey, type TerminalTarget } from "../../core/terminal-target.ts";
@@ -55,11 +56,11 @@ type FitAddon = import("@xterm/addon-fit").FitAddon;
 /* Icons                                                                */
 /* ------------------------------------------------------------------ */
 
-const ICON_MINIMIZE = `<svg width="12" height="12" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><line x1="5" y1="12" x2="19" y2="12"/></svg>`;
-const ICON_EXPAND = `<svg width="12" height="12" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><rect x="3" y="3" width="18" height="18" rx="2"/></svg>`;
-const ICON_RESTORE = `<svg width="12" height="12" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><rect x="6" y="6" width="12" height="12" rx="1"/><path d="M4 12V4h8"/></svg>`;
-const ICON_CLOSE = `<svg width="12" height="12" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><line x1="18" y1="6" x2="6" y2="18"/><line x1="6" y1="6" x2="18" y2="18"/></svg>`;
-const ICON_TERMINAL = `<svg width="14" height="14" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><polyline points="4 17 10 11 4 5"/><line x1="12" y1="19" x2="20" y2="19"/></svg>`;
+const ICON_MINIMIZE = `<svg width="12" height="12" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.75" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><line x1="5" y1="12" x2="19" y2="12"/></svg>`;
+const ICON_EXPAND = `<svg width="12" height="12" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.75" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><rect x="3" y="3" width="18" height="18" rx="2"/></svg>`;
+const ICON_RESTORE = `<svg width="12" height="12" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.75" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><rect x="6" y="6" width="12" height="12" rx="1"/><path d="M4 12V4h8"/></svg>`;
+const ICON_CLOSE = `<svg width="12" height="12" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.75" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><line x1="18" y1="6" x2="6" y2="18"/><line x1="6" y1="6" x2="18" y2="18"/></svg>`;
+const ICON_TERMINAL = `<svg width="14" height="14" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.75" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><polyline points="4 17 10 11 4 5"/><line x1="12" y1="19" x2="20" y2="19"/></svg>`;
 
 /* ------------------------------------------------------------------ */
 /* Floating panel component                                             */
@@ -749,6 +750,13 @@ export function mountTerminalPanel(
   };
   window.addEventListener("keydown", handleEscapeKeyDown, { signal });
 
+  function setExpandGlyph(glyph: "expand" | "restore", svg: string): void {
+    // The button is created with the expand glyph.
+    if ((btnExpand.dataset.glyph ?? "expand") === glyph) return;
+    btnExpand.dataset.glyph = glyph;
+    swapIcon(btnExpand, svg);
+  }
+
   function updateToolbarButtons(): void {
     switch (panelState) {
       case "pill":
@@ -762,7 +770,7 @@ export function mountTerminalPanel(
         btnClose.style.display = "";
         btnExpand.title = "Expand to fullscreen";
         btnExpand.setAttribute("aria-label", "Expand to fullscreen");
-        btnExpand.innerHTML = ICON_EXPAND;
+        setExpandGlyph("expand", ICON_EXPAND);
         break;
       case "minimized":
         btnMinimize.style.display = "none";
@@ -775,7 +783,7 @@ export function mountTerminalPanel(
         btnClose.style.display = "";
         btnExpand.title = "Exit fullscreen";
         btnExpand.setAttribute("aria-label", "Exit fullscreen");
-        btnExpand.innerHTML = ICON_RESTORE;
+        setExpandGlyph("restore", ICON_RESTORE);
         break;
     }
   }

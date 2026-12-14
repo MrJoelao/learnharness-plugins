@@ -398,7 +398,7 @@ export function activate(ctx: PluginFrontendContext): () => void {
           assistantOpenButton.setAttribute("aria-label", "Apri assistente AI");
           assistantOpenButton.setAttribute("aria-expanded", String(assistantOpen));
           assistantOpenButton.title = "Apri assistente AI";
-          assistantOpenButton.innerHTML = '<svg width="14" height="14" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><rect x="3" y="4" width="18" height="16" rx="2"/><path d="M15 4v16"/><path d="m10 9-3 3 3 3"/></svg>';
+          assistantOpenButton.innerHTML = '<svg width="14" height="14" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.75" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><rect x="3" y="4" width="18" height="16" rx="2"/><path d="M15 4v16"/><path d="m10 9-3 3 3 3"/></svg>';
           assistantToggleButton = assistantOpenButton;
 
           pdfWorkspaceAc = new AbortController();
@@ -661,7 +661,7 @@ export function activate(ctx: PluginFrontendContext): () => void {
           workspaceArea.appendChild(errEl);
           workspaceErrorDismiss = ctx.ui.mountButton(dismissHost, {
             label: "Chiudi errore",
-            icon: '<svg width="14" height="14" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="m18 6-12 12M6 6l12 12"/></svg>',
+            icon: '<svg width="14" height="14" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.75" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="m18 6-12 12M6 6l12 12"/></svg>',
             iconOnly: true,
             variant: "ghost",
             size: "icon-xs",
