@@ -2,7 +2,7 @@ import assert from "node:assert/strict";
 import { test } from "node:test";
 import { COMMAND_REJECTED_ANSWER, projectAgentSnapshot, type ProjectedToolCall } from "../src/core/agent-messages.ts";
 import { extractExitCode, extractToolArtifacts, safeHttpUrl } from "../src/core/tool-artifacts.ts";
-import { describeToolStep, failedToolsNote } from "../src/core/tool-steps.ts";
+import { describeToolStep, failedToolsNote, parsePageList } from "../src/core/tool-steps.ts";
 
 const SEARCH_OUTPUT = [
   "1. Nginx 502 Bad Gateway\n   URL: https://nginx.org/en/docs/\n   Common causes",
@@ -136,4 +136,14 @@ test("failedToolsNote lists each failed tool once and ignores the others", () =>
     failedToolsNote([call("1", "web_search", "error"), call("2", "web_search", "error"), call("3", "web_fetch", "error")]),
     "Ha proseguito senza: ricerca web non riuscita, pagina non letta",
   );
+});
+
+test("a read_pdf step exposes its pages as numbers that can be opened", () => {
+  const view = describe({
+    id: "a", name: "read_pdf", args: "q", outcome: { status: "ok", output: "brief" },
+    artifacts: [{ kind: "pages", pages: "2, 4-6" }],
+  });
+  assert.deepEqual(view.pageNumbers, [2, 4, 5, 6]);
+  assert.deepEqual(parsePageList("3, 3, x, 0, 9-8"), [3]);
+  assert.deepEqual(describe({ id: "b", name: "web_fetch", args: "u", outcome: { status: "ok", output: "t" } }).pageNumbers, []);
 });
