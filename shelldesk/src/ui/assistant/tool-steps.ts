@@ -7,6 +7,10 @@ export interface ToolStepListOptions {
   signal: AbortSignal;
   /** Scrolls to the lab check card that a propose_lab_check call produced. */
   revealLabCheck(toolCallId: string): void;
+  /** Opens the active PDF at a page a read_pdf call read; false when no PDF is open. */
+  openPdfPage(page: number): boolean;
+  /** Polite screen-reader message, sent once per state change of a step. */
+  announce(text: string): void;
 }
 
 export interface ToolStepList {
@@ -155,7 +159,22 @@ export function mountToolStepList(host: HTMLElement, options: ToolStepListOption
       }
       sections.push(section("Fonti", list));
     }
-    if (view.pages) sections.push(section("Pagine lette", el("div", "slp-tool-step-text", view.pages)));
+    if (view.pages) {
+      const chips = el("div", "slp-tool-step-actions lh-no-drag");
+      if (view.pageNumbers.length === 0) chips.append(el("span", "slp-tool-step-text", view.pages));
+      for (const page of view.pageNumbers) {
+        step.handles.push(ctx.ui.mountButton(chips, {
+          label: `pag. ${page}`,
+          title: `Apri il PDF a pagina ${page}`,
+          variant: "outline",
+          size: "xs",
+          onClick: () => {
+            if (!options.openPdfPage(page)) options.announce("Nessun PDF aperto.");
+          },
+        }, { signal }));
+      }
+      sections.push(section("Pagine lette", chips));
+    }
 
     if (view.output) {
       const parts: HTMLElement[] = [pre(view.output.text)];
@@ -189,6 +208,9 @@ export function mountToolStepList(host: HTMLElement, options: ToolStepListOption
       step.stateKey = view.state;
       step.state.innerHTML = STATE_ICONS[view.state];
       step.stateText.textContent = ` · ${view.stateLabel}`;
+      if (previous !== null && (view.state === "ok" || view.state === "error" || view.state === "declined")) {
+        options.announce(`${view.label}: ${view.stateLabel}.`);
+      }
     }
     step.label.textContent = view.label;
     step.target.textContent = view.target;

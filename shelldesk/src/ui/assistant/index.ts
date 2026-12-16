@@ -103,6 +103,7 @@ export interface MountAssistantOptions {
   getActiveDocument: (options?: { light?: boolean }) => ActiveDocumentContext | null;
   getTerminalContext: () => TerminalContext | null;
   getTerminalCommandTarget: () => TerminalCommandTarget | null;
+  openPdfPage: (page: number) => boolean;
   initialPreferences?: AssistantPreferences;
   onPreferencesChange?: (preferences: AssistantPreferences) => void;
   onClose?: () => void;
@@ -126,7 +127,7 @@ function createChipChevron(): HTMLSpanElement {
 
 export function mountAssistant(options: MountAssistantOptions): { dispose(): void; getPreferences(): AssistantPreferences; setContextSettings(settings: AssistantContextSettings): void } {
   const {
-    container, ctx, signal, getActiveDocument, getTerminalContext, getTerminalCommandTarget,
+    container, ctx, signal, getActiveDocument, getTerminalContext, getTerminalCommandTarget, openPdfPage,
     initialPreferences, onPreferencesChange, onClose, workspaceId, getTargetContainerId,
     defaultPedagogicalMode, subscribeContextEvents, onHintChange,
   } = options;
@@ -1044,6 +1045,8 @@ export function mountAssistant(options: MountAssistantOptions): { dispose(): voi
         ctx,
         signal: widgetSignal,
         revealLabCheck: (toolCallId) => labChecks?.reveal(toolCallId),
+        openPdfPage,
+        announce: (text) => { srAnnouncer.textContent = text; },
       }),
       copyButton,
       branchButton,

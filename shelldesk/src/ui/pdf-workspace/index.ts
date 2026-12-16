@@ -1477,6 +1477,15 @@ export function mountPdfWorkspace(
     async openFile(file: File) {
       await loadFile(file);
     },
+    goToPage(page: number) {
+      const tab = activeTabId ? tabs.get(activeTabId) : null;
+      if (!tab || !tab.state.totalPages) return false;
+      tab.state.currentPage = clampPage(page, tab.state.totalPages);
+      syncToolbar(tab);
+      void scrollToPage(tab, tab.state.currentPage);
+      emit({ type: "page-changed", tabId: tab.state.id, page: tab.state.currentPage });
+      return true;
+    },
     closeTab(id: PdfTabId) {
       if (textTabs.has(id)) void closeTextTab(id);
       else closeTab(id);
