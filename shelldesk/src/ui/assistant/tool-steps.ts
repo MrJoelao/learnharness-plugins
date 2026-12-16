@@ -7,6 +7,10 @@ export interface ToolStepListOptions {
   signal: AbortSignal;
   /** Scrolls to the lab check card that a propose_lab_check call produced. */
   revealLabCheck(toolCallId: string): void;
+  /** Opens the PDF tab a read_pdf call read (the active one when null) at a page; false when that PDF is no longer open. */
+  openPdfPage(tabId: string | null, page: number): boolean;
+  /** Polite screen-reader message, sent once per state change of a step. No final period: messages are joined. */
+  announce(text: string): void;
 }
 
 export interface ToolStepList {
@@ -130,49 +134,79 @@ export function mountToolStepList(host: HTMLElement, options: ToolStepListOption
     return el("pre", "slp-tool-step-pre", text);
   }
 
-  function renderBody(step: Step, view: ToolStepView): boolean {
-    for (const handle of step.handles.splice(0)) handle.dispose();
-    const sections: HTMLElement[] = [];
-    if (view.input) sections.push(section(view.glyph === "terminal" ? "Comando" : "Richiesta", pre(view.input)));
+  function inputSection(view: ToolStepView): HTMLElement | null {
+    return view.input ? section(view.glyph === "terminal" ? "Comando" : "Richiesta", pre(view.input)) : null;
+  }
 
-    if (view.links.length > 0) {
-      const list = el("ul", "slp-tool-step-links");
-      for (const link of view.links) {
-        const item = el("li", "slp-tool-step-link-item");
-        const anchor = el("a", "slp-tool-step-link lh-no-drag");
-        anchor.href = link.url;
-        anchor.target = "_blank";
-        anchor.rel = "noopener noreferrer";
-        anchor.title = link.url;
-        const title = el("span", "slp-tool-step-link-title", link.title);
-        const hostName = el("span", "slp-tool-step-link-host", link.host);
-        const external = el("span", "slp-tool-step-link-icon");
-        external.setAttribute("aria-hidden", "true");
-        external.innerHTML = EXTERNAL;
-        anchor.append(title, hostName, external);
-        item.append(anchor);
-        list.append(item);
-      }
-      sections.push(section("Fonti", list));
-    }
-    if (view.pages) sections.push(section("Pagine lette", el("div", "slp-tool-step-text", view.pages)));
+  function linkItem(link: ToolStepView["links"][number]): HTMLElement {
+    const item = el("li", "slp-tool-step-link-item");
+    const anchor = el("a", "slp-tool-step-link lh-no-drag");
+    anchor.href = link.url;
+    anchor.target = "_blank";
+    anchor.rel = "noopener noreferrer";
+    anchor.title = link.url;
+    const external = el("span", "slp-tool-step-link-icon");
+    external.setAttribute("aria-hidden", "true");
+    external.innerHTML = EXTERNAL;
+    anchor.append(el("span", "slp-tool-step-link-title", link.title), el("span", "slp-tool-step-link-host", link.host), external);
+    item.append(anchor);
+    return item;
+  }
 
-    if (view.output) {
-      const parts: HTMLElement[] = [pre(view.output.text)];
-      if (view.output.truncated) parts.push(el("div", "slp-tool-step-note", "Output troncato: viene mostrato solo l’inizio."));
-      sections.push(section(view.output.title, ...parts));
-    }
+  function linksSection(view: ToolStepView): HTMLElement | null {
+    if (view.links.length === 0) return null;
+    const list = el("ul", "slp-tool-step-links");
+    list.append(...view.links.map(linkItem));
+    return section("Fonti", list);
+  }
 
-    if (view.hasLabCheckCard) {
-      const actions = el("div", "slp-tool-step-actions lh-no-drag");
-      step.handles.push(ctx.ui.mountButton(actions, {
-        label: "Mostra la verifica",
+  function pagesSection(step: Step, view: ToolStepView): HTMLElement | null {
+    if (!view.pages) return null;
+    const chips = el("div", "slp-tool-step-actions lh-no-drag");
+    if (view.pageNumbers.length === 0) chips.append(el("span", "slp-tool-step-text", view.pages));
+    for (const page of view.pageNumbers) {
+      step.handles.push(ctx.ui.mountButton(chips, {
+        label: `pag. ${page}`,
+        title: `Apri il PDF a pagina ${page}`,
         variant: "outline",
         size: "xs",
-        onClick: () => options.revealLabCheck(view.id),
+        onClick: () => {
+          if (!options.openPdfPage(view.pdfTabId, page)) options.announce("Il PDF non è più aperto");
+        },
       }, { signal }));
-      sections.push(actions);
     }
+    if (view.morePages > 0) chips.append(el("span", "slp-tool-step-text", `+${view.morePages}`));
+    return section("Pagine lette", chips);
+  }
+
+  function outputSection(view: ToolStepView): HTMLElement | null {
+    if (!view.output) return null;
+    const parts: HTMLElement[] = [pre(view.output.text)];
+    if (view.output.truncated) parts.push(el("div", "slp-tool-step-note", "Output troncato: viene mostrato solo l’inizio."));
+    return section(view.output.title, ...parts);
+  }
+
+  function labCheckSection(step: Step, view: ToolStepView): HTMLElement | null {
+    if (!view.hasLabCheckCard) return null;
+    const actions = el("div", "slp-tool-step-actions lh-no-drag");
+    step.handles.push(ctx.ui.mountButton(actions, {
+      label: "Mostra la verifica",
+      variant: "outline",
+      size: "xs",
+      onClick: () => options.revealLabCheck(view.id),
+    }, { signal }));
+    return actions;
+  }
+
+  function renderBody(step: Step, view: ToolStepView): boolean {
+    for (const handle of step.handles.splice(0)) handle.dispose();
+    const sections = [
+      inputSection(view),
+      linksSection(view),
+      pagesSection(step, view),
+      outputSection(view),
+      labCheckSection(step, view),
+    ].filter((node): node is HTMLElement => node !== null);
     step.body.replaceChildren(...sections);
     return sections.length > 0;
   }
@@ -189,6 +223,9 @@ export function mountToolStepList(host: HTMLElement, options: ToolStepListOption
       step.stateKey = view.state;
       step.state.innerHTML = STATE_ICONS[view.state];
       step.stateText.textContent = ` · ${view.stateLabel}`;
+      if (previous !== null && (view.state === "ok" || view.state === "error" || view.state === "declined")) {
+        options.announce(`${view.label}: ${view.stateLabel}`);
+      }
     }
     step.label.textContent = view.label;
     step.target.textContent = view.target;

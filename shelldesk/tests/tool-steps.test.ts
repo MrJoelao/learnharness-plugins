@@ -1,7 +1,7 @@
 import assert from "node:assert/strict";
 import { test } from "node:test";
 import { COMMAND_REJECTED_ANSWER, projectAgentSnapshot, type ProjectedToolCall } from "../src/core/agent-messages.ts";
-import { extractExitCode, extractToolArtifacts, safeHttpUrl } from "../src/core/tool-artifacts.ts";
+import { extractExitCode, extractToolArtifacts, parsePageList, safeHttpUrl } from "../src/core/tool-artifacts.ts";
 import { describeToolStep, failedToolsNote } from "../src/core/tool-steps.ts";
 
 const SEARCH_OUTPUT = [
@@ -43,8 +43,8 @@ test("web_fetch links the fetched page; read_pdf reports the pages it read", () 
   assert.deepEqual(extractToolArtifacts("web_fetch", { url: "https://example.com/doc" }, "text"), [
     { kind: "link", title: "example.com", url: "https://example.com/doc" },
   ]);
-  assert.deepEqual(extractToolArtifacts("read_pdf", { question: "q" }, "[PDF pages read: 2, 3]\n\nbrief"), [{ kind: "pages", pages: "2, 3" }]);
-  assert.deepEqual(extractToolArtifacts("read_pdf", { pages: "1-3" }, "raw text"), [{ kind: "pages", pages: "1-3" }]);
+  assert.deepEqual(extractToolArtifacts("read_pdf", { question: "q" }, "[PDF pages read: 2, 3]\n\nbrief"), [{ kind: "pages", pages: "2, 3", numbers: [2, 3], more: 0, tabId: null }]);
+  assert.deepEqual(extractToolArtifacts("read_pdf", { pages: "1-3" }, "raw text"), [{ kind: "pages", pages: "1-3", numbers: [1, 2, 3], more: 0, tabId: null }]);
   assert.deepEqual(extractToolArtifacts("exec_command", { command: "ls" }, "out"), []);
 });
 
@@ -136,4 +136,26 @@ test("failedToolsNote lists each failed tool once and ignores the others", () =>
     failedToolsNote([call("1", "web_search", "error"), call("2", "web_search", "error"), call("3", "web_fetch", "error")]),
     "Ha proseguito senza: ricerca web non riuscita, pagina non letta",
   );
+});
+
+test("read_pdf pages carry the tab they were read from and structured numbers", () => {
+  const [artifact] = extractToolArtifacts("read_pdf", {}, "[PDF pages read: 2, 4-6] [PDF tab: tab-7]\n\nbrief");
+  assert.deepEqual(artifact, { kind: "pages", pages: "2, 4-6", numbers: [2, 4, 5, 6], more: 0, tabId: "tab-7" });
+  const view = describe({
+    id: "a", name: "read_pdf", args: "q", outcome: { status: "ok", output: "brief" },
+    artifacts: [artifact!],
+  });
+  assert.deepEqual(view.pageNumbers, [2, 4, 5, 6]);
+  assert.equal(view.pdfTabId, "tab-7");
+  assert.deepEqual(parsePageList("3, 3, x, 0, 9-8"), { numbers: [3], more: 0 });
+  assert.deepEqual(describe({ id: "b", name: "web_fetch", args: "u", outcome: { status: "ok", output: "t" } }).pageNumbers, []);
+});
+
+test("a page list past the cap or the clipped display keeps every page counted", () => {
+  const pages = Array.from({ length: 50 }, (_, i) => i + 1).join(", ");
+  const [artifact] = extractToolArtifacts("read_pdf", {}, `[PDF pages read: ${pages}] [PDF tab: t]\n\nx`);
+  assert.equal(artifact?.kind === "pages" && artifact.numbers.length, 30);
+  assert.equal(artifact?.kind === "pages" && artifact.more, 20);
+  assert.equal(artifact?.kind === "pages" && artifact.numbers.at(-1), 30);
+  assert.deepEqual(parsePageList("1-100000").more, 5000 - 30);
 });
