@@ -3,10 +3,26 @@ import { redactSensitiveText } from "./redact.ts";
 /** Something a tool step produced that the student can open or check. */
 export type ToolArtifact =
   | { kind: "link"; title: string; url: string }
-  | { kind: "pages"; pages: string };
+  | { kind: "pages"; pages: string; numbers: number[]; more: number; tabId: string | null };
 
 const MAX_LINKS = 10;
 const MAX_TITLE_CHARS = 120;
+export const MAX_PAGE_CHIPS = 30;
+const MAX_PARSED_PAGES = 5000;
+
+/** «2, 3» or «1-4, 7» as the first page numbers; `more` counts the ones past the cap. Ranges expand, junk is ignored. */
+export function parsePageList(pages: string): { numbers: number[]; more: number } {
+  const seen = new Set<number>();
+  for (const part of pages.split(",")) {
+    const match = /^\s*(\d+)\s*(?:[-–]\s*(\d+))?\s*$/.exec(part);
+    if (!match) continue;
+    const from = Number(match[1]);
+    const to = match[2] === undefined ? from : Number(match[2]);
+    for (let page = Math.max(from, 1); page <= to && seen.size < MAX_PARSED_PAGES; page++) seen.add(page);
+  }
+  const all = [...seen];
+  return { numbers: all.slice(0, MAX_PAGE_CHIPS), more: Math.max(0, all.length - MAX_PAGE_CHIPS) };
+}
 
 /** http(s) only, no embedded credentials, nothing the redactor would alter. */
 export function safeHttpUrl(value: string): string | null {
@@ -57,7 +73,9 @@ export function extractToolArtifacts(name: string, args: unknown, output: string
   if (name === "read_pdf") {
     const header = /^\[PDF pages read:\s*([^\]]+)\]/.exec(output);
     const pages = header?.[1]?.trim() ?? stringArg(args, "pages");
-    return pages ? [{ kind: "pages", pages: clip(pages, 40) }] : [];
+    if (!pages) return [];
+    const tabId = /^\[PDF pages read:[^\n]*?\]\s*\[PDF tab:\s*([^\]\s]+)\]/.exec(output)?.[1] ?? null;
+    return [{ kind: "pages", pages: clip(pages, 40), ...parsePageList(pages), tabId }];
   }
   return [];
 }

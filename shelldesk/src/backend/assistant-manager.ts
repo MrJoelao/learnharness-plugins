@@ -115,6 +115,11 @@ function isThinkingLevel(value: unknown): value is NonNullable<PluginModelSpec["
   );
 }
 
+/** Names the pages and the PDF tab a read_pdf call used, so the UI can reopen exactly that PDF. */
+function pdfHeader(pages: string, tabId: string): string {
+  return `[PDF pages read: ${pages}] [PDF tab: ${tabId}]\n\n`;
+}
+
 function textResult(text: string, isError = false) {
   return {
     content: [{ type: "text" as const, text }],
@@ -320,7 +325,7 @@ export function registerAssistantHandlers(ctx: PluginBackendContext, { workers }
             const clipped = extracted.length > MAX_PDF_EXTRACT_CHARS
               ? `${extracted.slice(0, MAX_PDF_EXTRACT_CHARS)}\n... [truncated]`
               : extracted;
-            return textResult(clipped || `No extractable text found on pages ${pages}.`);
+            return textResult(clipped ? `${pdfHeader(pages, runtime.activePdfTabId)}${clipped}` : `No extractable text found on pages ${pages}.`);
           } catch (error) {
             return textResult(`PDF text extraction failed: ${error instanceof Error ? error.message : String(error)}`, true);
           }
@@ -330,7 +335,7 @@ export function registerAssistantHandlers(ctx: PluginBackendContext, { workers }
         try {
           const result = await ctx.subagents.readPdf({ path: pdfPath, question: query, signal });
           const header = result.pagesRead.length
-            ? `[PDF pages read: ${result.pagesRead.join(", ")}]\n\n`
+            ? pdfHeader(result.pagesRead.join(", "), runtime.activePdfTabId)
             : "";
           return textResult(`${header}${result.brief}`);
         } catch (error) {

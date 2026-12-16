@@ -103,7 +103,7 @@ export interface MountAssistantOptions {
   getActiveDocument: (options?: { light?: boolean }) => ActiveDocumentContext | null;
   getTerminalContext: () => TerminalContext | null;
   getTerminalCommandTarget: () => TerminalCommandTarget | null;
-  openPdfPage: (page: number) => boolean;
+  openPdfPage: (tabId: string | null, page: number) => boolean;
   initialPreferences?: AssistantPreferences;
   onPreferencesChange?: (preferences: AssistantPreferences) => void;
   onClose?: () => void;
@@ -373,6 +373,21 @@ export function mountAssistant(options: MountAssistantOptions): { dispose(): voi
   srAnnouncer.className = "slp-assistant-sr-only";
   srAnnouncer.setAttribute("role", "status");
   root.append(messages, composerHost, srAnnouncer);
+
+  // Messages raised in one pass are read as one, so a later one never replaces an earlier one.
+  let queuedAnnouncements: string[] = [];
+  let announcerToggle = false;
+  function announce(text: string): void {
+    if (queuedAnnouncements.length === 0) queueMicrotask(flushAnnouncements);
+    queuedAnnouncements.push(text);
+  }
+  function flushAnnouncements(): void {
+    const text = `${queuedAnnouncements.join(". ")}.`;
+    queuedAnnouncements = [];
+    // A repeated message needs a changed text to be read again.
+    announcerToggle = !announcerToggle;
+    srAnnouncer.textContent = announcerToggle ? text : `${text}\u00a0`;
+  }
   const historyHost = document.createElement("div");
   historyHost.className = "slp-chat-history-host";
   root.insertBefore(historyHost, messages);
@@ -1046,7 +1061,7 @@ export function mountAssistant(options: MountAssistantOptions): { dispose(): voi
         signal: widgetSignal,
         revealLabCheck: (toolCallId) => labChecks?.reveal(toolCallId),
         openPdfPage,
-        announce: (text) => { srAnnouncer.textContent = text; },
+        announce,
       }),
       copyButton,
       branchButton,
@@ -1188,7 +1203,7 @@ export function mountAssistant(options: MountAssistantOptions): { dispose(): voi
     labChecks?.sync();
     syncTyping();
     if (stickToBottom) messages.scrollTop = messages.scrollHeight;
-    if (wasBusy && !busy && snapshot.status === "idle") srAnnouncer.textContent = "Risposta completata.";
+    if (wasBusy && !busy && snapshot.status === "idle") announce("Risposta completata");
   }
 
   function syncTyping(): void {
