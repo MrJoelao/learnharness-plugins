@@ -1477,9 +1477,12 @@ export function mountPdfWorkspace(
     async openFile(file: File) {
       await loadFile(file);
     },
-    goToPage(page: number) {
-      const tab = activeTabId ? tabs.get(activeTabId) : null;
+    goToPage(tabId: string | null, page: number) {
+      const tab = tabId === null
+        ? activeTabId ? tabs.get(activeTabId) : null
+        : [...tabs.values()].find((candidate) => candidate.state.id === tabId);
       if (!tab || !tab.state.totalPages) return false;
+      activateTab(tab.state.id);
       tab.state.currentPage = clampPage(page, tab.state.totalPages);
       syncToolbar(tab);
       void scrollToPage(tab, tab.state.currentPage);

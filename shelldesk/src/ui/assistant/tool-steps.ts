@@ -7,9 +7,9 @@ export interface ToolStepListOptions {
   signal: AbortSignal;
   /** Scrolls to the lab check card that a propose_lab_check call produced. */
   revealLabCheck(toolCallId: string): void;
-  /** Opens the active PDF at a page a read_pdf call read; false when no PDF is open. */
-  openPdfPage(page: number): boolean;
-  /** Polite screen-reader message, sent once per state change of a step. */
+  /** Opens the PDF tab a read_pdf call read (the active one when null) at a page; false when that PDF is no longer open. */
+  openPdfPage(tabId: string | null, page: number): boolean;
+  /** Polite screen-reader message, sent once per state change of a step. No final period: messages are joined. */
   announce(text: string): void;
 }
 
@@ -169,10 +169,11 @@ export function mountToolStepList(host: HTMLElement, options: ToolStepListOption
           variant: "outline",
           size: "xs",
           onClick: () => {
-            if (!options.openPdfPage(page)) options.announce("Nessun PDF aperto.");
+            if (!options.openPdfPage(view.pdfTabId, page)) options.announce("Il PDF non è più aperto");
           },
         }, { signal }));
       }
+      if (view.morePages > 0) chips.append(el("span", "slp-tool-step-text", `+${view.morePages}`));
       sections.push(section("Pagine lette", chips));
     }
 
@@ -209,7 +210,7 @@ export function mountToolStepList(host: HTMLElement, options: ToolStepListOption
       step.state.innerHTML = STATE_ICONS[view.state];
       step.stateText.textContent = ` · ${view.stateLabel}`;
       if (previous !== null && (view.state === "ok" || view.state === "error" || view.state === "declined")) {
-        options.announce(`${view.label}: ${view.stateLabel}.`);
+        options.announce(`${view.label}: ${view.stateLabel}`);
       }
     }
     step.label.textContent = view.label;

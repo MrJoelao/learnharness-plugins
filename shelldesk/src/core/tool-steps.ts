@@ -24,8 +24,12 @@ export interface ToolStepView {
   output: { title: string; text: string; truncated: boolean } | null;
   links: ToolStepLink[];
   pages: string | null;
-  /** The pages of `pages` as numbers, each one can be opened in the PDF. */
+  /** The pages read as numbers, each one can be opened in the PDF `pdfTabId`. */
   pageNumbers: number[];
+  /** Pages read beyond `pageNumbers`. */
+  morePages: number;
+  /** The PDF tab the pages were read from; null when unknown. */
+  pdfTabId: string | null;
   /** The call proposed a lab check whose card is in the conversation. */
   hasLabCheckCard: boolean;
 }
@@ -74,23 +78,6 @@ function stateOf(call: ProjectedToolCall, awaiting: ReadonlySet<string>): ToolSt
   return "ok";
 }
 
-const MAX_PAGE_CHIPS = 30;
-
-/** «2, 3» or «1-4, 7» as page numbers; ranges expand, junk is ignored. */
-export function parsePageList(pages: string): number[] {
-  const out: number[] = [];
-  for (const part of pages.split(",")) {
-    const match = /^\s*(\d+)\s*(?:[-–]\s*(\d+))?\s*$/.exec(part);
-    if (!match) continue;
-    const from = Number(match[1]);
-    const to = match[2] === undefined ? from : Number(match[2]);
-    for (let page = from; page <= to && page >= 1 && out.length < MAX_PAGE_CHIPS; page++) {
-      if (!out.includes(page)) out.push(page);
-    }
-  }
-  return out;
-}
-
 function hostOf(url: string): string {
   try {
     return new URL(url).hostname;
@@ -122,9 +109,12 @@ export function describeToolStep(call: ProjectedToolCall, awaiting: ReadonlySet<
 
   const links: ToolStepLink[] = [];
   let pages: string | null = null;
+  let pageNumbers: number[] = [];
+  let morePages = 0;
+  let pdfTabId: string | null = null;
   for (const artifact of call.artifacts ?? []) {
     if (artifact.kind === "link") links.push({ title: artifact.title, url: artifact.url, host: hostOf(artifact.url) });
-    else pages = artifact.pages;
+    else ({ pages, numbers: pageNumbers, more: morePages, tabId: pdfTabId } = artifact);
   }
 
   const { outcome } = call;
@@ -152,7 +142,9 @@ export function describeToolStep(call: ProjectedToolCall, awaiting: ReadonlySet<
       : null,
     links,
     pages,
-    pageNumbers: pages ? parsePageList(pages) : [],
+    pageNumbers,
+    morePages,
+    pdfTabId,
     hasLabCheckCard: call.name === "propose_lab_check" && state === "ok",
   };
 }
