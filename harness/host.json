@@ -1,0 +1,6 @@
+{
+  "repository": "https://github.com/MrJoelao/learnharness.git",
+  "ref": "t3/agentic-ui-testing",
+  "commit": "708062ba42a701d294f5104cbabd266e6bcc0f59",
+  "node": ">=26"
+}

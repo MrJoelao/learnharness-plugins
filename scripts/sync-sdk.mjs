@@ -7,12 +7,14 @@
  *   node scripts/sync-sdk.mjs [--from-learnharness <path>]
  *
  * Environment:
- *   LEARNHARNESS_PATH  Path to the LearnHarness repository (defaults to ../learnharness)
+ *   LEARNHARNESS_PATH  Path to the LearnHarness repository (defaults to ../learnharness,
+ *                      then the host prepared by `npm run plugin:setup`)
  */
 import fs from "node:fs";
 import path from "node:path";
 import { spawnSync } from "node:child_process";
 import { fileURLToPath } from "node:url";
+import { resolveHost } from "../harness/lib/host.mjs";
 
 const __dirname = path.dirname(fileURLToPath(import.meta.url));
 const repoRoot = path.resolve(__dirname, "..");
@@ -40,7 +42,9 @@ function parseLearnHarnessPath(argv) {
   if (process.env.LEARNHARNESS_PATH) {
     return path.resolve(process.cwd(), process.env.LEARNHARNESS_PATH);
   }
-  return path.resolve(repoRoot, "../learnharness");
+  const sibling = path.resolve(repoRoot, "../learnharness");
+  if (fs.existsSync(sibling)) return sibling;
+  return resolveHost()?.dir ?? sibling;
 }
 
 function usesLocalSdk(pkg) {

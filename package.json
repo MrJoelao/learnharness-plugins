@@ -15,7 +15,10 @@
     "generate:registry": "node scripts/generate-registry.mjs",
     "install:plugin": "node scripts/install-plugin.mjs",
     "create:plugin": "node scripts/create-plugin.mjs",
-    "sdk:sync": "node scripts/sync-sdk.mjs"
+    "sdk:sync": "node scripts/sync-sdk.mjs",
+    "plugin:setup": "node harness/setup.mjs",
+    "plugin:doctor": "node harness/doctor.mjs",
+    "test:harness": "node --test harness/test/"
   },
   "devDependencies": {
     "@types/node": "24.13.3",

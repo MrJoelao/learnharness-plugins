@@ -1,0 +1,139 @@
+/** Host checkout management for the plugin dev harness (I/O layer). */
+import crypto from "node:crypto";
+import fs from "node:fs";
+import path from "node:path";
+import { spawnSync } from "node:child_process";
+import { fileURLToPath } from "node:url";
+import { parsePin, staleReasons } from "./pure.mjs";
+
+export const repoRoot = path.resolve(path.dirname(fileURLToPath(import.meta.url)), "..", "..");
+export const pinPath = path.join(repoRoot, "harness", "host.json");
+export const cacheDir = path.join(repoRoot, ".cache", "host");
+const bareDir = path.join(cacheDir, "git");
+const currentPath = path.join(cacheDir, "current.json");
+const MARKER = ".lh-harness-ready.json";
+
+export const readPin = () => parsePin(JSON.parse(fs.readFileSync(pinPath, "utf8")));
+export const writePin = (pin) => fs.writeFileSync(pinPath, `${JSON.stringify(parsePin(pin), null, 2)}\n`);
+
+export function run(cmd, args, { cwd, quiet = false, env } = {}) {
+  const r = spawnSync(cmd, args, { cwd, env: env ?? process.env, encoding: "utf8", stdio: quiet ? "pipe" : ["ignore", 2, 2] });
+  if (r.error) throw r.error;
+  return { ok: r.status === 0, out: (r.stdout ?? "").trim(), err: (r.stderr ?? "").trim() };
+}
+
+export function git(args, opts = {}) {
+  const r = run("git", args, { quiet: true, ...opts });
+  if (!r.ok) throw new Error(`git ${args.join(" ")} failed: ${r.err}`);
+  return r.out;
+}
+
+const hasCommit = (gitDir, sha) => run("git", ["--git-dir", gitDir, "cat-file", "-e", `${sha}^{commit}`], { quiet: true }).ok;
+
+function lockfileHash(dir) {
+  const hash = crypto.createHash("sha256");
+  const files = [path.join(dir, "package-lock.json")];
+  const plugins = path.join(dir, "plugins");
+  if (fs.existsSync(plugins)) {
+    for (const e of fs.readdirSync(plugins).sort()) files.push(path.join(plugins, e, "package-lock.json"));
+  }
+  for (const f of files) if (fs.existsSync(f)) hash.update(f).update(fs.readFileSync(f));
+  return hash.digest("hex");
+}
+
+export const currentEnv = (dir, commit) => ({
+  commit,
+  nodeVersion: process.version,
+  platform: process.platform,
+  arch: process.arch,
+  modulesAbi: process.versions.modules,
+  lockfileHash: lockfileHash(dir),
+});
+
+const markerPath = (dir, source) =>
+  source === "in-place"
+    ? path.join(cacheDir, `in-place-${crypto.createHash("sha1").update(dir).digest("hex").slice(0, 12)}.json`)
+    : path.join(dir, MARKER);
+
+function readJson(file) {
+  try { return JSON.parse(fs.readFileSync(file, "utf8")); } catch { return null; }
+}
+
+export function isPrepared({ dir, commit, source }) {
+  if (!fs.existsSync(path.join(dir, "node_modules"))) return ["node_modules missing"];
+  return staleReasons(readJson(markerPath(dir, source)), currentEnv(dir, commit));
+}
+
+function ensureBare(pin, log) {
+  if (fs.existsSync(path.join(bareDir, "HEAD"))) return;
+  log(`cloning ${pin.repository} (blobless)`);
+  fs.rmSync(bareDir, { recursive: true, force: true });
+  fs.mkdirSync(cacheDir, { recursive: true });
+  git(["clone", "--bare", "--filter=blob:none", pin.repository, bareDir]);
+}
+
+function ensureCommit(commit, from, log) {
+  if (hasCommit(bareDir, commit)) return;
+  log(`fetching ${commit.slice(0, 12)} from ${from}`);
+  const r = run("git", ["--git-dir", bareDir, "fetch", from, commit]);
+  if (!r.ok || !hasCommit(bareDir, commit)) throw new Error(`Could not fetch commit ${commit} from ${from}`);
+}
+
+function ensureWorktree(dir, commit, log) {
+  const head = fs.existsSync(path.join(dir, ".git")) ? run("git", ["rev-parse", "HEAD"], { cwd: dir, quiet: true }) : null;
+  if (head?.ok && head.out === commit) return;
+  log(`checking out ${commit.slice(0, 12)} -> ${path.relative(repoRoot, dir)}`);
+  fs.rmSync(dir, { recursive: true, force: true });
+  run("git", ["--git-dir", bareDir, "worktree", "prune"], { quiet: true });
+  git(["--git-dir", bareDir, "worktree", "add", "--detach", "--force", dir, commit]);
+}
+
+function install(dir, log) {
+  log("npm ci (host)");
+  if (!run("npm", ["ci"], { cwd: dir }).ok) throw new Error("npm ci failed in host");
+  log("npm run plugins:setup (host)");
+  if (!run("npm", ["run", "plugins:setup"], { cwd: dir }).ok) throw new Error("plugins:setup failed in host");
+}
+
+/**
+ * Prepare a host and record it as current. Every step is skipped when already satisfied.
+ * sel: {kind:"pinned"} | {kind:"local", path, inPlace}
+ */
+export function prepareHost(sel, log = () => {}) {
+  const pin = readPin();
+  let host;
+  if (sel.kind === "pinned") {
+    ensureBare(pin, log);
+    ensureCommit(pin.commit, pin.repository, log);
+    host = { dir: path.join(cacheDir, pin.commit), commit: pin.commit, source: "pinned" };
+    ensureWorktree(host.dir, host.commit, log);
+  } else if (sel.inPlace) {
+    const dir = path.resolve(sel.path);
+    host = { dir, commit: git(["rev-parse", "HEAD"], { cwd: dir }), source: "in-place" };
+  } else {
+    const local = path.resolve(sel.path);
+    const commit = git(["rev-parse", "HEAD"], { cwd: local });
+    ensureBare(pin, log);
+    ensureCommit(commit, local, log);
+    host = { dir: path.join(cacheDir, `local-${commit.slice(0, 12)}`), commit, source: "local" };
+    ensureWorktree(host.dir, commit, log);
+    if (git(["status", "--porcelain"], { cwd: local })) log("note: uncommitted changes in the local host are NOT included (HEAD only); use --in-place");
+  }
+  const stale = isPrepared(host);
+  if (stale.length) {
+    log(`install needed: ${stale.join(", ")}`);
+    install(host.dir, log);
+    fs.writeFileSync(markerPath(host.dir, host.source), `${JSON.stringify(currentEnv(host.dir, host.commit), null, 2)}\n`);
+  } else log("host already prepared");
+  fs.mkdirSync(cacheDir, { recursive: true });
+  fs.writeFileSync(currentPath, `${JSON.stringify({ ...host, pinCommit: pin.commit }, null, 2)}\n`);
+  return host;
+}
+
+/** The host chosen by the last `plugin:setup` (else the pinned worktree); null when none exists. */
+export function resolveHost() {
+  const current = readJson(currentPath);
+  if (current && fs.existsSync(current.dir)) return { dir: current.dir, commit: current.commit, source: current.source };
+  const pinned = path.join(cacheDir, readPin().commit);
+  return fs.existsSync(pinned) ? { dir: pinned, commit: readPin().commit, source: "pinned" } : null;
+}
