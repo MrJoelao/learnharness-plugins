@@ -4,8 +4,7 @@ import crypto from "node:crypto";
 import fs from "node:fs";
 import os from "node:os";
 import path from "node:path";
-import { pathToFileURL } from "node:url";
-import { isPrepared, readPin, repoRoot, resolveHost, run } from "./lib/host.mjs";
+import { findChrome, isPrepared, readPin, repoRoot, resolveHost, run } from "./lib/host.mjs";
 import { compareVersions, satisfies, summarizeSdkDiff } from "./lib/pure.mjs";
 
 const json = process.argv.includes("--json");
@@ -30,20 +29,6 @@ function hashTree(root) {
 function listNative(dir) {
   if (!fs.existsSync(dir)) return [];
   return fs.readdirSync(dir, { recursive: true }).filter((f) => String(f).endsWith(".node")).map(String);
-}
-
-async function findChrome(hostDir) {
-  if (process.env.CHROME_PATH) return fs.existsSync(process.env.CHROME_PATH) ? process.env.CHROME_PATH : null;
-  try {
-    const mod = await import(pathToFileURL(path.join(hostDir, "scripts", "isolated-env.mjs")).href);
-    return mod.findChrome();
-  } catch { /* host helper unavailable or found nothing: fall back */ }
-  const fixed = ["/usr/bin/google-chrome", "/usr/bin/google-chrome-stable", "/usr/bin/chromium", "/usr/bin/chromium-browser", "/snap/bin/chromium", "/Applications/Google Chrome.app/Contents/MacOS/Google Chrome"];
-  const pw = path.join(os.homedir(), ".cache", "ms-playwright");
-  const cached = fs.existsSync(pw)
-    ? fs.readdirSync(pw).filter((d) => /^chromium-\d+$/.test(d)).flatMap((d) => ["chrome-linux/chrome", "chrome-linux64/chrome"].map((s) => path.join(pw, d, s)))
-    : [];
-  return [...fixed, ...cached].find((c) => fs.existsSync(c)) ?? null;
 }
 
 const pin = readPin();

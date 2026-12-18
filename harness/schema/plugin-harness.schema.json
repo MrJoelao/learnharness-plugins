@@ -1,0 +1,72 @@
+{
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "$id": "plugin-harness.schema.json",
+  "title": "LearnHarness plugin dev harness (dev/harness.json)",
+  "description": "Optional, dev-only. Never shipped: the harness fails validation if dev/ content reaches dist/. Enforced at load time by harness/lib/preview-pure.mjs (parseHarnessJson).",
+  "type": "object",
+  "additionalProperties": false,
+  "properties": {
+    "$schema": { "type": "string" },
+    "surfaces": {
+      "type": "array",
+      "description": "Places the harness opens and checks. Without this file, one mode surface per registered mode plus settings are discovered.",
+      "items": {
+        "type": "object",
+        "required": ["id", "kind"],
+        "properties": {
+          "id": { "type": "string", "pattern": "^[a-z0-9][a-z0-9-]*$" },
+          "kind": { "enum": ["mode", "view", "settings", "route"] },
+          "modeId": { "type": "string", "minLength": 1 },
+          "viewId": { "type": "string", "minLength": 1 },
+          "path": { "type": "string", "pattern": "^/(?!/)[^\\s:]*$", "description": "Absolute path on the instance." },
+          "ready": { "type": "string", "description": "CSS selector that must appear before checks run." }
+        },
+        "allOf": [
+          { "if": { "properties": { "kind": { "const": "mode" } } }, "then": { "required": ["modeId"] } },
+          { "if": { "properties": { "kind": { "const": "view" } } }, "then": { "required": ["viewId"] } },
+          { "if": { "properties": { "kind": { "const": "route" } } }, "then": { "required": ["path"] } }
+        ],
+        "additionalProperties": false
+      }
+    },
+    "defaultSurface": { "type": "string", "description": "Must be a declared surface id." },
+    "scenarios": {
+      "type": "array",
+      "items": {
+        "type": "object",
+        "required": ["id", "module"],
+        "properties": {
+          "id": { "type": "string", "pattern": "^[a-z0-9][a-z0-9-]*$" },
+          "description": { "type": "string" },
+          "surface": { "type": "string", "description": "Declared surface this scenario targets (preview opens only it)." },
+          "module": { "type": "string", "pattern": "^\\./.+\\.[cm]?js$", "description": "Relative to dev/. Optional exports: setup(ctx), teardown(ctx)." },
+          "env": {
+            "type": "object",
+            "description": "Passed to the host process. Names matching API_KEY|ACCESS_KEY|SECRET|_TOKEN|_AUTH|CREDENTIALS are dropped by the host and rejected here.",
+            "propertyNames": { "pattern": "^[A-Z_][A-Z0-9_]*$" },
+            "additionalProperties": { "type": "string" }
+          }
+        },
+        "additionalProperties": false
+      }
+    },
+    "tests": {
+      "type": "array",
+      "description": "Globs relative to dev/, run with node --test after the generic checks.",
+      "items": {
+        "oneOf": [
+          { "type": "string", "pattern": "^\\./" },
+          {
+            "type": "object",
+            "required": ["path"],
+            "properties": {
+              "path": { "type": "string", "pattern": "^\\./" },
+              "requires": { "type": "array", "items": { "const": "network" }, "description": "Skipped unless LH_HARNESS_ALLOW_EXTERNAL=1." }
+            },
+            "additionalProperties": false
+          }
+        ]
+      }
+    }
+  }
+}

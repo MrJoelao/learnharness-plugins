@@ -1,0 +1,9 @@
+{
+  "$schema": "../../../schema/plugin-harness.schema.json",
+  "surfaces": [
+    { "id": "panel", "kind": "view", "viewId": "panel", "ready": "[data-testid=\"fv-root\"]" },
+    { "id": "prefs", "kind": "settings", "ready": "[data-testid=\"fv-settings\"]" }
+  ],
+  "defaultSurface": "panel",
+  "tests": ["./tests/*.test.mjs"]
+}

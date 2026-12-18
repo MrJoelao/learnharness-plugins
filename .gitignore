@@ -4,3 +4,5 @@ dist/
 .t3/
 .orch/
 .cache/
+artifacts/
+!harness/fixtures/**/dist/

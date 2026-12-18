@@ -1,9 +1,10 @@
 /** Host checkout management for the plugin dev harness (I/O layer). */
 import crypto from "node:crypto";
 import fs from "node:fs";
+import os from "node:os";
 import path from "node:path";
 import { spawnSync } from "node:child_process";
-import { fileURLToPath } from "node:url";
+import { fileURLToPath, pathToFileURL } from "node:url";
 import { parsePin, staleReasons } from "./pure.mjs";
 
 export const repoRoot = path.resolve(path.dirname(fileURLToPath(import.meta.url)), "..", "..");
@@ -136,4 +137,19 @@ export function resolveHost() {
   if (current && fs.existsSync(current.dir)) return { dir: current.dir, commit: current.commit, source: current.source };
   const pinned = path.join(cacheDir, readPin().commit);
   return fs.existsSync(pinned) ? { dir: pinned, commit: readPin().commit, source: "pinned" } : null;
+}
+
+/** Chrome/Chromium for UI checks: CHROME_PATH, the host helper, then common install locations. */
+export async function findChrome(hostDir) {
+  if (process.env.CHROME_PATH) return fs.existsSync(process.env.CHROME_PATH) ? process.env.CHROME_PATH : null;
+  try {
+    const mod = await import(pathToFileURL(path.join(hostDir, "scripts", "isolated-env.mjs")).href);
+    return mod.findChrome();
+  } catch { /* host helper unavailable or found nothing: fall back */ }
+  const fixed = ["/usr/bin/google-chrome", "/usr/bin/google-chrome-stable", "/usr/bin/chromium", "/usr/bin/chromium-browser", "/snap/bin/chromium", "/Applications/Google Chrome.app/Contents/MacOS/Google Chrome"];
+  const pw = path.join(os.homedir(), ".cache", "ms-playwright");
+  const cached = fs.existsSync(pw)
+    ? fs.readdirSync(pw).filter((d) => /^chromium-\d+$/.test(d)).flatMap((d) => ["chrome-linux/chrome", "chrome-linux64/chrome"].map((s) => path.join(pw, d, s)))
+    : [];
+  return [...fixed, ...cached].find((c) => fs.existsSync(c)) ?? null;
 }

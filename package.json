@@ -18,7 +18,12 @@
     "sdk:sync": "node scripts/sync-sdk.mjs",
     "plugin:setup": "node harness/setup.mjs",
     "plugin:doctor": "node harness/doctor.mjs",
-    "test:harness": "node --test harness/test/"
+    "test:harness": "node --test harness/test/pure.test.mjs harness/test/preview-pure.test.mjs",
+    "plugin:preview": "node harness/preview.mjs",
+    "plugin:stop": "node harness/stop.mjs",
+    "plugin:restart": "node harness/restart.mjs",
+    "test:ui": "node harness/test-ui.mjs",
+    "test:harness:e2e": "node --test --test-concurrency=1 harness/test/e2e.test.mjs"
   },
   "devDependencies": {
     "@types/node": "24.13.3",

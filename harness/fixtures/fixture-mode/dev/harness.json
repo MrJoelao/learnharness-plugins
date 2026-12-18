@@ -1,0 +1,17 @@
+{
+  "$schema": "../../../schema/plugin-harness.schema.json",
+  "surfaces": [
+    { "id": "main", "kind": "mode", "modeId": "counter", "ready": "[data-testid=\"counter-value\"]" }
+  ],
+  "defaultSurface": "main",
+  "scenarios": [
+    {
+      "id": "seeded",
+      "description": "Counter pre-seeded to 5 through the real plugin API.",
+      "surface": "main",
+      "module": "./scenarios/seeded.mjs",
+      "env": { "FIXTURE_MODE_SCENARIO": "seeded" }
+    }
+  ],
+  "tests": ["./tests/*.test.mjs"]
+}
