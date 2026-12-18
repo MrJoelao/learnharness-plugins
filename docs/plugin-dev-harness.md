@@ -1,0 +1,115 @@
+# Plugin dev harness
+
+The single reference for previewing, testing and reviewing a plugin UI against a real LearnHarness host. Skills (`.claude/skills/plugin-ui-review`, `.agents/skills/plugin-ui-review`), `AGENTS.md`, `README.md`, `t3.json` and `harness/README.md` all point here.
+
+Nothing in `harness/` knows a plugin id. A plugin opts in with an optional, dev-only `dev/` folder that is never shipped.
+
+## Prerequisites
+
+- Git, Node `>=26` (the pin in `harness/host.json` decides), a Chrome or Chromium (`CHROME_PATH` overrides detection), and the OS libraries Chrome needs.
+- Nothing is installed globally. The host checkout, its `node_modules` and Agent Browser live under `.cache/host/` in this repo.
+
+## Onboarding on a fresh clone
+
+```bash
+npm ci
+npm run plugin:setup     # clones the pinned host (blobless), installs it; fast no-op when ready
+npm run plugin:doctor    # read-only checks; exit 0 means ready
+```
+
+`plugin:doctor` also reports whether `shared/sdk` matches the pinned host; fix drift with `npm run sdk:sync -- --from-learnharness <host dir>`.
+
+## Local host
+
+By default the host is the commit pinned in `harness/host.json`, checked out in `.cache/host/<sha>`.
+
+| Need | Command |
+| --- | --- |
+| Use the HEAD commit of your own host checkout (a worktree of it; uncommitted changes are not included) | `npm run plugin:setup -- --host <path>` |
+| Use your checkout as is, including uncommitted changes | `npm run plugin:setup -- --host <path> --in-place` |
+| Back to the pin | `npm run plugin:setup -- --pinned` |
+| Re-pin to a ref or sha | `npm run plugin:setup -- --pin <sha\|ref>` (rewrites `harness/host.json`; commit it, then run `plugin:doctor` and `sdk:sync`) |
+
+`LH_HOST_DIR` is the same as `--host`. Two worktrees of this repo each get their own `.cache/host`, so they do not conflict. A host checkout allows one running instance (its lock).
+
+## Preview, surfaces, scenarios
+
+```bash
+npm run plugin:preview -- [<id>] [--path dir] [--scenario s] [--surface s] [--no-build] [--detach] [--json]
+```
+
+It builds, validates, boots an isolated instance (scratch under `/tmp/lh-run.*`, random free port, never the standing dev server) and prints the URL of every surface plus the browser command. Ctrl+C stops a foreground preview; `--detach` leaves it running. The printed URLs are what you open; the port is dynamic, so `t3.json` has no `previewUrl`.
+
+- Plugin resolution: `<id>`, else `--path`, else `LH_PLUGIN`, else the plugin containing the cwd, else the only workspace. Otherwise the list is printed and the exit code is 2; a prompt appears only on a TTY (so it works in a T3 action terminal, and `LH_PLUGIN=<id>` skips it).
+- A surface is a place to open: `mode` (`modeId`), `view` (`viewId`, served at `/plugins/<id>/<viewId>`), `settings` (the host's plugin settings dialog), `route` (`path`). Without `dev/harness.json`, one `mode` surface per registered mode plus `settings` are discovered. Views and routes only come from the file.
+- A scenario is a named starting state (`dev/harness.json` `scenarios`): a module with `setup(ctx)` after the instance is ready and `teardown(ctx)` before stop. `ctx = {baseUrl, plugin, scratch, dataDir, surfaces, api:{get,post,put,del,createWorkspace,callPlugin}, restart(), log}`. `ctx.restart()` is available in `test:ui`, not in a foreground preview.
+- `npm run plugin:restart -- [<id>]` rebuilds and restarts a detached instance on the same scratch (storage persists). `npm run plugin:stop -- [<scratch>]` stops and deletes it (default: the one in the host lock; idempotent). Reset means a fresh instance.
+
+### `dev/harness.json`
+
+Optional; validated against `harness/schema/plugin-harness.schema.json`. Keys: `surfaces` (`id`, `kind`, `modeId`/`viewId`/`path`, optional `ready` CSS selector), `defaultSurface`, `scenarios` (`{id, description?, surface?, module, env?}`), `tests` (globs relative to `dev/`, run with `node --test`; `{path, requires:["network"]}` runs only with `LH_HARNESS_ALLOW_EXTERNAL=1`). `scenarios[].env` goes to the host process so a plugin backend can pick its own injected fakes; names matching `API_KEY|ACCESS_KEY|SECRET|_TOKEN|_AUTH|CREDENTIALS` are rejected. `npm run create:plugin` writes a minimal file for `library` and `tool` (a view surface) and none for `lab` (the mode is discovered).
+
+## Interacting with the preview
+
+1. **T3 browser (preferred inside T3 Code).** Enable Settings -> Browser -> Agent browser access, then start a new session so the agent gets the `preview_*` tools. T3 also picks up the actions in `t3.json`. Both are local T3 settings, not `t3.json` fields. Open the URLs the launcher printed.
+2. **Agent Browser fallback.** `npm run plugin:browser -- <agent-browser args>` runs the host's pinned `agent-browser` with its own session (derived from the instance scratch) and Chrome from the shared finder. Example: `open <url>`, `snapshot`, `click @e3`, `screenshot artifacts/shot.png`, `close`. It refuses `--auto-connect`, `--cdp`, `--profile`, `connect`, session/state overrides, and any URL that is not the loopback URL of the running instance (the host's `scripts/ui/target-guard.mjs`).
+3. **Terminal only.** `npm run test:ui` needs no human or agent browser; it drives Chrome itself and writes evidence.
+
+## Evidence, reproducing bugs, verifying fixes
+
+Evidence lands in `artifacts/plugin-ui/<id>/<run>/` (`report.json`, per-surface `*-dark.png`/`*-light.png`, `axe.json`, `server.log`, `tests.log`); `artifacts/` is git-ignored. Workflow: preview the scenario that shows the bug, capture a screenshot, write or extend a test that fails, fix the source, `plugin:restart`, capture again, run `test:ui`, `plugin:stop`. Report command, exit code and evidence path; never claim an unrun check.
+
+## `test:ui` and the testkit
+
+```bash
+npm run test:ui -- [<id>] [--path dir] [--scenario s] [--a11y-strict] [--update-evidence]
+```
+
+Generic checks per surface, dark then light (via the host's appearance setting): load, no "Plugin Error" text, theme applied, screenshot, console errors, HTTP >= 400, page errors; in dark also a keyboard smoke (the host disables Tab navigation by design, so it asserts focus lands and holds) and axe-core (report-only unless `--a11y-strict`). Then the plugin's `tests`.
+
+Plugin tests run with `LH_PREVIEW_JSON`, `LH_PREVIEW_URL`, `LH_EVIDENCE_DIR`, `LH_HOST_DIR`, `LH_SCENARIO`, `LH_TESTKIT`. Import the kit through the variable:
+
+```js
+const { connect } = await import(process.env.LH_TESTKIT);
+const kit = await connect(); // {preview, browser, page, api, surfaceUrl(id), open(id), theme(mode), captureEvidence(name), restart(), close()}
+```
+
+## Writing scenarios and tests
+
+- Contract: assert what a user or caller observes (DOM, API result, persisted state after `restart()`), not internals.
+- Ownership: the harness owns the scratch; a scenario seeds state through the real plugin API (`ctx.api.callPlugin`), not by writing files.
+- Adapters and fakes belong at the service boundary (a backend picks a fake from its env). A test that replaces a transport proves rendering only, not backend integration; label it so.
+- Keep rendering-only checks in `test:ui`, integration through the real backend in scenarios, and anything needing network behind `requires: ["network"]` (opt-in).
+- Simple plugins need no `dev/` at all: discovery plus the generic checks apply.
+
+## Lifecycle and security
+
+One instance per host checkout. Starting a second fails; stop the first. Scratch directories are deleted on stop. Never kill by process name or port: `plugin:stop` is the only supported way.
+
+Plugins are trusted local code. The scratch is an isolation of data (separate profile, port, data directory), NOT a filesystem or network sandbox: a plugin under preview can read your files and reach the network. Preview only code you trust. The instance uses no real profile and no credentials (secret-looking env names are dropped). The browser wrapper and the host's target guard keep browsers on the loopback instance. `scripts/install-plugin.mjs` defaults to the REAL desktop profile (`~/.config/LearnHarness-forked/data/plugins`); never run it without an explicit scratch target.
+
+## CI
+
+`.github/workflows/plugin-harness.yml` (when present) runs the unit tests, and the e2e suite where Chrome is available. Locally: `npm run test:harness` (fast), `npm run test:harness:e2e` (real host and Chrome, several minutes, includes the scaffolder case). `t3.json` "Verify" is `typecheck`, `test`, `validate:all`, `test:harness`.
+
+## Exit codes
+
+`0` ok, `1` failure, `2` usage, `3` invalid bundle (host), `4` activation error or unknown mode (host), `5` readiness timeout (host), `6` build failed, `7` validation failed (including `dev/` content inside `dist/`).
+
+## Rollback
+
+Delete `.cache/` (host, re-created by `plugin:setup`) and `artifacts/`. Revert a re-pin by restoring `harness/host.json` and the synced `shared/sdk`, then `plugin:setup`.
+
+## Platforms and verification status
+
+| Area | Status |
+| --- | --- |
+| Linux (x64), Node 26, Chrome | Verified (e2e, Agent Browser drive) |
+| macOS, Windows | NOT VERIFIED |
+| T3 Code live session with Claude | NOT VERIFIED |
+| T3 Code live session with Codex | NOT VERIFIED |
+| T3 Code live session with Antigravity | NOT VERIFIED |
+
+## Plugin author checklist
+
+`npm run create:plugin <id> "Name" -- --template=lab|library|tool [--dir <parent>]` (without `--dir` the plugin is registered as an npm workspace; with it, use `--path`). The generated build never copies `dev/` into `dist/`.

@@ -54,3 +54,27 @@ test("plugin:browser argument check blocks real-browser attach, profiles and non
   assert.deepEqual(checkBrowserArgs(["snapshot"]).urls, []);
   assert.deepEqual(checkBrowserArgs(["--json", "screenshot", "artifacts/a.png"]).urls, []);
 });
+
+test("every `npm run <script>` named in t3.json, skills and docs exists in package.json", () => {
+  const scripts = new Set(Object.keys(JSON.parse(rootPackage()).scripts));
+  const files = [
+    "t3.json",
+    ".claude/skills/plugin-ui-review/SKILL.md",
+    ".agents/skills/plugin-ui-review/SKILL.md",
+    "docs/plugin-dev-harness.md",
+    "AGENTS.md",
+    "README.md",
+    "harness/README.md",
+  ];
+  for (const file of files) {
+    const text = fs.readFileSync(path.join(repoRoot, file), "utf8");
+    for (const [, name] of text.matchAll(/npm run (?:-s )?([a-z][a-z0-9:-]*)/g)) {
+      assert.ok(scripts.has(name), `${file} references missing npm script "${name}"`);
+    }
+  }
+  const skills = ["claude", "agents"].map((d) => fs.readFileSync(path.join(repoRoot, `.${d}`, "skills", "plugin-ui-review", "SKILL.md"), "utf8"));
+  assert.equal(skills[0], skills[1], "the two skill copies must stay identical");
+  const t3 = JSON.parse(fs.readFileSync(path.join(repoRoot, "t3.json"), "utf8"));
+  const allowed = new Set(["name", "command", "icon", "runOnWorktreeCreate", "async", "stopOnSettle", "runOnSettle", "previewUrl", "autoOpenPreview"]);
+  for (const script of t3.scripts) for (const key of Object.keys(script)) assert.ok(allowed.has(key), `t3.json: unsupported field ${key}`);
+});

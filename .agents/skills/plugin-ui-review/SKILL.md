@@ -1,0 +1,22 @@
+---
+name: plugin-ui-review
+description: Preview, test and review a LearnHarness plugin UI in a real browser. Use to see a plugin running, reproduce a plugin bug, or verify a plugin fix or UI change.
+---
+
+# Plugin UI review
+
+Full procedure and rules: `docs/plugin-dev-harness.md`. This is the checklist.
+
+1. `npm run plugin:doctor` and fix required failures (`npm run plugin:setup` prepares the pinned host).
+2. `npm run plugin:preview -- <plugin-id> [--scenario <s>] [--surface <s>] --detach`. Pick the plugin, scenario and surface that reproduce the case. Open the URLs it prints, never a fixed port.
+3. Drive the real interaction. Use the T3 `preview_*` tools when present and authorized; otherwise `npm run plugin:browser -- open <url>`, `snapshot`, `click @ref`, `screenshot artifacts/<name>.png` (isolated Agent Browser, loopback instance only).
+4. Capture evidence for the failing and the fixed state (screenshots under `artifacts/`) and open them.
+5. Reproduce the bug first, then fix the plugin source, `npm run plugin:restart -- <plugin-id>` to rebuild (storage persists).
+6. `npm run test:ui -- <plugin-id>` (add `--a11y-strict` for accessibility) and the plugin's own tests.
+7. `npm run plugin:stop` for every instance you started.
+
+Rules:
+- Never write to the real desktop profile: do not run `scripts/install-plugin.mjs` without an explicit scratch target.
+- Never `pkill`/`kill` by name or port; use `plugin:stop`.
+- Never auto-connect to or import from the user's own browser.
+- Stop what you start. Report commands, exit codes and evidence paths; do not claim a check you did not run.
