@@ -26,7 +26,7 @@ By default the host is the commit pinned in `harness/host.json`, checked out in 
 | Need | Command |
 | --- | --- |
 | Use the HEAD commit of your own host checkout (a worktree of it in `.cache/host/local-<sha>`, older `local-*` worktrees are pruned; uncommitted changes are not included) | `npm run plugin:setup -- --host <path>` |
-| Use your checkout as is, including uncommitted changes | `npm run plugin:setup -- --host <path> --in-place` (never installs into your checkout: if it lacks `node_modules` or `plugins:setup` output, setup says so and you run `npm ci && npm run plugins:setup` there yourself) |
+| Use your checkout as is, including uncommitted changes | `npm run plugin:setup -- --host <path> --in-place` (never installs into your checkout: if it lacks `node_modules` or `plugins:setup` output, setup says so and you run the host's own `npm ci` and its `plugins:setup` script there yourself) |
 | Back to the pin | `npm run plugin:setup -- --pinned` |
 | Re-pin to a ref or sha | `npm run plugin:setup -- --pin <sha\|ref>` (rewrites `harness/host.json`; commit it, then run `plugin:doctor` and `sdk:sync`) |
 
