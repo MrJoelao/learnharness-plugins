@@ -25,8 +25,8 @@ By default the host is the commit pinned in `harness/host.json`, checked out in 
 
 | Need | Command |
 | --- | --- |
-| Use the HEAD commit of your own host checkout (a worktree of it; uncommitted changes are not included) | `npm run plugin:setup -- --host <path>` |
-| Use your checkout as is, including uncommitted changes | `npm run plugin:setup -- --host <path> --in-place` |
+| Use the HEAD commit of your own host checkout (a worktree of it in `.cache/host/local-<sha>`, older `local-*` worktrees are pruned; uncommitted changes are not included) | `npm run plugin:setup -- --host <path>` |
+| Use your checkout as is, including uncommitted changes | `npm run plugin:setup -- --host <path> --in-place` (never installs into your checkout: if it lacks `node_modules` or `plugins:setup` output, setup says so and you run `npm ci && npm run plugins:setup` there yourself) |
 | Back to the pin | `npm run plugin:setup -- --pinned` |
 | Re-pin to a ref or sha | `npm run plugin:setup -- --pin <sha\|ref>` (rewrites `harness/host.json`; commit it, then run `plugin:doctor` and `sdk:sync`) |
 
@@ -42,8 +42,8 @@ It builds, validates, boots an isolated instance (scratch under `/tmp/lh-run.*`,
 
 - Plugin resolution: `<id>`, else `--path`, else `LH_PLUGIN`, else the plugin containing the cwd, else the only workspace. Otherwise the list is printed and the exit code is 2; a prompt appears only on a TTY (so it works in a T3 action terminal, and `LH_PLUGIN=<id>` skips it).
 - A surface is a place to open: `mode` (`modeId`), `view` (`viewId`, served at `/plugins/<id>/<viewId>`), `settings` (the host's plugin settings dialog), `route` (`path`). Without `dev/harness.json`, one `mode` surface per registered mode plus `settings` are discovered. Views and routes only come from the file.
-- A scenario is a named starting state (`dev/harness.json` `scenarios`): a module with `setup(ctx)` after the instance is ready and `teardown(ctx)` before stop. `ctx = {baseUrl, plugin, scratch, dataDir, surfaces, api:{get,post,put,del,createWorkspace,callPlugin}, restart(), log}`. `ctx.restart()` is available in `test:ui`, not in a foreground preview.
-- `npm run plugin:restart -- [<id>]` rebuilds and restarts a detached instance on the same scratch (storage persists). `npm run plugin:stop -- [<scratch>]` stops and deletes it (default: the one in the host lock; idempotent). Reset means a fresh instance.
+- A scenario is a named starting state (`dev/harness.json` `scenarios`): a module with `setup(ctx)` after the instance is ready and `teardown(ctx)` before stop. `ctx = {baseUrl, plugin, scratch, dataDir, surfaces, api:{get,post,put,del,createWorkspace,callPlugin}, restart(), log}`. `ctx.restart()` is available in `test:ui`, not in a foreground preview. The scenario's `env` is validated once and saved in the scratch (`harness-session.json`), so `ctx.restart()`, the testkit's `restart()` and `plugin:restart` all restart with it; it disappears with the scratch.
+- `npm run plugin:restart -- [<id>]` rebuilds and restarts a detached instance on the same scratch (storage persists). `npm run plugin:stop -- [<scratch>]` stops and deletes it (default: the one in the host lock; idempotent). Scenario `teardown` runs for foreground previews and `test:ui`; it is NOT run for a detached preview (`plugin:stop` only closes the Agent Browser session and stops the instance). If a detached preview fails after launch (scenario `setup` throws, unknown surface) the instance is stopped before exiting. `--surface` / a scenario `surface` opens only that mode's workspace and covers only that surface; without one, all declared and discovered surfaces are covered. Reset means a fresh instance.
 
 ### `dev/harness.json`
 
@@ -52,7 +52,7 @@ Optional; validated against `harness/schema/plugin-harness.schema.json`. Keys: `
 ## Interacting with the preview
 
 1. **T3 browser (preferred inside T3 Code).** Enable Settings -> Browser -> Agent browser access, then start a new session so the agent gets the `preview_*` tools. T3 also picks up the actions in `t3.json`. Both are local T3 settings, not `t3.json` fields. Open the URLs the launcher printed.
-2. **Agent Browser fallback.** `npm run plugin:browser -- <agent-browser args>` runs the host's pinned `agent-browser` with its own session (derived from the instance scratch) and Chrome from the shared finder. Example: `open <url>`, `snapshot`, `click @e3`, `screenshot artifacts/shot.png`, `close`. It refuses `--auto-connect`, `--cdp`, `--profile`, `connect`, session/state overrides, and any URL that is not the loopback URL of the running instance (the host's `scripts/ui/target-guard.mjs`).
+2. **Agent Browser fallback.** `npm run plugin:browser -- <agent-browser args>` runs the host's pinned `agent-browser` with its own session (derived from the instance scratch), Chrome from the shared finder and a harness-owned config (`.cache/agent-browser.json`, `autoConnect: false`) passed with `--config`, so `~/.agent-browser/config.json` (autoConnect, cdp, profile, provider, plugins) and `AGENT_BROWSER_*` variables are ignored. Example flow: `npm run plugin:browser -- open <url>`, `npm run plugin:browser -- snapshot -i`, `npm run plugin:browser -- click @e3`, `npm run plugin:browser -- screenshot artifacts/shot.png`, `npm run plugin:browser -- close`. Enforced: an allowlist of commands (`open goto navigate back forward reload snapshot click dblclick type fill press keyboard hover focus check uncheck select scroll scrollintoview wait screenshot get is find eval console errors close`) and of flags (`--json -i -c -d -s --annotate --by`); everything else is refused, including `--config`, `--engine`, `--args`, `--session`, providers, `--cdp`, `--auto-connect`, `connect`, `auth`, `tab`, `network`, `state`, `batch`, `plugin`. `open`/`goto`/`navigate` targets must be the loopback URL of the running instance (the host's `scripts/ui/target-guard.mjs`). NOT enforced: navigation inside the page after load (a link click, `eval`) is not intercepted; the page is a plugin you trust. `plugin:stop` closes the session.
 3. **Terminal only.** `npm run test:ui` needs no human or agent browser; it drives Chrome itself and writes evidence.
 
 ## Evidence, reproducing bugs, verifying fixes
@@ -90,7 +90,7 @@ Plugins are trusted local code. The scratch is an isolation of data (separate pr
 
 ## CI
 
-`.github/workflows/plugin-harness.yml` (when present) runs the unit tests, and the e2e suite where Chrome is available. Locally: `npm run test:harness` (fast), `npm run test:harness:e2e` (real host and Chrome, several minutes, includes the scaffolder case). `t3.json` "Verify" is `typecheck`, `test`, `validate:all`, `test:harness`.
+`.github/workflows/plugin-harness.yml` runs on push (main, dev) and pull requests: job `plugins` (build, typecheck, test, validate:all, `test:harness`) and job `harness-e2e` (pinned host, Chrome on ubuntu-24.04, `test:harness:e2e`). Locally: `npm run test:harness` (fast), `npm run test:harness:e2e` (real host and Chrome, several minutes, includes the scaffolder case). `t3.json` "Verify" is `typecheck`, `test`, `validate:all`, `test:harness`.
 
 ## Exit codes
 
@@ -104,11 +104,12 @@ Delete `.cache/` (host, re-created by `plugin:setup`) and `artifacts/`. Revert a
 
 | Area | Status |
 | --- | --- |
-| Linux (x64), Node 26, Chrome | Verified (e2e, Agent Browser drive) |
-| macOS, Windows | NOT VERIFIED |
-| T3 Code live session with Claude | NOT VERIFIED |
-| T3 Code live session with Codex | NOT VERIFIED |
-| T3 Code live session with Antigravity | NOT VERIFIED |
+| Linux (x64), Node 26, Chrome | Verified (e2e, Agent Browser drive, CI) |
+| macOS | NOT VERIFIED |
+| Windows | Unsupported (the host uses POSIX process groups) |
+| T3 Code, Claude Code with `preview_*` tools | VERIFIED: fixture-mode opened, Increment clicked, counter 0 -> 1 (RPC + backend event), tab closed, instance stopped |
+| T3 Code, Codex (gpt-6-luna) | PARTIAL: `preview_*` available, page opened and snapshot taken; interaction not completed |
+| T3 Code, Antigravity | NOT VERIFIED (provider quota exhausted during the run) |
 
 ## Plugin author checklist
 

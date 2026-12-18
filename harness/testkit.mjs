@@ -40,7 +40,7 @@ export async function connect() {
     captureEvidence: (name) => screenshot(page, preview.evidenceDir, `test-${name.replace(/[^\w-]+/g, "-")}`),
     /** Host restart on the same scratch: storage persists, the page must be reloaded afterwards. */
     restart: async () => {
-      await restartInstance({ dir: preview.hostDir }, preview.scratch, preview.plugin.dir);
+      await restartInstance({ dir: preview.hostDir }, preview.scratch, preview.plugin.dir); // scenario env comes from the scratch's session file
     },
     close: () => browser.close(),
   };

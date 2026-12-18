@@ -55,7 +55,7 @@ export async function prepareSession({ plugin, harness, launch, scenario, surfac
     const ws = await api.createWorkspace(modeId, `${modeId} (harness)`);
     launchPlugin.workspaces.push({ modeId, id: ws.id, url: `${launch.url}/workspaces/${ws.id}` });
   }
-  const all = deriveSurfaces({ baseUrl: launch.url, pluginId: plugin.id, launchPlugin, harness });
+  const all = deriveSurfaces({ baseUrl: launch.url, pluginId: plugin.id, launchPlugin, harness, selected });
   const surfaces = pickSurfaces({ surfaces: all, surfaceId, scenario: scenario?.def });
   const dataDir = path.join(launch.scratch, "scenario-data");
   fs.mkdirSync(dataDir, { recursive: true });

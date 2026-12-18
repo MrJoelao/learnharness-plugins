@@ -3,7 +3,7 @@ import fs from "node:fs";
 import path from "node:path";
 import readline from "node:readline/promises";
 import { spawnSync } from "node:child_process";
-import { repoRoot } from "./host.mjs";
+import { hostModule, repoRoot, resolveHost } from "./host.mjs";
 import { EMPTY_HARNESS, EXIT, findDistLeaks, parseHarnessJson, selectPlugin } from "./preview-pure.mjs";
 
 const readJson = (file) => JSON.parse(fs.readFileSync(file, "utf8"));
@@ -56,10 +56,10 @@ export async function resolvePlugin({ id, pathArg, env = process.env, cwd = proc
 }
 
 /** Load dev/harness.json (optional). Surfaces/scenarios stay declarative; modules load lazily. */
-export function loadHarness(plugin) {
+export function loadHarness(plugin, { secretEnv } = {}) {
   const file = path.join(plugin.dir, "dev", "harness.json");
   if (!fs.existsSync(file)) return { ...EMPTY_HARNESS, devDir: null };
-  return { ...parseHarnessJson(readJson(file)), devDir: path.join(plugin.dir, "dev") };
+  return { ...parseHarnessJson(readJson(file), { secretEnv }), devDir: path.join(plugin.dir, "dev") };
 }
 
 /** Resolve a "./relative" path declared in harness.json to a file inside dev/. */
@@ -116,7 +116,9 @@ export async function preparePlugin({ id, pathArg, noBuild, log }) {
   let harness;
   try {
     plugin = await resolvePlugin({ id, pathArg });
-    harness = loadHarness(plugin);
+    const host = resolveHost();
+    const secretEnv = host ? (await hostModule(host, "scripts/isolated-env.mjs").catch(() => null))?.AMBIENT_SECRET_ENV : undefined;
+    harness = loadHarness(plugin, { secretEnv });
   } catch (error) {
     throw new ExitError(error.message, error instanceof UsageError ? EXIT.USAGE : EXIT.VALIDATE);
   }

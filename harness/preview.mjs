@@ -6,12 +6,14 @@
  *                             [--no-build] [--detach] [--json]
  *
  * Foreground by default: Ctrl+C stops the instance through the host's own handler.
- * --detach leaves it running (stop with `npm run plugin:stop`, rebuild with `npm run plugin:restart`).
+ * --detach leaves it running (stop with `npm run plugin:stop`, rebuild with `npm run plugin:restart`); scenario
+ * `teardown` is not run for detached sessions. A failure after launch (scenario setup, unknown surface) stops the instance.
+ * The scenario env is kept in the scratch, so `plugin:restart` restarts with it.
  * Exit codes: 0 ok, 1 failure, 2 usage, 3/4/5 host (bundle / activation / readiness), 6 build, 7 validation.
  */
 import { parseArgs } from "node:util";
 import { spawn } from "node:child_process";
-import { requireHost, startArgs, startInstance } from "./lib/launcher.mjs";
+import { requireHost, startArgs, startInstance, stopInstance } from "./lib/launcher.mjs";
 import { ExitError, main, preparePlugin } from "./lib/plugin.mjs";
 import { describeExit, EXIT, modesToOpen } from "./lib/preview-pure.mjs";
 import { loadScenario, prepareSession, runHook } from "./lib/scenario.mjs";
@@ -83,6 +85,7 @@ await main(async () => {
     await runHook(scenario, "setup", session.ctx);
   } catch (error) {
     if (child) { stopping = true; await shutdown("SIGINT"); await exited; }
+    else stopInstance(host, launch.scratch);
     throw error;
   }
 

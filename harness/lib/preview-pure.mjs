@@ -2,7 +2,7 @@
 
 const SLUG = /^[a-z0-9][a-z0-9-]*$/;
 const ENV_NAME = /^[A-Z_][A-Z0-9_]*$/;
-/** Mirrors the host's isolatedEnv filter: such variables never reach the instance. */
+/** Fallback for the host's AMBIENT_SECRET_ENV (used before a host is prepared). */
 export const SECRET_ENV = /(API_KEY|ACCESS_KEY|SECRET|_TOKEN|_AUTH|CREDENTIALS)/i;
 const SURFACE_KINDS = ["mode", "view", "settings", "route"];
 const KIND_FIELD = { mode: "modeId", view: "viewId", route: "path" };
@@ -43,7 +43,7 @@ function parseSurface(raw, i, errors) {
   return { id: raw.id, kind: raw.kind, ...(field && { [field]: raw[field] }), ...(raw.ready && { ready: raw.ready }) };
 }
 
-function parseScenario(raw, i, errors) {
+function parseScenario(raw, i, errors, secretEnv) {
   const where = `scenarios[${i}]`;
   if (!raw || typeof raw !== "object" || Array.isArray(raw)) return void errors.push(`${where}: must be an object`);
   checkKeys(raw, ["id", "description", "surface", "module", "env"], where, errors);
@@ -57,7 +57,7 @@ function parseScenario(raw, i, errors) {
     else {
       for (const [name, value] of Object.entries(raw.env)) {
         if (!ENV_NAME.test(name)) errors.push(`${where}.env.${name}: invalid variable name`);
-        else if (SECRET_ENV.test(name)) errors.push(`${where}.env.${name}: secret-looking names are dropped by the host's isolated env; pick another name`);
+        else if (secretEnv.test(name)) errors.push(`${where}.env.${name}: secret-looking names are dropped by the host's isolated env; pick another name`);
         else if (typeof value !== "string") errors.push(`${where}.env.${name}: must be a string`);
         else env[name] = value;
       }
@@ -77,8 +77,8 @@ function parseTest(raw, i, errors) {
   return { path: entry.path, requires };
 }
 
-/** Validate and normalise dev/harness.json. Throws one Error listing every problem. */
-export function parseHarnessJson(value) {
+/** Validate and normalise dev/harness.json. Throws one Error listing every problem. `secretEnv`: the host's AMBIENT_SECRET_ENV when known. */
+export function parseHarnessJson(value, { secretEnv = SECRET_ENV } = {}) {
   const errors = [];
   if (!value || typeof value !== "object" || Array.isArray(value)) throw new Error("harness.json: must be an object");
   checkKeys(value, ["$schema", "surfaces", "defaultSurface", "scenarios", "tests"], "harness.json", errors);
@@ -88,7 +88,7 @@ export function parseHarnessJson(value) {
     return value[key];
   };
   const surfaces = list("surfaces").map((s, i) => parseSurface(s, i, errors)).filter(Boolean);
-  const scenarios = list("scenarios").map((s, i) => parseScenario(s, i, errors)).filter(Boolean);
+  const scenarios = list("scenarios").map((s, i) => parseScenario(s, i, errors, secretEnv)).filter(Boolean);
   const tests = list("tests").map((t, i) => parseTest(t, i, errors)).filter(Boolean);
   for (const [name, items] of [["surfaces", surfaces], ["scenarios", scenarios]]) {
     const seen = new Set();
@@ -147,14 +147,16 @@ export function missingWorkspaceModes({ launchPlugin, harness, selected }) {
 
 /**
  * Resolve concrete surfaces: declared ones first, then discovered modes, then settings.
+ * With `selected`, only that surface's workspace was opened, so other mode surfaces are skipped.
  * Settings is a dialog opened by the host's own event, so its url is the app home.
  */
-export function deriveSurfaces({ baseUrl, pluginId, launchPlugin, harness }) {
+export function deriveSurfaces({ baseUrl, pluginId, launchPlugin, harness, selected }) {
   const out = [];
   const workspaceFor = (modeId) => launchPlugin.workspaces.find((w) => w.modeId === modeId);
   for (const s of harness.surfaces) {
     if (s.kind === "mode") {
       const ws = workspaceFor(s.modeId);
+      if (!ws && selected && selected !== s.id) continue;
       if (!ws) throw new Error(`Surface "${s.id}": no workspace exists for mode "${s.modeId}" (is the mode registered?)`);
       out.push({ ...s, url: ws.url, workspaceId: ws.id });
     } else if (s.kind === "view") out.push({ ...s, url: `${baseUrl}/plugins/${enc(pluginId)}/${enc(s.viewId)}` });
@@ -192,16 +194,9 @@ export function sanitize(text, { scratch, hostDir, pluginDir, home } = {}) {
     .replace(/\b[A-Za-z0-9_-]{32,}\b/g, "<redacted>");
 }
 
-/** Noise that every host page produces and no plugin controls. */
-const IGNORED_URL = /\/favicon\.ico$|\/api\/stt\/token$/;
-export const isIgnoredUrl = (url) => IGNORED_URL.test(String(url).split(/[?#]/)[0]);
-
 /** Files that must never ship inside dist. */
 export function findDistLeaks(relativePaths) {
-  return relativePaths.filter((p) => {
-    const parts = p.split("/");
-    return parts.includes("dev") || parts.at(-1) === "harness.json" || /\.test\.[cm]?js$/.test(p) || parts.includes("scenarios");
-  });
+  return relativePaths.map((p) => p.replaceAll("\\", "/")).filter((p) => p === "dev" || p.startsWith("dev/") || p.split("/").at(-1) === "harness.json" || /\.(test|spec)\.[^/]+$/.test(p));
 }
 
 export const loopbackUrl = (value) => {
@@ -213,22 +208,30 @@ export const loopbackUrl = (value) => {
   }
 };
 
-const BLOCKED_BROWSER_FLAGS = /^--(auto-connect|cdp|profile|provider|session|session-name|executable-path|user-data-dir|extension|allow-file-access|state|storage-state)(=|$)/;
-const BLOCKED_BROWSER_COMMANDS = new Set(["connect", "auth", "install", "profiles", "provider"]);
-const NAVIGATING_COMMANDS = new Set(["open", "goto", "navigate", "read"]);
-const URL_LIKE = /^[a-z][a-z0-9+.-]*:\/?\/?/i;
+/** Agent Browser commands the wrapper allows (no auth, connect, network, storage, upload, record, batch, plugin, tab). */
+const BROWSER_COMMANDS = new Set([
+  "open", "goto", "navigate", "back", "forward", "reload", "snapshot", "click", "dblclick", "type", "fill", "press", "keyboard", "hover",
+  "focus", "check", "uncheck", "select", "scroll", "scrollintoview", "wait", "screenshot", "get", "is", "find", "eval", "console", "errors", "close",
+]);
+const NAVIGATING_COMMANDS = new Set(["open", "goto", "navigate"]);
+const BROWSER_FLAGS = new Set(["--json", "-i", "--interactive", "-c", "--compact", "-d", "--depth", "-s", "--selector", "--annotate", "--by"]);
+const FLAGS_WITH_VALUE = new Set(["-d", "--depth", "-s", "--selector", "--by"]);
 
 /**
- * Validate `plugin:browser` arguments. Returns `{ok:true, urls}` (every URL the call would
- * navigate to or mention, for the caller's target guard) or `{ok:false, reason}`.
+ * Validate `plugin:browser` arguments against an allowlist of commands and flags. Returns
+ * `{ok:true, urls}` (navigation targets for the caller's target guard) or `{ok:false, reason}`.
+ * Only navigation commands are guarded; in-page navigation after load (clicks, eval) is not intercepted.
  */
 export function checkBrowserArgs(args) {
-  if (args.length === 0) return { ok: false, reason: "no agent-browser command given" };
-  const flag = args.find((a) => BLOCKED_BROWSER_FLAGS.test(a));
-  if (flag) return { ok: false, reason: `${flag.split("=")[0]} is managed by the harness (isolated session, no real-browser attach, no profile or state import)` };
-  const cmd = args.find((a) => !a.startsWith("-"));
-  if (BLOCKED_BROWSER_COMMANDS.has(cmd)) return { ok: false, reason: `command "${cmd}" is not allowed (could attach to or import a real browser)` };
-  const positionals = args.filter((a) => !a.startsWith("-"));
-  const urls = positionals.filter((a, i) => URL_LIKE.test(a) || (i === 1 && NAVIGATING_COMMANDS.has(cmd)));
-  return { ok: true, urls };
+  const positionals = [];
+  for (let i = 0; i < args.length; i += 1) {
+    const arg = args[i];
+    if (!arg.startsWith("-") || /^-\d+$/.test(arg)) positionals.push(arg);
+    else if (BROWSER_FLAGS.has(arg)) i += FLAGS_WITH_VALUE.has(arg) ? 1 : 0;
+    else return { ok: false, reason: `flag ${arg.split("=")[0]} is not allowed: the harness owns the browser's config, session, engine, launch args, providers and state` };
+  }
+  const [cmd] = positionals;
+  if (!cmd) return { ok: false, reason: "no agent-browser command given" };
+  if (!BROWSER_COMMANDS.has(cmd)) return { ok: false, reason: `command "${cmd}" is not allowed. Allowed: ${[...BROWSER_COMMANDS].join(", ")}` };
+  return { ok: true, urls: NAVIGATING_COMMANDS.has(cmd) ? positionals.slice(1, 2) : [] };
 }

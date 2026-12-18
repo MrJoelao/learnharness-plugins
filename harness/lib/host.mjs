@@ -51,18 +51,34 @@ export const currentEnv = (dir, commit) => ({
   lockfileHash: lockfileHash(dir),
 });
 
-const markerPath = (dir, source) =>
-  source === "in-place"
-    ? path.join(cacheDir, `in-place-${crypto.createHash("sha1").update(dir).digest("hex").slice(0, 12)}.json`)
-    : path.join(dir, MARKER);
+const markerPath = (dir) => path.join(dir, MARKER);
 
 function readJson(file) {
   try { return JSON.parse(fs.readFileSync(file, "utf8")); } catch { return null; }
 }
 
+const IN_PLACE_REQUIRED = ["node_modules", "node_modules/puppeteer-core", "scripts/ui/cli.mjs"];
+
+/** An in-place host is the user's own checkout: it is only inspected, never installed into. */
 export function isPrepared({ dir, commit, source }) {
+  if (source === "in-place") return IN_PLACE_REQUIRED.filter((f) => !fs.existsSync(path.join(dir, f))).map((f) => `${f} missing`);
   if (!fs.existsSync(path.join(dir, "node_modules"))) return ["node_modules missing"];
-  return staleReasons(readJson(markerPath(dir, source)), currentEnv(dir, commit));
+  return staleReasons(readJson(markerPath(dir)), currentEnv(dir, commit));
+}
+
+/** Import a script of the prepared host by absolute path (its exports are the single source for shared helpers). */
+export const hostModule = (host, relative) => import(pathToFileURL(path.join(host.dir, relative)).href);
+
+/** Local-host worktrees are keyed by commit: drop the ones for older commits. */
+function pruneLocalWorktrees(keepDir, log) {
+  if (!fs.existsSync(cacheDir)) return;
+  for (const name of fs.readdirSync(cacheDir)) {
+    const dir = path.join(cacheDir, name);
+    if (!name.startsWith("local-") || dir === keepDir) continue;
+    log(`removing old local host worktree ${name}`);
+    if (!run("git", ["--git-dir", bareDir, "worktree", "remove", "--force", dir], { quiet: true }).ok) fs.rmSync(dir, { recursive: true, force: true });
+  }
+  run("git", ["--git-dir", bareDir, "worktree", "prune"], { quiet: true });
 }
 
 function ensureBare(pin, log) {
@@ -118,13 +134,17 @@ export function prepareHost(sel, log = () => {}) {
     ensureCommit(commit, local, log);
     host = { dir: path.join(cacheDir, `local-${commit.slice(0, 12)}`), commit, source: "local" };
     ensureWorktree(host.dir, commit, log);
+    pruneLocalWorktrees(host.dir, log);
     if (git(["status", "--porcelain"], { cwd: local })) log("note: uncommitted changes in the local host are NOT included (HEAD only); use --in-place");
   }
   const stale = isPrepared(host);
+  if (stale.length && host.source === "in-place") {
+    throw new Error(`In-place host ${host.dir} is not ready (${stale.join(", ")}). The harness never installs into your checkout; run there: npm ci && npm run plugins:setup`);
+  }
   if (stale.length) {
     log(`install needed: ${stale.join(", ")}`);
     install(host.dir, log);
-    fs.writeFileSync(markerPath(host.dir, host.source), `${JSON.stringify(currentEnv(host.dir, host.commit), null, 2)}\n`);
+    fs.writeFileSync(markerPath(host.dir), `${JSON.stringify(currentEnv(host.dir, host.commit), null, 2)}\n`);
   } else log("host already prepared");
   fs.mkdirSync(cacheDir, { recursive: true });
   fs.writeFileSync(currentPath, `${JSON.stringify({ ...host, pinCommit: pin.commit }, null, 2)}\n`);
@@ -143,7 +163,7 @@ export function resolveHost() {
 export async function findChrome(hostDir) {
   if (process.env.CHROME_PATH) return fs.existsSync(process.env.CHROME_PATH) ? process.env.CHROME_PATH : null;
   try {
-    const mod = await import(pathToFileURL(path.join(hostDir, "scripts", "isolated-env.mjs")).href);
+    const mod = await hostModule({ dir: hostDir }, "scripts/isolated-env.mjs");
     return mod.findChrome();
   } catch { /* host helper unavailable or found nothing: fall back */ }
   const fixed = ["/usr/bin/google-chrome", "/usr/bin/google-chrome-stable", "/usr/bin/chromium", "/usr/bin/chromium-browser", "/snap/bin/chromium", "/Applications/Google Chrome.app/Contents/MacOS/Google Chrome"];

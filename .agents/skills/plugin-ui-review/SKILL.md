@@ -9,7 +9,7 @@ Full procedure and rules: `docs/plugin-dev-harness.md`. This is the checklist.
 
 1. `npm run plugin:doctor` and fix required failures (`npm run plugin:setup` prepares the pinned host).
 2. `npm run plugin:preview -- <plugin-id> [--scenario <s>] [--surface <s>] --detach`. Pick the plugin, scenario and surface that reproduce the case. Open the URLs it prints, never a fixed port.
-3. Drive the real interaction. Use the T3 `preview_*` tools when present and authorized; otherwise `npm run plugin:browser -- open <url>`, `snapshot`, `click @ref`, `screenshot artifacts/<name>.png` (isolated Agent Browser, loopback instance only).
+3. Drive the real interaction. Use the T3 `preview_*` tools when present and authorized; otherwise the Agent Browser wrapper: `npm run plugin:browser -- open <url>`, `npm run plugin:browser -- snapshot -i`, `npm run plugin:browser -- click @e3`, `npm run plugin:browser -- screenshot artifacts/<name>.png` (own session and config, allowlisted commands, loopback instance only).
 4. Capture evidence for the failing and the fixed state (screenshots under `artifacts/`) and open them.
 5. Reproduce the bug first, then fix the plugin source, `npm run plugin:restart -- <plugin-id>` to rebuild (storage persists).
 6. `npm run test:ui -- <plugin-id>` (add `--a11y-strict` for accessibility) and the plugin's own tests.

@@ -18,7 +18,7 @@ await main(async () => {
   const log = (m) => console.error(`[plugin:restart] ${m}`);
   const { plugin } = await preparePlugin({ id: positionals[0], pathArg: values.path, noBuild: values["no-build"], log });
   const host = requireHost();
-  const scratch = values.scratch ?? readLock(host)?.scratch;
+  const scratch = values.scratch ?? (await readLock(host))?.scratch;
   if (!scratch) throw new ExitError("No running instance to restart (start one with: npm run plugin:preview -- --detach)", EXIT.USAGE);
   const launch = await restartInstance(host, scratch, plugin.dir);
   if (values.json) console.log(JSON.stringify(launch));

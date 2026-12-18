@@ -1,6 +1,6 @@
 import test from "node:test";
 import assert from "node:assert/strict";
-import { deriveSurfaces, findDistLeaks, isIgnoredUrl, loopbackUrl, missingWorkspaceModes, modesToOpen, parseHarnessJson, pickSurfaces, sanitize, selectPlugin } from "../lib/preview-pure.mjs";
+import { checkBrowserArgs, deriveSurfaces, findDistLeaks, loopbackUrl, missingWorkspaceModes, modesToOpen, parseHarnessJson, pickSurfaces, sanitize, selectPlugin } from "../lib/preview-pure.mjs";
 
 const plugins = [{ id: "a", dir: "/r/a" }, { id: "b", dir: "/r/b" }];
 
@@ -65,6 +65,18 @@ test("deriveSurfaces: declared, discovered modes, settings fallback", () => {
   assert.throws(() => deriveSurfaces({ baseUrl: "http://localhost:1", pluginId: "p", launchPlugin: { ...launchPlugin, workspaces: [] }, harness }), /no workspace/);
 });
 
+test("deriveSurfaces: a selected mode surface does not require the other mode workspaces", () => {
+  const harness = parseHarnessJson({ surfaces: [{ id: "a", kind: "mode", modeId: "m1" }, { id: "b", kind: "mode", modeId: "m2" }] });
+  const lp = { id: "p", modes: [{ modeId: "m1" }, { modeId: "m2" }], workspaces: [{ modeId: "m2", id: "w2", url: "http://localhost:1/workspaces/w2" }] };
+  const base = { baseUrl: "http://localhost:1", pluginId: "p", launchPlugin: lp, harness };
+  const only = deriveSurfaces({ ...base, selected: "b" });
+  assert.deepEqual(only.map((s) => s.id), ["b", "settings"]);
+  assert.throws(() => deriveSurfaces({ ...base, selected: "a" }), /no workspace exists for mode "m1"/);
+  assert.throws(() => deriveSurfaces(base), /no workspace/);
+  const both = { ...lp, workspaces: [...lp.workspaces, { modeId: "m1", id: "w1", url: "http://localhost:1/workspaces/w1" }] };
+  assert.deepEqual(deriveSurfaces({ ...base, launchPlugin: both }).map((s) => s.id), ["a", "b", "settings"]);
+});
+
 test("modes to open, missing workspaces, surface picking", () => {
   const harness = parseHarnessJson({ surfaces: [{ id: "a", kind: "mode", modeId: "m1" }, { id: "b", kind: "mode", modeId: "m2" }, { id: "v", kind: "view", viewId: "x" }] });
   assert.deepEqual(modesToOpen({ harness }), ["m1", "m2"]);
@@ -84,11 +96,26 @@ test("sanitize strips query strings, tokens and machine paths", () => {
   assert.equal(out, "GET http://localhost:3105/api/x failed in <scratch>/data and ~/p; <redacted> id <redacted>");
 });
 
-test("noise filter, dist leaks, loopback", () => {
-  assert.ok(isIgnoredUrl("http://localhost:1/favicon.ico?x=1"));
-  assert.ok(isIgnoredUrl("http://localhost:1/api/stt/token"));
-  assert.ok(!isIgnoredUrl("http://localhost:1/api/plugins"));
-  assert.deepEqual(findDistLeaks(["main.js", "dev/harness.json", "x/harness.json", "a.test.mjs", "scenarios/s.mjs", "styles.css"]), ["dev/harness.json", "x/harness.json", "a.test.mjs", "scenarios/s.mjs"]);
+test("dist leaks, loopback", () => {
+  assert.deepEqual(findDistLeaks(["main.js", "dev/harness.json", "x/harness.json", "a.test.mjs", "b/c.spec.ts", "assets/scenarios/x.json", "assets/dev/ok.png", "dev\\win.js", "styles.css"]), ["dev/harness.json", "x/harness.json", "a.test.mjs", "b/c.spec.ts", "dev/win.js"]);
   assert.ok(loopbackUrl("http://localhost:3105") && loopbackUrl("http://127.0.0.1:1") && loopbackUrl("http://[::1]:1"));
   assert.ok(!loopbackUrl("http://example.com") && !loopbackUrl("https://localhost") && !loopbackUrl("nonsense"));
+});
+
+test("checkBrowserArgs: allowlist of commands and flags, navigation targets returned", () => {
+  assert.deepEqual(checkBrowserArgs(["open", "http://localhost:3105/x"]), { ok: true, urls: ["http://localhost:3105/x"] });
+  assert.deepEqual(checkBrowserArgs(["snapshot", "-i"]), { ok: true, urls: [] });
+  assert.deepEqual(checkBrowserArgs(["snapshot", "-d", "3", "-s", "#app"]), { ok: true, urls: [] });
+  assert.deepEqual(checkBrowserArgs(["scroll", "down", "-200"]), { ok: true, urls: [] });
+  assert.deepEqual(checkBrowserArgs(["fill", "@e2", "http://example.com"]), { ok: true, urls: [] });
+  for (const bad of [[], ["batch", "open http://example.com"], ["--config", "x.json", "snapshot"], ["--config=x.json", "snapshot"], ["--engine", "firefox", "open", "http://localhost:1"], ["--args", "--foo", "snapshot"],
+    ["--auto-connect", "snapshot"], ["-p", "browserbase", "snapshot"], ["--provider", "x", "open"], ["snapshot", "--cdp", "9222"], ["connect", "9222"], ["auth", "list"], ["plugin", "list"], ["tab", "new", "http://example.com"], ["close", "--all"], ["state", "load", "x"]]) {
+    assert.equal(checkBrowserArgs(bad).ok, false, JSON.stringify(bad));
+  }
+});
+
+test("parseHarnessJson uses the supplied secret env pattern", () => {
+  const value = { scenarios: [{ id: "s", module: "./s.mjs", env: { MY_FLAG: "1" } }] };
+  assert.ok(parseHarnessJson(value));
+  assert.throws(() => parseHarnessJson(value, { secretEnv: /FLAG/ }), /secret-looking/);
 });

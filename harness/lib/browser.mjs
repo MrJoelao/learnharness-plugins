@@ -3,7 +3,6 @@ import fs from "node:fs";
 import path from "node:path";
 import { createRequire } from "node:module";
 import { findChrome } from "./host.mjs";
-import { isIgnoredUrl } from "./preview-pure.mjs";
 
 export const VIEWPORT = { width: 1280, height: 800 };
 const NAV_TIMEOUT = 60_000;
@@ -25,18 +24,17 @@ export async function setTheme(api, mode) {
   return theme.id;
 }
 
-/** Collects what a page emitted; ignorable host noise is dropped at the source. */
-export function watchPage(page) {
-  const seen = { console: [], http: [], pageErrors: [] };
-  page.on("console", (msg) => {
-    if (msg.type() !== "error" || isIgnoredUrl(msg.location()?.url ?? "")) return;
-    seen.console.push({ text: msg.text(), url: msg.location()?.url ?? "" });
-  });
-  page.on("pageerror", (error) => seen.pageErrors.push({ text: String(error?.message ?? error) }));
-  page.on("response", (res) => {
-    if (res.status() >= 400 && !isIgnoredUrl(res.url())) seen.http.push({ status: res.status(), method: res.request().method(), url: res.url() });
-  });
+/** Collects what a page emitted through the host's own collector (shared noise list, off-origin navigation check). */
+export function watchPage(page, hostCheck, origin) {
+  const seen = { consoleErrors: [], pageErrors: [], failedRequests: [], badResponses: [], ignored: [] };
+  hostCheck.collectPageIssues(page, seen, { ignore: [...hostCheck.KNOWN_NOISE], origin });
   return seen;
+}
+
+/** In-app error texts (e.g. "Plugin Error") on the page, described by the host's own helper. */
+export async function inAppErrors(page, hostCheck) {
+  const hits = await page.evaluate(hostCheck.findInAppErrors, hostCheck.IN_APP_ERROR_TEXT);
+  return hits.map((hit) => hostCheck.describeInAppError(hit, page.url()));
 }
 
 const idle = (page) => page.waitForNetworkIdle({ idleTime: 800, concurrency: 2, timeout: SETTLE_TIMEOUT }).catch(() => undefined);

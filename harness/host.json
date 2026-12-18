@@ -1,6 +1,6 @@
 {
   "repository": "https://github.com/MrJoelao/learnharness.git",
   "ref": "feat/plugin-preview",
-  "commit": "467c8207d91ed7adf1b148cc7f3fe920e683f0db",
+  "commit": "f629915ccf12dab55f1b92d4cf55db0b294b236d",
   "node": ">=26"
 }

@@ -6,15 +6,15 @@
  *                      [--a11y-strict] [--update-evidence]
  *
  * Evidence: artifacts/plugin-ui/<plugin-id>/<run-id>/ (report.json, screenshots, axe.json, server.log, tests.log),
- * written before the instance is stopped. Exit 0 all passed, 1 any failure, else the codes of plugin:preview.
+ * written before the instance is stopped (and again after it). Exit 0 all passed, 1 any failure, else the codes of plugin:preview.
  */
 import fs from "node:fs";
 import os from "node:os";
 import path from "node:path";
 import { parseArgs } from "node:util";
 import { spawn } from "node:child_process";
-import { launchBrowser, keyboardSmoke, openSurface, runAxe, screenshot, setTheme, watchPage } from "./lib/browser.mjs";
-import { repoRoot } from "./lib/host.mjs";
+import { inAppErrors, launchBrowser, keyboardSmoke, openSurface, runAxe, screenshot, setTheme, watchPage } from "./lib/browser.mjs";
+import { hostModule, repoRoot } from "./lib/host.mjs";
 import { HostError, requireHost, restartInstance, startInstance, stopInstance } from "./lib/launcher.mjs";
 import { devPath, ExitError, main, preparePlugin } from "./lib/plugin.mjs";
 import { EXIT, modesToOpen, sanitize } from "./lib/preview-pure.mjs";
@@ -49,38 +49,49 @@ await main(async () => {
     log(`${ok ? "PASS" : "FAIL"} ${surface ?? "-"}${theme ? `/${theme}` : ""} ${id}${detail && !ok ? `: ${clean(detail).split("\n")[0]}` : ""}`);
   };
   const writeReport = () => {
-    report.ok = report.checks.every((c) => c.status === "PASS") && (report.stop ?? 0) === 0;
+    report.ok = report.checks.every((c) => c.status !== "FAIL") && (report.stop ?? 0) === 0;
     fs.writeFileSync(path.join(evidenceDir, "report.json"), `${JSON.stringify(report, null, 2)}\n`);
     fs.writeFileSync(path.join(evidenceDir, "axe.json"), `${JSON.stringify(report.axe, null, 2)}\n`);
   };
 
   let session = null;
   let browser = null;
-  let finalizing = false;
   let previewDir = null;
-  const finalize = async () => {
-    if (finalizing) return;
-    finalizing = true;
-    await browser?.close().catch(() => undefined);
-    if (launch) {
-      try {
-        const tail = fs.readFileSync(path.join(launch.scratch, "server.log"), "utf8").split("\n").slice(-200).join("\n");
-        fs.writeFileSync(path.join(evidenceDir, "server.log"), clean(tail));
-      } catch { /* no log */ }
+  let starting = null;
+  const testRun = { child: null, exited: null };
+  let finalizing = null;
+  const finalize = () => (finalizing ??= (async () => {
+    try {
+      await browser?.close().catch(() => undefined);
+      await stopTestChild(testRun);
+      if (launch) {
+        try {
+          const tail = fs.readFileSync(path.join(launch.scratch, "server.log"), "utf8").split("\n").slice(-200).join("\n");
+          fs.writeFileSync(path.join(evidenceDir, "server.log"), clean(tail));
+        } catch { /* no log */ }
+      }
+      writeReport();
+    } finally {
+      if (session && scenario) await runHook(scenario, "teardown", session.ctx).catch((e) => log(`teardown failed: ${e.message}`));
+      if (launch) report.stop = stopInstance(host, launch.scratch);
+      if (previewDir) fs.rmSync(previewDir, { recursive: true, force: true });
+      writeReport();
     }
-    writeReport();
-    if (session && scenario) await runHook(scenario, "teardown", session.ctx).catch((e) => log(`teardown failed: ${e.message}`));
-    if (launch) report.stop = stopInstance(host, launch.scratch);
-    if (previewDir) fs.rmSync(previewDir, { recursive: true, force: true });
-    writeReport();
-  };
-  for (const sig of ["SIGINT", "SIGTERM"]) process.on(sig, () => finalize().then(() => process.exit(130)));
+  })());
+  for (const sig of ["SIGINT", "SIGTERM"]) {
+    process.on(sig, async () => {
+      await starting?.catch(() => undefined); // the host CLI got the signal too (runCli forwards it) and stops its own instance
+      await finalize().catch(() => undefined);
+      process.exit(130);
+    });
+  }
 
   let bootCode = 0;
   try {
     const open = modesToOpen({ harness, scenario: scenario?.def });
     try {
-      launch = await startInstance(host, { pluginDir: plugin.dir, open }, scenario?.def.env);
+      starting = startInstance(host, { pluginDir: plugin.dir, open }, scenario?.def.env).then((l) => { launch = l; });
+      await starting;
     } catch (error) {
       check("boot", null, null, false, error.message);
       bootCode = error instanceof HostError ? error.exitCode : 1;
@@ -97,18 +108,20 @@ await main(async () => {
       throw error;
     }
 
+    const hostCheck = await hostModule(host, "scripts/ui/check.mjs");
+    const origin = new URL(launch.url).origin;
     browser = await launchBrowser(host.dir);
     for (const theme of ["dark", "light"]) {
       const themeId = await setTheme(session.ctx.api, theme);
       for (const surface of session.all) {
         const page = await browser.newPage();
-        const seen = watchPage(page);
+        const seen = watchPage(page, hostCheck, origin);
         const at = (id, ok, detail) => check(id, surface.id, theme, ok, detail);
         try {
           const res = await openSurface(page, surface, plugin.id);
           at("load", !res || res.status() < 400, `status ${res?.status()}`);
-          const text = await page.evaluate(() => document.body.innerText);
-          at("no-plugin-error", !text.includes("Plugin Error"), text.slice(0, 300));
+          const errors = await inAppErrors(page, hostCheck);
+          at("no-plugin-error", !errors.length, errors.join("\n"));
           const isDark = await page.evaluate(() => document.documentElement.classList.contains("dark"));
           at("theme-applied", isDark === (theme === "dark"), `theme ${themeId}, html.dark=${isDark}`);
           await screenshot(page, evidenceDir, `${surface.id}-${theme}`);
@@ -123,9 +136,9 @@ await main(async () => {
         } catch (error) {
           at("load", false, error.message);
         }
-        at("console-errors", !seen.console.length, seen.console.map((c) => c.text).join("\n"));
-        at("http-errors", !seen.http.length, seen.http.map((h) => `${h.status} ${h.method} ${h.url}`).join("\n"));
-        at("page-errors", !seen.pageErrors.length, seen.pageErrors.map((e) => e.text).join("\n"));
+        at("console-errors", !seen.consoleErrors.length, seen.consoleErrors.join("\n"));
+        at("http-errors", !seen.badResponses.length && !seen.failedRequests.length, [...seen.badResponses, ...seen.failedRequests].join("\n"));
+        at("page-errors", !seen.pageErrors.length, seen.pageErrors.join("\n"));
         await page.close().catch(() => undefined);
       }
     }
@@ -136,7 +149,7 @@ await main(async () => {
     previewDir = fs.mkdtempSync(path.join(os.tmpdir(), "lh-preview-"));
     const previewJson = path.join(previewDir, "preview.json");
     fs.writeFileSync(previewJson, JSON.stringify({ url: launch.url, scratch: launch.scratch, pid: launch.pid, plugin, hostDir: host.dir, scenario: scenario?.def.id ?? null, surfaces: session.all.map(({ id, kind, url, workspaceId, ready }) => ({ id, kind, url, workspaceId, ready })), evidenceDir }));
-    await runPluginTests({ harness, plugin, host, launch, previewJson, evidenceDir, report, check, clean });
+    await runPluginTests({ harness, plugin, host, launch, previewJson, evidenceDir, report, check, clean, testRun });
   } catch (error) {
     if (!report.checks.some((c) => c.status === "FAIL")) check("run", null, null, false, error.stack ?? error.message);
     log(`aborted: ${clean(error.message)}`);
@@ -152,13 +165,26 @@ await main(async () => {
   process.exit(bootCode || (report.ok ? 0 : 1));
 });
 
-async function runPluginTests({ harness, plugin, host, launch, previewJson, evidenceDir, report, check, clean }) {
+/** Kill the plugin-test process group we spawned and wait for it. */
+async function stopTestChild({ child, exited }) {
+  if (!child || child.exitCode !== null || child.signalCode) return;
+  const kill = (sig) => { try { process.kill(-child.pid, sig); } catch { /* already gone */ } };
+  kill("SIGTERM");
+  const timer = setTimeout(() => kill("SIGKILL"), 5000);
+  await exited;
+  clearTimeout(timer);
+}
+
+async function runPluginTests({ harness, plugin, host, launch, previewJson, evidenceDir, report, check, clean, testRun }) {
   const files = [];
   const skipped = [];
   for (const entry of harness.tests) {
     const matched = fs.globSync(entry.path, { cwd: harness.devDir }).map((f) => devPath(harness, `./${f}`));
-    if (entry.requires.includes("network") && process.env.LH_HARNESS_ALLOW_EXTERNAL !== "1") skipped.push(...matched);
-    else files.push(...matched);
+    if (!matched.length) check("tests-glob", null, null, false, `"${entry.path}" matches no files in dev/`);
+    else if (entry.requires.includes("network") && process.env.LH_HARNESS_ALLOW_EXTERNAL !== "1") {
+      skipped.push(...matched);
+      report.checks.push({ id: "plugin-tests-network", surface: null, theme: null, status: "SKIPPED", detail: `${entry.path}: set LH_HARNESS_ALLOW_EXTERNAL=1 to run` });
+    } else files.push(...matched);
   }
   report.tests = { files: files.map((f) => path.relative(plugin.dir, f)), skipped: skipped.map((f) => path.relative(plugin.dir, f)), exitCode: null };
   if (!files.length) return;
@@ -173,9 +199,11 @@ async function runPluginTests({ harness, plugin, host, launch, previewJson, evid
     LH_TESTKIT: path.join(repoRoot, "harness", "testkit.mjs"),
   };
   let out = "";
-  const child = spawn(process.execPath, ["--test", "--test-concurrency=1", ...files], { cwd: plugin.dir, env, stdio: ["ignore", "pipe", "pipe"] });
+  const child = spawn(process.execPath, ["--test", "--test-concurrency=1", ...files], { cwd: plugin.dir, env, stdio: ["ignore", "pipe", "pipe"], detached: true });
   for (const stream of [child.stdout, child.stderr]) stream.on("data", (c) => { out += c; process.stderr.write(c); });
-  const code = await new Promise((resolve) => child.on("close", (c) => resolve(c ?? 1)));
+  testRun.child = child;
+  testRun.exited = new Promise((resolve) => child.on("close", (c) => resolve(c ?? 1)));
+  const code = await testRun.exited;
   fs.writeFileSync(path.join(evidenceDir, "tests.log"), clean(out));
   report.tests.exitCode = code;
   const executed = Number(/^ℹ tests (\d+)/m.exec(out)?.[1] ?? 0);

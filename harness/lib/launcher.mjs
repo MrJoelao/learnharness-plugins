@@ -2,7 +2,7 @@
 import fs from "node:fs";
 import path from "node:path";
 import { spawn, spawnSync } from "node:child_process";
-import { resolveHost } from "./host.mjs";
+import { cacheDir, hostModule, resolveHost } from "./host.mjs";
 import { describeExit } from "./preview-pure.mjs";
 
 export function requireHost() {
@@ -22,20 +22,26 @@ const lastJson = (stdout) => {
   return null;
 };
 
-/** Run a host CLI command to completion. stderr is forwarded (boot progress); stdout is parsed. */
+/**
+ * Run a host CLI command to completion. stderr is forwarded (boot progress); stdout is parsed.
+ * SIGINT/SIGTERM are forwarded to the child (the host stops its own instance) while it runs.
+ */
 export function runCli(host, args, { env } = {}) {
   return new Promise((resolve) => {
     const child = spawn(process.execPath, [cli(host), ...args], { cwd: host.dir, env: { ...process.env, ...env }, stdio: ["ignore", "pipe", "inherit"] });
+    const forward = (sig) => child.kill(sig);
+    const sigs = ["SIGINT", "SIGTERM"];
+    for (const sig of sigs) process.on(sig, forward);
     let stdout = "";
     child.stdout.on("data", (c) => (stdout += c));
-    child.on("close", (code) => resolve({ code: code ?? 1, stdout, launch: lastJson(stdout) }));
+    child.on("close", (code) => {
+      for (const sig of sigs) process.off(sig, forward);
+      resolve({ code: code ?? 1, stdout, launch: lastJson(stdout) });
+    });
   });
 }
 
-/** The host treats a directory holding manifest.json as the bundle itself, so a source root must hand over its dist/. */
-export const bundleDir = (pluginDir) => (fs.existsSync(path.join(pluginDir, "dist", "manifest.json")) ? path.join(pluginDir, "dist") : pluginDir);
-
-export const startArgs = (cmd, { pluginDir, open = [] }) => [cmd, "--plugin", bundleDir(pluginDir), ...open.flatMap((m) => ["--open", m]), "--json"];
+export const startArgs = (cmd, { pluginDir, open = [] }) => [cmd, "--plugin", pluginDir, ...open.flatMap((m) => ["--open", m]), "--json"];
 
 export class HostError extends Error {
   constructor(code) {
@@ -44,15 +50,24 @@ export class HostError extends Error {
   }
 }
 
-/** Detached start; throws HostError on a non-zero exit. */
+/** Per-scratch harness state (the scratch is deleted on stop, so this lives exactly as long as the instance). */
+const sessionFile = (scratch) => path.join(scratch, "harness-session.json");
+export const writeSession = (scratch, session) => fs.writeFileSync(sessionFile(scratch), `${JSON.stringify(session)}\n`);
+export function readSession(scratch) {
+  try { return JSON.parse(fs.readFileSync(sessionFile(scratch), "utf8")); } catch { return null; }
+}
+
+/** Detached start; throws HostError on a non-zero exit. The scenario env is persisted for later restarts. */
 export async function startInstance(host, opts, env) {
   const r = await runCli(host, startArgs("start", opts), { env });
   if (r.code !== 0 || !r.launch) throw new HostError(r.code || 1);
+  writeSession(r.launch.scratch, { env: env ?? {} });
   return r.launch;
 }
 
+/** Restart on the same scratch, with the scenario env recorded at start. */
 export async function restartInstance(host, scratch, pluginDir) {
-  const r = await runCli(host, ["restart", scratch, "--plugin", bundleDir(pluginDir), "--json"]);
+  const r = await runCli(host, ["restart", scratch, "--plugin", pluginDir, "--json"], { env: readSession(scratch)?.env });
   if (r.code !== 0 || !r.launch) throw new HostError(r.code || 1);
   return r.launch;
 }
@@ -62,16 +77,28 @@ export function stopInstance(host, scratch) {
   return r.status ?? 1;
 }
 
-/** The host's single-instance lock (<git-dir>/lh-ui-instance.json); null when no instance is recorded. */
-export function readLock(host) {
-  const g = spawnSync("git", ["rev-parse", "--absolute-git-dir"], { cwd: host.dir, encoding: "utf8" });
-  if (g.status !== 0) return null;
-  try {
-    return JSON.parse(fs.readFileSync(path.join(g.stdout.trim(), "lh-ui-instance.json"), "utf8"));
-  } catch {
-    return null;
-  }
+/** The host's single-instance lock; null when no instance is recorded. */
+export async function readLock(host) {
+  const instance = await hostModule(host, "scripts/ui/instance.mjs");
+  return instance.readLock(instance.lockPath(host.dir));
 }
 
 export const agentBrowserBin = (host) => path.join(host.dir, "node_modules", ".bin", "agent-browser");
 export const sessionName = (scratch) => `lh-${path.basename(scratch).replace(/[^A-Za-z0-9]+/g, "-")}`;
+
+/** The harness's own Agent Browser config: replaces ~/.agent-browser/config.json discovery (autoConnect, cdp, provider, plugins...). */
+export function agentBrowserConfig() {
+  const file = path.join(cacheDir, "agent-browser.json");
+  fs.mkdirSync(cacheDir, { recursive: true });
+  fs.writeFileSync(file, `${JSON.stringify({ autoConnect: false })}\n`);
+  return file;
+}
+
+export const cleanAgentEnv = () => Object.fromEntries(Object.entries(process.env).filter(([k]) => !k.startsWith("AGENT_BROWSER_")));
+
+/** Close the Agent Browser session bound to a scratch; errors (no session, no binary) are ignored. */
+export function closeBrowserSession(host, scratch) {
+  const bin = agentBrowserBin(host);
+  if (!fs.existsSync(bin)) return;
+  spawnSync(bin, ["--config", agentBrowserConfig(), "--session", sessionName(scratch), "close"], { env: cleanAgentEnv(), stdio: "ignore", timeout: 20_000 });
+}

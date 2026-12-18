@@ -1,14 +1,13 @@
 #!/usr/bin/env node
 /**
  * `npm run plugin:browser -- <agent-browser args>`: the prepared host's pinned Agent Browser, bound to the
- * running preview instance. Own session per instance, Chrome from findChrome, loopback QA URL only.
+ * running preview instance. Own session per instance, harness-owned config (no ~/.agent-browser/config.json),
+ * allowlisted commands and flags, Chrome from findChrome, loopback QA URL for open/goto/navigate.
  */
 import fs from "node:fs";
-import path from "node:path";
 import { spawn } from "node:child_process";
-import { pathToFileURL } from "node:url";
-import { findChrome } from "./lib/host.mjs";
-import { agentBrowserBin, readLock, requireHost, sessionName } from "./lib/launcher.mjs";
+import { findChrome, hostModule } from "./lib/host.mjs";
+import { agentBrowserBin, agentBrowserConfig, cleanAgentEnv, readLock, requireHost, sessionName } from "./lib/launcher.mjs";
 import { main } from "./lib/plugin.mjs";
 import { checkBrowserArgs, EXIT } from "./lib/preview-pure.mjs";
 
@@ -19,10 +18,10 @@ await main(async () => {
   const checked = checkBrowserArgs(args);
   if (!checked.ok) throw fail(checked.reason);
   const host = requireHost();
-  const lock = readLock(host);
+  const lock = await readLock(host);
   if (!lock || !fs.existsSync(lock.scratch)) throw fail("No running preview instance. Start one: npm run plugin:preview -- <plugin> --detach");
 
-  const guard = await import(pathToFileURL(path.join(host.dir, "scripts", "ui", "target-guard.mjs")).href);
+  const guard = await hostModule(host, "scripts/ui/target-guard.mjs");
   for (const raw of checked.urls) {
     try {
       guard.assertAllowedTarget(raw);
@@ -36,9 +35,9 @@ await main(async () => {
   const chrome = await findChrome(host.dir);
   if (!chrome) throw fail("No Chrome/Chromium found. Set CHROME_PATH or run: npm run plugin:doctor");
 
-  const env = Object.fromEntries(Object.entries(process.env).filter(([k]) => !k.startsWith("AGENT_BROWSER_")));
+  const env = cleanAgentEnv();
   env.AGENT_BROWSER_EXECUTABLE_PATH = chrome;
   if (process.platform === "linux") env.AGENT_BROWSER_ARGS = "--no-sandbox";
-  const child = spawn(bin, ["--session", sessionName(lock.scratch), ...args], { cwd: process.cwd(), env, stdio: "inherit" });
+  const child = spawn(bin, ["--config", agentBrowserConfig(), "--session", sessionName(lock.scratch), ...args], { cwd: process.cwd(), env, stdio: "inherit" });
   child.on("close", (code) => process.exit(code ?? 1));
 });
