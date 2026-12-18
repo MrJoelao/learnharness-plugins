@@ -212,3 +212,23 @@ export const loopbackUrl = (value) => {
     return false;
   }
 };
+
+const BLOCKED_BROWSER_FLAGS = /^--(auto-connect|cdp|profile|provider|session|session-name|executable-path|user-data-dir|extension|allow-file-access|state|storage-state)(=|$)/;
+const BLOCKED_BROWSER_COMMANDS = new Set(["connect", "auth", "install", "profiles", "provider"]);
+const NAVIGATING_COMMANDS = new Set(["open", "goto", "navigate", "read"]);
+const URL_LIKE = /^[a-z][a-z0-9+.-]*:\/?\/?/i;
+
+/**
+ * Validate `plugin:browser` arguments. Returns `{ok:true, urls}` (every URL the call would
+ * navigate to or mention, for the caller's target guard) or `{ok:false, reason}`.
+ */
+export function checkBrowserArgs(args) {
+  if (args.length === 0) return { ok: false, reason: "no agent-browser command given" };
+  const flag = args.find((a) => BLOCKED_BROWSER_FLAGS.test(a));
+  if (flag) return { ok: false, reason: `${flag.split("=")[0]} is managed by the harness (isolated session, no real-browser attach, no profile or state import)` };
+  const cmd = args.find((a) => !a.startsWith("-"));
+  if (BLOCKED_BROWSER_COMMANDS.has(cmd)) return { ok: false, reason: `command "${cmd}" is not allowed (could attach to or import a real browser)` };
+  const positionals = args.filter((a) => !a.startsWith("-"));
+  const urls = positionals.filter((a, i) => URL_LIKE.test(a) || (i === 1 && NAVIGATING_COMMANDS.has(cmd)));
+  return { ok: true, urls };
+}

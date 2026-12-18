@@ -96,3 +96,19 @@ test("foreground preview prints one JSON line and stops cleanly on SIGTERM", asy
   assert.ok(!fs.existsSync(info.scratch), "scratch left behind");
   noInstance();
 });
+
+test("scaffolded plugins (lab: discovered mode, tool: view) pass test:ui with zero harness changes", () => {
+  const parent = fs.mkdtempSync(path.join(repoRoot, ".cache", "scaffold-e2e-"));
+  try {
+    for (const [template, id] of [["lab", "scaf-lab"], ["tool", "scaf-tool"]]) {
+      const s = spawnSync(process.execPath, [path.join(repoRoot, "scripts", "create-plugin.mjs"), id, `--template=${template}`, "--dir", parent], { cwd: repoRoot, encoding: "utf8" });
+      assert.equal(s.status, 0, s.stderr);
+      const r = run("test-ui.mjs", ["--path", path.join(parent, id)]);
+      assert.equal(r.status, 0, `${template}: ${r.stderr.slice(-3000)}`);
+      assert.ok(!fs.existsSync(path.join(parent, id, "dist", "dev")), "dev/ must not reach dist");
+      noInstance();
+    }
+  } finally {
+    fs.rmSync(parent, { recursive: true, force: true });
+  }
+});

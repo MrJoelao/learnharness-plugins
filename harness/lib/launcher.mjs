@@ -32,7 +32,10 @@ export function runCli(host, args, { env } = {}) {
   });
 }
 
-export const startArgs = (cmd, { pluginDir, open = [] }) => [cmd, "--plugin", pluginDir, ...open.flatMap((m) => ["--open", m]), "--json"];
+/** The host treats a directory holding manifest.json as the bundle itself, so a source root must hand over its dist/. */
+export const bundleDir = (pluginDir) => (fs.existsSync(path.join(pluginDir, "dist", "manifest.json")) ? path.join(pluginDir, "dist") : pluginDir);
+
+export const startArgs = (cmd, { pluginDir, open = [] }) => [cmd, "--plugin", bundleDir(pluginDir), ...open.flatMap((m) => ["--open", m]), "--json"];
 
 export class HostError extends Error {
   constructor(code) {
@@ -49,7 +52,7 @@ export async function startInstance(host, opts, env) {
 }
 
 export async function restartInstance(host, scratch, pluginDir) {
-  const r = await runCli(host, ["restart", scratch, "--plugin", pluginDir, "--json"]);
+  const r = await runCli(host, ["restart", scratch, "--plugin", bundleDir(pluginDir), "--json"]);
   if (r.code !== 0 || !r.launch) throw new HostError(r.code || 1);
   return r.launch;
 }

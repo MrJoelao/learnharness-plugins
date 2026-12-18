@@ -11,7 +11,7 @@
  */
 import { parseArgs } from "node:util";
 import { spawn } from "node:child_process";
-import { agentBrowserBin, requireHost, sessionName, startArgs, startInstance } from "./lib/launcher.mjs";
+import { requireHost, startArgs, startInstance } from "./lib/launcher.mjs";
 import { ExitError, main, preparePlugin } from "./lib/plugin.mjs";
 import { describeExit, EXIT, modesToOpen } from "./lib/preview-pure.mjs";
 import { loadScenario, prepareSession, runHook } from "./lib/scenario.mjs";
@@ -37,7 +37,7 @@ function printBlock({ host, plugin, launch, surfaces, scenario, detach }) {
     ...surfaces.map((s) => `Surface   ${s.id.padEnd(12)} ${s.kind.padEnd(8)} ${s.url}`),
     `Scratch   ${launch.scratch}`,
     detach ? `Stop      npm run plugin:stop -- ${launch.scratch}` : "Stop      Ctrl+C in this terminal",
-    `Browser   ${agentBrowserBin(host)} --session ${sessionName(launch.scratch)} open ${surfaces[0]?.url ?? launch.url}`,
+    `Browser   npm run plugin:browser -- open ${surfaces[0]?.url ?? launch.url}`,
     "",
   ];
   console.error(lines.join("\n"));
