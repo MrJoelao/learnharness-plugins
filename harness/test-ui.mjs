@@ -113,7 +113,7 @@ await main(async () => {
     browser = await launchBrowser(host.dir);
     for (const theme of ["dark", "light"]) {
       const themeId = await setTheme(session.ctx.api, theme);
-      for (const surface of session.all) {
+      for (const surface of session.surfaces) {
         const page = await browser.newPage();
         const seen = watchPage(page, hostCheck, origin);
         const at = (id, ok, detail) => check(id, surface.id, theme, ok, detail);

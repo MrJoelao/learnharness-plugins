@@ -69,12 +69,23 @@ export function isPrepared({ dir, commit, source }) {
 /** Import a script of the prepared host by absolute path (its exports are the single source for shared helpers). */
 export const hostModule = (host, relative) => import(pathToFileURL(path.join(host.dir, relative)).href);
 
-/** Local-host worktrees are keyed by commit: drop the ones for older commits. */
-function pruneLocalWorktrees(keepDir, log) {
+/** True when a launcher lock inside `dir` (its own lockPath) names a live pid. */
+async function hasLiveLauncher(keepDir, dir) {
+  const instance = await hostModule({ dir: keepDir }, "scripts/ui/instance.mjs");
+  const held = instance.readLock(instance.lockPath(dir));
+  return Boolean(held && instance.isPidAlive(held.pid));
+}
+
+/** Local-host worktrees are keyed by commit: drop the ones for older commits, unless a preview runs from them. */
+async function pruneLocalWorktrees(keepDir, log) {
   if (!fs.existsSync(cacheDir)) return;
   for (const name of fs.readdirSync(cacheDir)) {
     const dir = path.join(cacheDir, name);
     if (!name.startsWith("local-") || dir === keepDir) continue;
+    if (await hasLiveLauncher(keepDir, dir)) {
+      log(`keeping local host worktree ${name}: a preview is still running from it`);
+      continue;
+    }
     log(`removing old local host worktree ${name}`);
     if (!run("git", ["--git-dir", bareDir, "worktree", "remove", "--force", dir], { quiet: true }).ok) fs.rmSync(dir, { recursive: true, force: true });
   }
@@ -116,7 +127,7 @@ function install(dir, log) {
  * Prepare a host and record it as current. Every step is skipped when already satisfied.
  * sel: {kind:"pinned"} | {kind:"local", path, inPlace}
  */
-export function prepareHost(sel, log = () => {}) {
+export async function prepareHost(sel, log = () => {}) {
   const pin = readPin();
   let host;
   if (sel.kind === "pinned") {
@@ -134,7 +145,7 @@ export function prepareHost(sel, log = () => {}) {
     ensureCommit(commit, local, log);
     host = { dir: path.join(cacheDir, `local-${commit.slice(0, 12)}`), commit, source: "local" };
     ensureWorktree(host.dir, commit, log);
-    pruneLocalWorktrees(host.dir, log);
+    await pruneLocalWorktrees(host.dir, log);
     if (git(["status", "--porcelain"], { cwd: local })) log("note: uncommitted changes in the local host are NOT included (HEAD only); use --in-place");
   }
   const stale = isPrepared(host);

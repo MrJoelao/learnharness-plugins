@@ -25,7 +25,7 @@ try {
   if (!satisfies(process.versions.node, pin.node)) {
     throw new Error(`Node ${process.versions.node} does not satisfy host requirement ${pin.node}`);
   }
-  const host = prepareHost(opts.host ? { kind: "local", path: opts.host, inPlace: opts.inPlace } : { kind: "pinned" }, log);
+  const host = await prepareHost(opts.host ? { kind: "local", path: opts.host, inPlace: opts.inPlace } : { kind: "pinned" }, log);
   if (opts.json) console.log(JSON.stringify(host));
   else console.log(host.dir);
 } catch (error) {
