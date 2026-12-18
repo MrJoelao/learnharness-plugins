@@ -13,7 +13,10 @@
  * records simply lack the new keys. `version` is a PRIVATE schema counter
  * for BREAKING shape changes only (field renamed / meaning changed) —
  * unrelated to the app release version. Migrations live in the adapter
- * (src/store/settings.ts), not here.
+ * (src/store/settings.ts), not here. v2 (theme wave, phase 2): the v1
+ * appearance look overrides fold into a "<Active> (custom)" theme
+ * (core/theme-migration.ts); reads never write, the first save persists,
+ * and a failed theme write keeps the v1 keys for the next read.
  *
  * Sanitizer contract (mirrors render-settings.ts discipline): whatever
  * arrives from disk or the network passes through sanitizeUserSettings
@@ -34,10 +37,9 @@ import type { SyncProviderId } from "./contracts/sync.ts";
 import { type SearchEngineId } from "./search.ts";
 import { type DictationEngineId, type DictationLanguage, type GroqDictationModel } from "./dictation.ts";
 import { type FileAccessSettings } from "./file-access.ts";
-import { type AppearanceColorOverrides } from "./themes.ts";
 /** The schema version this code understands. Bump ONLY for breaking shape
  *  changes (a field renamed/meaning changed); pure additions never bump. */
-export declare const CURRENT_SETTINGS_VERSION = 1;
+export declare const CURRENT_SETTINGS_VERSION = 2;
 /** The background-agent roles whose models the Agent settings expose.
  *  The conversation pair (prober/teacher) stays out — chat-controlled via
  *  the strong slot (one controller, the model picker). Tests pin the set. */
@@ -233,8 +235,10 @@ export declare const ROLE_SLOT: Readonly<Record<ModelRole, ModelSlotName>>;
 export interface GeneralSettings {
     /** Automatic startup/24h update checks (default ON). Manual checks bypass this. */
     autoUpdate?: boolean;
-    /** Study Hub access and navigation (default ON). */
-    studyHub?: boolean;
+    /** Activities access and navigation (default ON). */
+    activities?: boolean;
+    /** Community plugin ids the user keeps in the sidebar; absent ids appear in Activities. */
+    sidebarPlugins?: string[];
     /** Session notes panel in chat (default ON). */
     notes?: boolean;
 }
@@ -297,16 +301,6 @@ export interface AgentSettings {
      *  sensitive-location/credential denials always win, not a whole-data ban. */
     fileAccess?: FileAccessSettings;
 }
-/** Markdown-rendering knobs — the bare-bones set (owner decision). */
-export interface MdRenderingSettings {
-    /** Heading font weight (100–900, default 900). CSS resolves the nearest
-     *  available weight of the chosen font — no font introspection needed. */
-    headingWeight?: number;
-    /** Color for **bold** spans (default #ffffff). */
-    boldColor?: string | null;
-    /** Color for *italic* spans (default #ffffff). */
-    italicColor?: string | null;
-}
 /** The collapsible blocks whose starting state Appearance → Start expanded
  *  sets (`expandByDefault` is the factory value) and whose chat shortcut
  *  flips every block of the kind for the page load. The setting only adds
@@ -342,22 +336,11 @@ export interface AppearanceSettings {
      *  mode (dark/light) — the old `mode`/`lightBackground` keys are no
      *  longer read (theme wave, 2026-11-04). */
     theme?: string;
-    /** The background override (null = the theme's). Kept at its pre-theme
-     *  key so existing records keep their color. */
-    background?: string | null;
-    /** Per-color overrides on top of the theme (null/absent = the theme's).
-     *  Preserved across theme switches. Bold/italic live in mdRendering. */
-    colors?: AppearanceColorOverrides;
-    /** The main reading font (everything that is Source Sans 3 today), by
-     *  name — user-chosen from installed fonts. null = Source Sans 3. */
-    fontFamily?: string | null;
     /** Reading font size in px (12–24, default 16). Headings render as
      *  multiples of this, so one knob scales the document coherently. */
     proseFontSize?: number;
     /** Permit normal font ligatures in code (including inline code and code editors). Default false; prose is unaffected. */
     codeLigatures?: boolean;
-    /** Session names in CMU Serif (default true — today's look). */
-    sessionNameSerif?: boolean;
     /** Session transcript maximum width in rem (TRANSCRIPT_WIDTH_MIN_REM–
      *  TRANSCRIPT_WIDTH_MAX_REM, even steps). Absent = Full (no cap). Caps
      *  everything in the transcript, centered; narrow windows keep the
@@ -366,9 +349,18 @@ export interface AppearanceSettings {
     /** Native questions adapt the bottom region's width/layout while
      *  expanded (wide content; question/answers side by side). Default true. */
     adaptiveQuestions?: boolean;
+    /** Practice: sending on an active problem folds its dock to the bar so the
+     *  reply can be read. Default true. */
+    foldPracticeOnSend?: boolean;
+    /** Practice: a dock folded by a send opens again when the agent's reply
+     *  ends. Default false (the learner opens it: scroll back to the bottom, or the bar). */
+    reopenPracticeAfterReply?: boolean;
+    /** Practice: the send carries the problem widget's answer by default when
+     *  it is ready and differs from the last one sent; the "YOUR THINKING"
+     *  label switches it per answer. Default true. */
+    sendWidgetWithThinking?: boolean;
     /** Single-line monospace rows in the session sidebar. Default false. */
     compactSessionList?: boolean;
-    mdRendering?: MdRenderingSettings;
     /** Which DISCLOSURES kinds start expanded; an absent kind takes its
      *  factory value. */
     expandByDefault?: Partial<Record<DisclosureKind, boolean>>;
@@ -507,6 +499,10 @@ export interface UserSettings {
     claudeCode?: {
         enabled?: boolean;
     };
+    /** Explicit app-wide opt-in for Antigravity ACP CLI; absent/invalid is off. */
+    antigravity?: {
+        enabled?: boolean;
+    };
     agent?: AgentSettings;
     teaching?: TeachingSettings;
     /** The strong/cheap/vision model slots (model slots wave, 2026-09-20). */
@@ -533,21 +529,15 @@ export interface FactorySettings {
     dictation: Required<DictationSettings>;
     appearance: {
         theme: string;
-        background: string | null;
-        colors: AppearanceColorOverrides;
-        fontFamily: string | null;
         proseFontSize: number;
         codeLigatures: boolean;
-        sessionNameSerif: boolean;
         /** null = Full (no transcript cap). */
         transcriptMaxWidth: number | null;
         adaptiveQuestions: boolean;
+        foldPracticeOnSend: boolean;
+        reopenPracticeAfterReply: boolean;
+        sendWidgetWithThinking: boolean;
         compactSessionList: boolean;
-        mdRendering: {
-            headingWeight: number;
-            boldColor: string | null;
-            italicColor: string | null;
-        };
         expandByDefault: Record<DisclosureKind, boolean>;
     };
     graph: Required<Omit<GraphSettings, "topics">> & {
