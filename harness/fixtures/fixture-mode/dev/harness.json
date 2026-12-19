@@ -11,6 +11,11 @@
       "surface": "main",
       "module": "./scenarios/seeded.mjs",
       "env": { "FIXTURE_MODE_SCENARIO": "seeded" }
+    },
+    {
+      "id": "lifecycle",
+      "description": "Writes setup/teardown markers to $LH_LIFECYCLE_MARKER; $LH_LIFECYCLE_FAIL=setup|teardown|hang makes that hook throw.",
+      "module": "./scenarios/lifecycle.mjs"
     }
   ],
   "tests": ["./tests/*.test.mjs"]

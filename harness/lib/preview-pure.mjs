@@ -7,7 +7,7 @@ export const SECRET_ENV = /(API_KEY|ACCESS_KEY|SECRET|_TOKEN|_AUTH|CREDENTIALS)/
 const SURFACE_KINDS = ["mode", "view", "settings", "route"];
 const KIND_FIELD = { mode: "modeId", view: "viewId", route: "path" };
 
-export const EXIT = { OK: 0, FAIL: 1, USAGE: 2, HOST_BUNDLE: 3, HOST_ACTIVATION: 4, HOST_TIMEOUT: 5, BUILD: 6, VALIDATE: 7 };
+export const EXIT = { OK: 0, FAIL: 1, USAGE: 2, HOST_BUNDLE: 3, HOST_ACTIVATION: 4, HOST_TIMEOUT: 5, BUILD: 6, VALIDATE: 7, CONFLICT: 8 };
 
 const EXIT_TEXT = {
   1: "host boot failure",
@@ -17,6 +17,7 @@ const EXIT_TEXT = {
   5: "plugins did not become active before the readiness timeout",
   6: "plugin build failed",
   7: "plugin validation failed",
+  8: "another instance is running in this checkout",
 };
 export const describeExit = (code) => EXIT_TEXT[code] ?? `exit code ${code}`;
 

@@ -18,7 +18,7 @@
     "sdk:sync": "node scripts/sync-sdk.mjs",
     "plugin:setup": "node harness/setup.mjs",
     "plugin:doctor": "node harness/doctor.mjs",
-    "test:harness": "node --test harness/test/pure.test.mjs harness/test/preview-pure.test.mjs harness/test/surfaces.test.mjs harness/test/scaffold.test.mjs",
+    "test:harness": "node --test harness/test/pure.test.mjs harness/test/preview-pure.test.mjs harness/test/surfaces.test.mjs harness/test/lifecycle-pure.test.mjs harness/test/scaffold.test.mjs",
     "plugin:preview": "node harness/preview.mjs",
     "plugin:browser": "node harness/agent-browser.mjs",
     "plugin:stop": "node harness/stop.mjs",

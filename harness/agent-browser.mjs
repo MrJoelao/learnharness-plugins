@@ -7,7 +7,8 @@
 import fs from "node:fs";
 import { spawn } from "node:child_process";
 import { findChrome, hostModule } from "./lib/host.mjs";
-import { agentBrowserBin, agentBrowserConfig, cleanAgentEnv, readLock, requireHost, sessionName } from "./lib/launcher.mjs";
+import { agentBrowserBin, agentBrowserConfig, cleanAgentEnv, requireHost, sessionName } from "./lib/launcher.mjs";
+import { inspectInstance } from "./lib/lifecycle.mjs";
 import { main } from "./lib/plugin.mjs";
 import { checkBrowserArgs, EXIT } from "./lib/preview-pure.mjs";
 
@@ -18,8 +19,8 @@ await main(async () => {
   const checked = checkBrowserArgs(args);
   if (!checked.ok) throw fail(checked.reason);
   const host = requireHost();
-  const lock = await readLock(host);
-  if (!lock || !fs.existsSync(lock.scratch)) throw fail("No running preview instance. Start one: npm run plugin:preview -- <plugin> --detach");
+  const lock = await inspectInstance(host);
+  if (lock.state !== "live") throw fail(lock.state === "none" ? "No running preview instance. Start one: npm run plugin:preview -- <plugin> --detach" : `The instance of this checkout is ${lock.state} (not a running harness preview); see npm run plugin:stop`);
 
   const guard = await hostModule(host, "scripts/ui/target-guard.mjs");
   for (const raw of checked.urls) {

@@ -2,7 +2,8 @@
 import fs from "node:fs";
 import path from "node:path";
 import { pathToFileURL } from "node:url";
-import { devPath } from "./plugin.mjs";
+import { devPath, loadHarness, pluginAtPath } from "./plugin.mjs";
+import { hookTimeoutMs, withTimeout } from "./lifecycle-pure.mjs";
 import { loopbackUrl } from "./preview-pure.mjs";
 import { defaultSurfaceOf, discoverSurfaces, modesNeedingWorkspace, resolveUrls, selectSurfaces } from "./surfaces.mjs";
 
@@ -67,7 +68,38 @@ export async function prepareSession({ plugin, harness, bundle, launch, scenario
   return { ctx, surfaces: resolved, all, defaultSurface };
 }
 
+/** Run an optional hook; a hook that hangs is abandoned after LH_HARNESS_HOOK_TIMEOUT_MS (default 120s). */
 export async function runHook(scenario, name, ctx) {
   const hook = scenario?.mod[name];
-  if (typeof hook === "function") await hook(ctx);
+  if (typeof hook === "function") await withTimeout(Promise.resolve().then(() => hook(ctx)), hookTimeoutMs(), `scenario ${name}`);
+}
+
+/** Teardown that never throws: the failure is returned (null = fine) so cleanup can continue and report it. */
+export async function runTeardown(scenario, ctx, log) {
+  if (!scenario) return null;
+  try {
+    await runHook(scenario, "teardown", ctx);
+    return null;
+  } catch (error) {
+    log(`teardown failed: ${error.message}`);
+    return error;
+  }
+}
+
+/** Context for the teardown of an instance started by another process (`plugin:stop`), rebuilt from its session record. */
+export async function runStoredTeardown(session, log) {
+  if (!session?.scenario || !session.pluginDir) return null;
+  try {
+    const plugin = pluginAtPath(session.pluginDir);
+    const scenario = await loadScenario(loadHarness(plugin), session.scenario);
+    const ctx = {
+      baseUrl: session.url, plugin: { id: plugin.id, dir: plugin.dir }, scratch: session.scratch, dataDir: path.join(session.scratch, "scenario-data"),
+      surfaces: session.surfaces ?? [], api: withPluginApi(createApi(session.url), plugin.id), log,
+      restart: async () => { throw new Error("ctx.restart() is not available during plugin:stop"); },
+    };
+    return await runTeardown(scenario, ctx, log);
+  } catch (error) {
+    log(`teardown failed: ${error.message}`);
+    return error;
+  }
 }

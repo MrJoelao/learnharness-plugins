@@ -18,6 +18,11 @@
       "icon": "play"
     },
     {
+      "name": "Stop preview",
+      "command": "npm run plugin:stop",
+      "icon": "debug"
+    },
+    {
       "name": "UI test",
       "command": "npm run test:ui",
       "icon": "test"

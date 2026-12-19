@@ -6,18 +6,20 @@
  *                             [--no-build] [--detach] [--json]
  *
  * Foreground by default: Ctrl+C stops the instance through the host's own handler.
- * --detach leaves it running (stop with `npm run plugin:stop`, rebuild with `npm run plugin:restart`); scenario
- * `teardown` is not run for detached sessions. A failure after launch (scenario setup, unknown surface) stops the instance.
- * The scenario env is kept in the scratch, so `plugin:restart` restarts with it.
- * Exit codes: 0 ok, 1 failure, 2 usage, 3/4/5 host (bundle / activation / readiness), 6 build, 7 validation.
+ * --detach leaves it running (stop with `npm run plugin:stop`, which runs the scenario `teardown`; rebuild with
+ * `npm run plugin:restart`). A failure after launch (scenario setup, unknown surface) runs teardown and stops the instance.
+ * One instance per checkout: a live instance is refused (exit 8), a dead one is cleaned up. The scenario env is kept
+ * in the scratch, so `plugin:restart` restarts with it.
+ * Exit codes: 0 ok, 1 failure, 2 usage, 3/4/5 host (bundle / activation / readiness), 6 build, 7 validation, 8 instance conflict.
  */
 import { parseArgs } from "node:util";
 import { spawn } from "node:child_process";
-import { requireHost, startArgs, startInstance, stopInstance } from "./lib/launcher.mjs";
+import { closeBrowserSession, requireHost, sessionRecord, startArgs, startInstance, stopInstance, writeSession } from "./lib/launcher.mjs";
+import { ensureFree, inspectInstance, reapStale } from "./lib/lifecycle.mjs";
 import { ExitError, main, preparePlugin } from "./lib/plugin.mjs";
 import { describeHost } from "./lib/pure.mjs";
 import { describeExit, EXIT } from "./lib/preview-pure.mjs";
-import { loadScenario, prepareSession, runHook } from "./lib/scenario.mjs";
+import { loadScenario, prepareSession, runHook, runTeardown } from "./lib/scenario.mjs";
 
 const { values, positionals } = parseArgs({
   allowPositionals: true,
@@ -57,21 +59,31 @@ await main(async () => {
   const scenario = await loadScenario(harness, values.scenario).catch((e) => { throw new ExitError(e.message, EXIT.USAGE); });
   const env = scenario?.def.env;
   const opts = { pluginDir: plugin.dir, open: [] };
+  await ensureFree(host, { log });
 
   let launch;
   let child = null;
   let exited = null;
   let stopping = false;
   let session;
+  let teardownFailed = false;
+  let tornDown = false;
+  const teardown = async () => {
+    if (tornDown || !session || !scenario) return;
+    tornDown = true;
+    teardownFailed = !!(await runTeardown(scenario, session.ctx, log));
+  };
   const shutdown = async (sig) => {
-    if (session && scenario) await runHook(scenario, "teardown", session.ctx).catch((e) => log(`teardown failed: ${e.message}`));
+    stopping = true;
+    await teardown();
     child?.kill(sig);
   };
-  if (values.detach) launch = await startInstance(host, opts, env);
+  const owner = { pid: process.pid, mode: values.detach ? "detached" : "foreground" };
+  if (values.detach) launch = await startInstance(host, opts, { env, owner, plugin, scenario });
   else {
     child = spawn(process.execPath, [`${host.dir}/scripts/ui/cli.mjs`, ...startArgs("dev", opts)], { cwd: host.dir, env: { ...process.env, ...env }, stdio: ["ignore", "pipe", "inherit"] });
     exited = new Promise((resolve) => child.on("close", (code) => resolve(code ?? 1)));
-    for (const sig of ["SIGINT", "SIGTERM", "SIGHUP"]) process.on(sig, () => { stopping = true; shutdown(sig); });
+    for (const sig of ["SIGINT", "SIGTERM", "SIGHUP"]) process.on(sig, () => { shutdown(sig); });
     launch = await new Promise((resolve) => {
       let buf = "";
       child.stdout.on("data", (chunk) => {
@@ -82,15 +94,19 @@ await main(async () => {
       exited.then(() => resolve(null));
     });
     if (!launch) throw new ExitError(`Host launcher failed: ${describeExit(await exited)}`, await exited);
+    writeSession(launch.scratch, sessionRecord({ owner, plugin, scenario, env, launch }));
   }
 
   try {
     const restart = async () => { throw new Error("ctx.restart() is not available in preview; use --detach and `npm run plugin:restart`"); };
     session = await prepareSession({ plugin, harness, bundle, launch, scenario, surfaceId: values.surface, restart, log });
+    writeSession(launch.scratch, { surfaces: session.all.filter((s) => s.url).map(({ id, kind, url, workspaceId, ready }) => ({ id, kind, url, workspaceId, ready })) });
     await runHook(scenario, "setup", session.ctx);
   } catch (error) {
-    if (child) { stopping = true; await shutdown("SIGINT"); await exited; }
+    await teardown();
+    if (child) { stopping = true; child.kill("SIGINT"); await exited; }
     else stopInstance(host, launch.scratch);
+    closeBrowserSession(host, launch.scratch);
     throw error;
   }
 
@@ -99,5 +115,9 @@ await main(async () => {
   else printBlock({ host, plugin, launch, surfaces: session.surfaces, all: session.all, defaultSurface: session.defaultSurface, scenario, detach: values.detach });
   if (values.detach) return;
   const code = await exited;
-  process.exit(stopping && [129, 130, 143].includes(code) ? 0 : code);
+  if (!stopping) log(`the instance exited on its own (${describeExit(code)}); cleaning up`);
+  closeBrowserSession(host, launch.scratch);
+  const left = await inspectInstance(host);
+  if (left.state === "stale") await reapStale(host, left);
+  process.exit(teardownFailed ? 1 : stopping && [129, 130, 143].includes(code) ? 0 : code);
 });

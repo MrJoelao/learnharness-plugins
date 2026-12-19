@@ -176,9 +176,9 @@ npm run validate <id>
 npm run build
 
 # 7. Preview and test the real UI in an isolated host instance (see "Plugin dev harness"):
-npm run plugin:preview -- <id> --detach
+npm run plugin:preview -- <id> --detach   # repro, edit, plugin:restart, verify
+npm run plugin:stop                      # one instance per checkout: stop before test:ui
 npm run test:ui -- <id>
-npm run plugin:stop
 
 # 8. Only when explicitly asked: install into the REAL desktop profile (default target!):
 npm run install:plugin <id>

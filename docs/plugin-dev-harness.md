@@ -44,7 +44,7 @@ It builds, validates, boots an isolated instance (scratch under `/tmp/lh-run.*`,
 - A surface is a UI contribution the harness can open. Discovered without any file (details and the full contribution table in [`harness/README.md`](../harness/README.md#surface-discovery-and-the-report)): every registered `mode` (runtime API), every `view` and `settings` the built frontend registers (static scan of `registerView({id})` / `registerSettings`). `dev/harness.json` adds `route` surfaces, readiness selectors and overrides. Contributions that only exist inside a host context (actions, side panels, top-bar items, selection actions, code-block/tool/question/problem renderers, dialogs opened by a click) are listed as `undetectable`: cover them from a scenario or plugin test.
 - `--surface <id>` selects one surface by id (`mode-<modeId>`, `view-<viewId>`, `settings`, or a declared id); a bare mode/view name works when unique. Unknown or ambiguous names exit 2 listing the candidates. Two surfaces that map to one id are an error naming both. `defaultSurface` may name any discovered surface; it only picks the one the printed browser command points at.
 - A scenario is a named starting state (`dev/harness.json` `scenarios`): a module with `setup(ctx)` after the instance is ready and `teardown(ctx)` before stop. `ctx = {baseUrl, plugin, scratch, dataDir, surfaces, api:{get,post,put,del,createWorkspace,callPlugin}, restart(), log}`. `ctx.restart()` is available in `test:ui`, not in a foreground preview. The scenario's `env` is validated once and saved in the scratch (`harness-session.json`), so `ctx.restart()`, the testkit's `restart()` and `plugin:restart` all restart with it; it disappears with the scratch.
-- `npm run plugin:restart -- [<id>]` rebuilds and restarts a detached instance on the same scratch (storage persists). `npm run plugin:stop -- [<scratch>]` stops and deletes it (default: the one in the host lock; idempotent). Scenario `teardown` runs for foreground previews and `test:ui`; it is NOT run for a detached preview (`plugin:stop` only closes the Agent Browser session and stops the instance). If a detached preview fails after launch (scenario `setup` throws, unknown surface) the instance is stopped before exiting. `--surface` / a scenario `surface` opens only that surface (for a mode, only its workspace) and covers only it; without one, all openable surfaces are covered. Reset means a fresh instance.
+- `npm run plugin:restart -- [<id>]` rebuilds and restarts a detached instance on the same scratch (storage persists). `npm run plugin:stop -- [<scratch>]` stops and deletes it (default: the one in the host lock; idempotent). Scenario `teardown` runs on every way an instance ends: `plugin:stop` (detached), Ctrl+C/SIGTERM (foreground), the end of `test:ui`, and after a failed or timed-out `setup` (hooks time out after 120 s, `LH_HARNESS_HOOK_TIMEOUT_MS`). A failing teardown is reported and never blocks cleanup (`plugin:stop` exits 1, `test:ui` records a failed `scenario-teardown` check). `test:ui` kills plugin tests that run longer than 10 min (`LH_HARNESS_TESTS_TIMEOUT_MS`) and fails the `plugin-tests` check. `plugin:stop` re-imports the scenario from the plugin's `dev/` and runs teardown with the same API context (`ctx.restart()` is unavailable there); the hook sees the environment of the `plugin:stop` process. Every end also closes the Agent Browser session bound to the instance. A dead instance (killed process, vanished scratch) is detected through the lock, never signalled, and its leftovers are removed by `plugin:stop` or by the next `plugin:preview`; its teardown does not run (the server is gone). `plugin:restart` works on detached previews only; a foreground preview or a `test:ui` run is refused. `--surface` / a scenario `surface` opens only that surface (for a mode, only its workspace) and covers only it; without one, all openable surfaces are covered. Reset means a fresh instance.
 
 ### `dev/harness.json`
 
@@ -58,12 +58,12 @@ Optional; validated against `harness/schema/plugin-harness.schema.json`. Keys: `
 
 ## Evidence, reproducing bugs, verifying fixes
 
-Evidence lands in `artifacts/plugin-ui/<id>/<run>/` (`report.json`, per-surface `*-dark.png`/`*-light.png`, `axe.json`, `server.log`, `tests.log`); `artifacts/` is git-ignored. Workflow: preview the scenario that shows the bug, capture a screenshot, write or extend a test that fails, fix the source, `plugin:restart`, capture again, run `test:ui`, `plugin:stop`. Report command, exit code and evidence path; never claim an unrun check.
+Evidence lands in `artifacts/plugin-ui/<id>/<run>/` (`report.json`, per-surface `*-dark.png`/`*-light.png`, `axe.json`, `server.log`, `tests.log`); `artifacts/` is git-ignored. Workflow: preview (`--detach`) the scenario that shows the bug, repro, capture a screenshot, edit the source, `plugin:restart`, verify and capture again, `plugin:stop`, then the automated tests (`test:ui`, plugin tests). `test:ui` needs the checkout free: stop the preview first (or `test:ui --stop-preview`). Report command, exit code and evidence path; never claim an unrun check.
 
 ## `test:ui` and the testkit
 
 ```bash
-npm run test:ui -- [<id>] [--path dir] [--scenario s] [--surface s] [--a11y-strict] [--allow-unverified] [--update-evidence]
+npm run test:ui -- [<id>] [--path dir] [--scenario s] [--surface s] [--a11y-strict] [--allow-unverified] [--stop-preview] [--update-evidence]
 ```
 
 Generic checks per surface, dark then light (via the host's appearance setting): load, no "Plugin Error" text, theme applied, screenshot, console errors, HTTP >= 400, page errors; in dark also a keyboard smoke (the host disables Tab navigation by design, so it asserts focus lands and holds) and axe-core (report-only unless `--a11y-strict`). Then the plugin's `tests`.
@@ -87,7 +87,7 @@ const kit = await connect(); // {preview, browser, page, api, surfaceUrl(id), op
 
 ## Lifecycle and security
 
-One instance per host checkout. Starting a second fails; stop the first. Scratch directories are deleted on stop. Never kill by process name or port: `plugin:stop` is the only supported way.
+One instance per checkout (the lock lives in the cached host's git dir under this checkout's `.cache/`, so worktrees are independent; scratch, port and Agent Browser session are per instance). `plugin:preview` and `test:ui` refuse to start while one is live (exit 8, nothing is touched); `test:ui --stop-preview` stops the live preview first, explicitly. Only instances with a harness session record (`harness-session.json` in the scratch) are managed: an instance the harness did not start is never stopped, restarted or replaced. Scratch directories are kept on `plugin:restart` and deleted on stop. Never kill by process name or port: `plugin:stop` is the only supported way.
 
 Plugins are trusted local code. The scratch is an isolation of data (separate profile, port, data directory), NOT a filesystem or network sandbox: a plugin under preview can read your files and reach the network. Preview only code you trust. The instance uses no real profile and no credentials (secret-looking env names are dropped). The browser wrapper and the host's target guard keep browsers on the loopback instance. `scripts/install-plugin.mjs` defaults to the REAL desktop profile (`~/.config/LearnHarness-forked/data/plugins`); never run it without an explicit scratch target.
 
@@ -97,7 +97,7 @@ Plugins are trusted local code. The scratch is an isolation of data (separate pr
 
 ## Exit codes
 
-`0` ok, `1` failure, `2` usage, `3` invalid bundle (host), `4` activation error or unknown mode (host), `5` readiness timeout (host), `6` build failed, `7` validation failed (including `dev/` content inside `dist/`).
+`0` ok, `1` failure, `2` usage, `3` invalid bundle (host), `4` activation error or unknown mode (host), `5` readiness timeout (host), `6` build failed, `7` validation failed (including `dev/` content inside `dist/`), `8` another instance is running in this checkout.
 
 ## Rollback
 

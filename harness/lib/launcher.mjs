@@ -54,16 +54,24 @@ export class HostError extends Error {
 
 /** Per-scratch harness state (the scratch is deleted on stop, so this lives exactly as long as the instance). */
 const sessionFile = (scratch) => path.join(scratch, "harness-session.json");
-export const writeSession = (scratch, session) => fs.writeFileSync(sessionFile(scratch), `${JSON.stringify(session)}\n`);
+export const writeSession = (scratch, session) => fs.writeFileSync(sessionFile(scratch), `${JSON.stringify({ ...readSession(scratch), ...session })}\n`);
 export function readSession(scratch) {
   try { return JSON.parse(fs.readFileSync(sessionFile(scratch), "utf8")); } catch { return null; }
 }
 
-/** Detached start; throws HostError on a non-zero exit. The scenario env is persisted for later restarts. */
-export async function startInstance(host, opts, env) {
+/**
+ * What marks an instance as the harness's own: who started it (`owner`: pid + mode detached | foreground | test-ui),
+ * for which plugin and scenario, plus the scenario env and the surfaces that `plugin:stop` needs to run teardown.
+ */
+export const sessionRecord = ({ owner, plugin, scenario, env, launch }) => ({
+  owner, env: env ?? {}, plugin: plugin.id, pluginDir: plugin.dir, scenario: scenario?.def.id ?? null, url: launch.url, scratch: launch.scratch, surfaces: [],
+});
+
+/** Detached start; throws HostError on a non-zero exit. The session record is written before anything else can fail. */
+export async function startInstance(host, opts, { env, owner, plugin, scenario }) {
   const r = await runCli(host, startArgs("start", opts), { env });
   if (r.code !== 0 || !r.launch) throw new HostError(r.code || 1);
-  writeSession(r.launch.scratch, { env: env ?? {} });
+  writeSession(r.launch.scratch, sessionRecord({ owner, plugin, scenario, env, launch: r.launch }));
   return r.launch;
 }
 

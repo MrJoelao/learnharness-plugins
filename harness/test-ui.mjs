@@ -3,11 +3,13 @@
  * Generic UI checks plus the plugin's own tests, against an isolated instance, with evidence.
  *
  *   npm run test:ui -- [<plugin-id>] [--path <dir>] [--scenario <id>] [--surface <id>] [--no-build]
- *                      [--allow-unverified]
+ *                      [--allow-unverified] [--stop-preview]
  *                      [--a11y-strict] [--update-evidence]
  *
  * Evidence: artifacts/plugin-ui/<plugin-id>/<run-id>/ (report.json, screenshots, axe.json, server.log, tests.log),
  * written before the instance is stopped (and again after it). Exit 0 all passed, 1 any failure, else the codes of plugin:preview.
+ * One instance per checkout: a live preview makes test:ui exit 8 without touching it; --stop-preview stops it first (scenario
+ * teardown runs, its data is deleted). A dead instance left behind is cleaned up automatically.
  */
 import fs from "node:fs";
 import os from "node:os";
@@ -17,9 +19,10 @@ import { spawn } from "node:child_process";
 import { inAppErrors, keyboardSmoke, launchBrowser, openSurface, pluginContent, runAxe, screenshot, setTheme, watchPage } from "./lib/browser.mjs";
 import { hostModule, repoRoot } from "./lib/host.mjs";
 import { HostError, requireHost, restartInstance, startInstance, stopInstance } from "./lib/launcher.mjs";
+import { ensureFree } from "./lib/lifecycle.mjs";
 import { devPath, ExitError, main, preparePlugin } from "./lib/plugin.mjs";
 import { EXIT, sanitize } from "./lib/preview-pure.mjs";
-import { loadScenario, prepareSession, runHook } from "./lib/scenario.mjs";
+import { loadScenario, prepareSession, runHook, runTeardown } from "./lib/scenario.mjs";
 import { SurfaceError, classifySurface, formatSurfaceReport, verdictOf, verdictPasses } from "./lib/surfaces.mjs";
 
 const { values, positionals } = parseArgs({
@@ -29,6 +32,7 @@ const { values, positionals } = parseArgs({
     scenario: { type: "string" },
     surface: { type: "string" },
     "allow-unverified": { type: "boolean" },
+    "stop-preview": { type: "boolean" },
     "no-build": { type: "boolean" },
     "a11y-strict": { type: "boolean" },
     "update-evidence": { type: "boolean" },
@@ -41,6 +45,7 @@ await main(async () => {
   const { plugin, harness, bundle } = await preparePlugin({ id: positionals[0], pathArg: values.path, noBuild: values["no-build"], log });
   const host = requireHost();
   const scenario = await loadScenario(harness, values.scenario).catch((e) => { throw new ExitError(e.message, EXIT.USAGE); });
+  await ensureFree(host, { replace: values["stop-preview"], log });
   const runId = new Date().toISOString().replace(/[:.]/g, "-");
   const evidenceDir = path.join(repoRoot, "artifacts", "plugin-ui", plugin.id, runId);
   fs.mkdirSync(evidenceDir, { recursive: true });
@@ -66,7 +71,7 @@ await main(async () => {
   let browser = null;
   let previewDir = null;
   let starting = null;
-  const testRun = { child: null, exited: null };
+  const testRun = { child: null, exited: null, timedOut: false };
   let finalizing = null;
   const finalize = () => (finalizing ??= (async () => {
     try {
@@ -80,7 +85,10 @@ await main(async () => {
       }
       writeReport();
     } finally {
-      if (session && scenario) await runHook(scenario, "teardown", session.ctx).catch((e) => log(`teardown failed: ${e.message}`));
+      if (session && scenario) {
+        const failure = await runTeardown(scenario, session.ctx, log);
+        if (failure) check("scenario-teardown", null, null, false, failure.stack ?? failure.message);
+      }
       if (launch) report.stop = stopInstance(host, launch.scratch);
       if (previewDir) fs.rmSync(previewDir, { recursive: true, force: true });
       writeReport();
@@ -97,7 +105,7 @@ await main(async () => {
   let bootCode = 0;
   try {
     try {
-      starting = startInstance(host, { pluginDir: plugin.dir, open: [] }, scenario?.def.env).then((l) => { launch = l; });
+      starting = startInstance(host, { pluginDir: plugin.dir, open: [] }, { env: scenario?.def.env, owner: { pid: process.pid, mode: "test-ui" }, plugin, scenario }).then((l) => { launch = l; });
       await starting;
     } catch (error) {
       check("boot", null, null, false, error.message);
@@ -184,6 +192,10 @@ await main(async () => {
   process.exit(bootCode || (report.ok ? 0 : 1));
 });
 
+function testsTimeoutMs() {
+  return Number(process.env.LH_HARNESS_TESTS_TIMEOUT_MS) > 0 ? Number(process.env.LH_HARNESS_TESTS_TIMEOUT_MS) : 600_000;
+}
+
 /** Kill the plugin-test process group we spawned and wait for it. */
 async function stopTestChild({ child, exited }) {
   if (!child || child.exitCode !== null || child.signalCode) return;
@@ -222,9 +234,12 @@ async function runPluginTests({ harness, plugin, host, launch, previewJson, evid
   for (const stream of [child.stdout, child.stderr]) stream.on("data", (c) => { out += c; process.stderr.write(c); });
   testRun.child = child;
   testRun.exited = new Promise((resolve) => child.on("close", (c) => resolve(c ?? 1)));
+  const limit = testsTimeoutMs();
+  const timer = setTimeout(() => { testRun.timedOut = true; stopTestChild(testRun); }, limit);
   const code = await testRun.exited;
+  clearTimeout(timer);
   fs.writeFileSync(path.join(evidenceDir, "tests.log"), clean(out));
   report.tests.exitCode = code;
   const executed = Number(/^ℹ tests (\d+)/m.exec(out)?.[1] ?? 0);
-  check("plugin-tests", null, null, code === 0 && executed > 0, `node --test exited ${code}, ${executed} test(s) executed; see tests.log`);
+  check("plugin-tests", null, null, code === 0 && executed > 0 && !testRun.timedOut, testRun.timedOut ? `plugin tests timed out after ${limit / 1000}s and were killed (LH_HARNESS_TESTS_TIMEOUT_MS)` : `node --test exited ${code}, ${executed} test(s) executed; see tests.log`);
 }

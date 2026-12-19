@@ -143,3 +143,124 @@ test("--surface selects an auto-discovered mode (by its generated id)", async ()
     fs.rmSync(parent, { recursive: true, force: true });
   }
 });
+
+// ---- instance and scenario lifecycle ---------------------------------------------------------
+
+const lifecycleEnv = (extra = {}) => {
+  const marker = path.join(fs.mkdtempSync(path.join(os.tmpdir(), "lh-marker-")), "marker.txt");
+  return { env: { LH_LIFECYCLE_MARKER: marker, ...extra }, marks: () => (fs.existsSync(marker) ? fs.readFileSync(marker, "utf8").trim().split("\n") : []) };
+};
+const detach = (env = {}, extra = []) => run("preview.mjs", ["--path", fixture("fixture-mode"), "--no-build", "--scenario", "lifecycle", "--detach", "--json", ...extra], env);
+const lockPid = async () => (await readLock(host)).pid;
+
+test("detached preview: plugin:stop runs scenario teardown, restart keeps the scratch, stop deletes it", async () => {
+  const { env, marks } = lifecycleEnv();
+  const start = detach(env);
+  assert.equal(start.status, 0, start.stderr.slice(-3000));
+  const { scratch } = JSON.parse(start.stdout.trim().split("\n").pop());
+  assert.deepEqual(marks(), ["setup"]);
+
+  fs.writeFileSync(path.join(scratch, "data", "keep-me"), "x");
+  const restart = run("restart.mjs", ["--path", fixture("fixture-mode"), "--no-build", "--json"], env);
+  assert.equal(restart.status, 0, restart.stderr.slice(-3000));
+  assert.ok(fs.existsSync(path.join(scratch, "data", "keep-me")), "restart must keep the scratch data");
+  assert.deepEqual(marks(), ["setup"], "restart must not run teardown");
+
+  const stop = run("stop.mjs", [], env);
+  assert.equal(stop.status, 0, stop.stderr);
+  assert.deepEqual(marks(), ["setup", "teardown"]);
+  assert.ok(!fs.existsSync(scratch), "scratch must be deleted on the final stop");
+  await noInstance();
+  assert.equal(run("stop.mjs", []).status, 0, "stop is idempotent");
+});
+
+test("a failing teardown is reported, the instance is stopped anyway, exit code 1", async () => {
+  const { env, marks } = lifecycleEnv();
+  assert.equal(detach(env).status, 0);
+  const stop = run("stop.mjs", [], { ...env, LH_LIFECYCLE_FAIL: "teardown" });
+  assert.equal(stop.status, 1);
+  assert.match(stop.stderr, /teardown failed: lifecycle teardown failed on purpose/);
+  assert.deepEqual(marks(), ["setup", "teardown"]);
+  await noInstance();
+});
+
+test("failed or hung scenario setup: teardown runs, instance stopped, nothing left behind", async () => {
+  for (const fail of ["setup", "hang"]) {
+    const { env, marks } = lifecycleEnv({ LH_LIFECYCLE_FAIL: fail, LH_HARNESS_HOOK_TIMEOUT_MS: "3000" });
+    for (const extra of [["--detach"], []]) {
+      const r = run("preview.mjs", ["--path", fixture("fixture-mode"), "--no-build", "--scenario", "lifecycle", "--json", ...extra], env);
+      assert.equal(r.status, 1, `${fail} ${extra}: ${r.stderr.slice(-2000)}`);
+      assert.match(r.stderr, fail === "hang" ? /scenario setup timed out/ : /lifecycle setup failed on purpose/);
+      assert.ok(marks().includes("teardown"), `${fail}: teardown did not run (${marks()})`);
+      await noInstance();
+    }
+  }
+});
+
+test("foreground preview runs teardown on SIGTERM and removes the scratch", async () => {
+  const { env, marks } = lifecycleEnv();
+  const child = spawn(process.execPath, [path.join(repoRoot, "harness", "preview.mjs"), "--path", fixture("fixture-mode"), "--no-build", "--scenario", "lifecycle", "--json"], { cwd: repoRoot, env: { ...baseEnv, ...env }, stdio: ["ignore", "pipe", "ignore"] });
+  const exited = new Promise((resolve) => child.on("close", resolve));
+  const info = JSON.parse(await new Promise((resolve) => child.stdout.once("data", (c) => resolve(String(c).trim()))));
+  const conflict = run("preview.mjs", ["--path", fixture("fixture-view"), "--no-build", "--json"]);
+  assert.equal(conflict.status, 8, conflict.stderr.slice(-2000));
+  assert.match(conflict.stderr, /Ctrl\+C/);
+  child.kill("SIGTERM");
+  assert.equal(await exited, 0);
+  assert.deepEqual(marks(), ["setup", "teardown"]);
+  assert.ok(!fs.existsSync(info.scratch));
+  await noInstance();
+});
+
+test("instance conflict: test:ui and preview refuse a live preview untouched; --stop-preview replaces it explicitly", async () => {
+  const { env, marks } = lifecycleEnv();
+  assert.equal(detach(env).status, 0);
+  const before = (await readLock(host)).scratch;
+
+  const ui = run("test-ui.mjs", ["--path", fixture("fixture-view"), "--no-build"], env);
+  assert.equal(ui.status, 8, ui.stderr.slice(-2000));
+  assert.match(ui.stderr, /one instance per checkout.*plugin:stop.*--stop-preview/);
+  assert.equal(run("preview.mjs", ["--path", fixture("fixture-view"), "--no-build", "--detach"], env).status, 8);
+  assert.equal((await readLock(host)).scratch, before, "the live preview must be untouched");
+  assert.deepEqual(marks(), ["setup"]);
+
+  const replaced = run("test-ui.mjs", ["--path", fixture("fixture-view"), "--no-build", "--stop-preview"], env);
+  assert.equal(replaced.status, 0, replaced.stderr.slice(-3000));
+  assert.deepEqual(marks(), ["setup", "teardown"], "the replaced preview's teardown ran");
+  assert.ok(!fs.existsSync(before));
+  await noInstance();
+});
+
+test("stale lock: a dead instance is cleaned by plugin:stop and by the next preview; foreign instances are never touched", async () => {
+  assert.equal(detach().status, 0);
+  const first = (await readLock(host)).scratch;
+  process.kill(-(await lockPid()), "SIGKILL");
+  await new Promise((r) => setTimeout(r, 1500));
+  const stop = run("stop.mjs", []);
+  assert.equal(stop.status, 0, stop.stderr);
+  assert.match(stop.stderr, /dead instance/);
+  assert.ok(!fs.existsSync(first));
+  await noInstance();
+
+  assert.equal(detach().status, 0);
+  const second = (await readLock(host)).scratch;
+  process.kill(-(await lockPid()), "SIGKILL");
+  await new Promise((r) => setTimeout(r, 1500));
+  const again = detach();
+  assert.equal(again.status, 0, again.stderr.slice(-3000));
+  assert.match(again.stderr, /dead instance/);
+  assert.ok(!fs.existsSync(second), "stale scratch must be reaped");
+  assert.notEqual((await readLock(host)).scratch, second);
+
+  const session = path.join((await readLock(host)).scratch, "harness-session.json");
+  const saved = fs.readFileSync(session);
+  fs.rmSync(session);
+  const refused = run("stop.mjs", []);
+  assert.equal(refused.status, 1);
+  assert.match(refused.stderr, /not started by this harness/);
+  assert.ok(fs.existsSync(path.dirname(session)), "a foreign instance must not be stopped");
+  assert.equal(run("restart.mjs", ["--path", fixture("fixture-mode"), "--no-build"]).status, 2);
+  fs.writeFileSync(session, saved);
+  assert.equal(run("stop.mjs", []).status, 0);
+  await noInstance();
+});
