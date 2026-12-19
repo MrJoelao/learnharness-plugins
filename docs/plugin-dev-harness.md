@@ -138,3 +138,18 @@ Delete `.cache/` (host, re-created by `plugin:setup`) and `artifacts/`. Revert a
 ## Plugin author checklist
 
 `npm run create:plugin <id> "Name" -- --template=lab|library|tool [--dir <parent>]` (without `--dir` the plugin is registered as an npm workspace; with it, use `--path`). The generated build never copies `dev/` into `dist/`.
+
+## Genericity regression coverage
+
+| Requirement | Existing coverage |
+| --- | --- |
+| Simple view | `test:ui passes on fixture-view` in `harness/test/e2e.test.mjs` |
+| Workspace, mode, backend RPC and persistence | `fixture-mode` seeded scenario in `harness/test/e2e.test.mjs` |
+| No harness configuration; runtime scaffold | Scaffolded lab and tool case in `harness/test/e2e.test.mjs` |
+| No UI | `a plugin without UI passes cleanly` in `harness/test/e2e.test.mjs` |
+| Broken plugin and non-zero result | `a failing plugin test exits 1` and bad UI cases in `harness/test/e2e.test.mjs` |
+| Host pin change | `classifyHost: pinned host follows harness/host.json` in `harness/test/pure.test.mjs` |
+| Automatic surface selection | `defaultSurface` in `harness/test/surfaces.test.mjs`; discovered mode in `harness/test/e2e.test.mjs` |
+| Preview shutdown and detached teardown | Foreground SIGTERM and detached preview cases in `harness/test/e2e.test.mjs` |
+| Conflicts and cleanup on error or interrupt | Instance conflict, setup failure, teardown failure and SIGTERM cases in `harness/test/e2e.test.mjs` |
+| Clean-clone install | `bash harness/test/clean-clone.sh` clones the committed local HEAD into a temporary directory, then runs `npm ci`, setup and doctor; skips when the host repository or npm registry is unreachable. |
