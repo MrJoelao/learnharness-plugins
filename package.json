@@ -15,10 +15,20 @@
     "generate:registry": "node scripts/generate-registry.mjs",
     "install:plugin": "node scripts/install-plugin.mjs",
     "create:plugin": "node scripts/create-plugin.mjs",
-    "sdk:sync": "node scripts/sync-sdk.mjs"
+    "sdk:sync": "node scripts/sync-sdk.mjs",
+    "plugin:setup": "node harness/setup.mjs",
+    "plugin:doctor": "node harness/doctor.mjs",
+    "test:harness": "node --test harness/test/pure.test.mjs harness/test/preview-pure.test.mjs harness/test/surfaces.test.mjs harness/test/lifecycle-pure.test.mjs harness/test/scaffold.test.mjs harness/test/uicheck-pure.test.mjs",
+    "plugin:preview": "node harness/preview.mjs",
+    "plugin:browser": "node harness/agent-browser.mjs",
+    "plugin:stop": "node harness/stop.mjs",
+    "plugin:restart": "node harness/restart.mjs",
+    "test:ui": "node harness/test-ui.mjs",
+    "test:harness:e2e": "node --test --test-concurrency=1 harness/test/e2e.test.mjs"
   },
   "devDependencies": {
     "@types/node": "24.13.3",
+    "axe-core": "4.14.1",
     "esbuild": "0.28.2",
     "tsx": "4.23.12",
     "typescript": "5.9.3"

@@ -37,6 +37,7 @@ import type { AssistantMessage, ImageContent, Message, TextContent, ToolResultMe
 import type { PluginSubmissionImages, PluginSubmissionOccurrence } from "./plugin-submissions.ts";
 import { type PendingQuestion } from "./pending.ts";
 import { type PluginProblemSnapshot } from "./plugin-problems.ts";
+import type { WidgetAnswer } from "./widget-answer.ts";
 import { type PluginQuestionAnnotationRead, type PluginQuestionOccurrence, type PluginQuestionOccurrenceMap, type PluginQuestionSnapshot } from "./plugin-questions.ts";
 /** The hard-invariant wording for an aborted turn's unanswered calls —
  *  carried over verbatim from the pre-native era so the model's view
@@ -54,7 +55,7 @@ export interface LhMarkerMessage {
     /** Record identity (pi messages carry no id — see the file header). */
     id: string;
     role: "custom";
-    customType: "graph-context" | "probe-handoff" | "subagent-steer" | "subagent-abort" | "plan-block" | "practice-thinking" | "plugin-problem-submission" | "practice-next" | "problem-dismissed" | "compaction" | "side-question" | "side-question-told";
+    customType: "graph-context" | "probe-handoff" | "check-continuation" | "subagent-steer" | "subagent-abort" | "plan-block" | "practice-thinking" | "plugin-problem-submission" | "practice-next" | "problem-dismissed" | "compaction" | "side-question" | "side-question-told";
     /** The model-facing text ("" for plan blocks — UI-only). */
     content: string;
     display: boolean;
@@ -74,6 +75,9 @@ export type LhMessage = (UserMessage | AssistantMessage | ToolResultMessage | Lh
     /** CLI-reported effective context budget, not a catalog model maximum.
      * App-only metadata: never transmitted as provider/model message content. */
     cliContextWindow?: number;
+    /** Antigravity ACP usage_update.used: actual context occupancy, separate
+     * from cumulative prompt usage. App-only metadata; not model input. */
+    cliContextUsed?: number;
     /** Host-owned occurrence annotations, never model input. */
     lhQuestions?: PluginQuestionOccurrenceMap;
     /** Exact binding for genuine plugin-question results (details stays public envelope). */
@@ -92,18 +96,30 @@ export declare function asAgentMessages(messages: readonly LhMessage[]): AgentMe
  *  means: a closed side thread leaves a dismissal pause, a Retry, a
  *  recovery, or an owed continuation exactly as it found them. */
 export declare function isSideQuestionMarker(m: LhMessage | AgentMessage | undefined): boolean;
+/** Neutral record markers that never terminate or break a trailing tool-result
+ *  batch: closed side threads, compaction dividers (which land between a posed
+ *  question and its answer, or after a turn settles — #518), and UI-only plan
+ *  blocks (which land after plan_init in a mixed plan_init + quiz batch). */
+export declare function isNeutralTailMarker(m: LhMessage | AgentMessage | undefined): boolean;
 export declare const SEND_TO_USER_TOOL = "send_to_user";
-/** Read the output tool's message without changing the native call. Also
- * accepts partial arguments while streaming; malformed/empty inputs carry
- * no prose. This projection is independent of the currently selected model. */
-export declare function sendToUserText(block: unknown): string | undefined;
-/** Learner-facing prose, in content order. Only the explicit output tool
- * joins ordinary text here — thinking and all other tool inputs stay out.
+/** Teach question tools that carry their own lesson: the prose leading into
+ * the question rides inside the call, so the question is always the last
+ * thing the response emits (a model that closes its answer after prose can
+ * no longer call a tool). */
+export declare const LESSON_QUESTION_TOOLS: readonly ["quiz", "explain", "widget_check"];
+/** The learner-facing prose a tool call carries, without changing the native
+ * call: `send_to_user`'s message, or a teach question's `lesson`. Also
+ * accepts partial arguments while streaming; malformed/empty inputs carry no
+ * prose. This projection is independent of the currently selected model. */
+export declare function callProse(block: unknown): string | undefined;
+/** Learner-facing prose, in content order. Only prose-carrying calls join
+ * ordinary text here — thinking and all other tool inputs stay out.
  * Shared by coverage/extraction and Markdown; native history stays intact. */
 export declare function userFacingTextOf(content: unknown, failedOutputCalls?: ReadonlySet<string>): string[];
-/** Failed output calls remain retry context, not delivered teaching.
- * Truncated calls can have valid-looking partial arguments. Failed/aborted
- * generations do not execute their calls at all, so may have no result. */
+/** Failed prose-carrying calls remain retry context, not delivered teaching:
+ * a rejected call never reached the learner. Truncated calls can have
+ * valid-looking partial arguments. Failed/aborted generations do not
+ * execute their calls at all, so may have no result. */
 export declare function failedOutputCallIds(messages: readonly LhMessage[]): ReadonlySet<string>;
 /** The app-wide message id shape (same as the UIMessage-era mint). */
 export declare function newMessageId(): string;
@@ -125,10 +141,14 @@ export declare function newUserSteer(text: string, id: string, images?: readonly
  *  arguments already carry the question/options/explanation/commitment;
  *  restating them doubled every answer's tokens), while `details` keeps
  *  the FULL graded QuestionAnswerData for the record and the UI. */
-export declare function newAnswerResult(toolCallId: string, toolName: string, answer: unknown): LhMessage & ToolResultMessage;
+export declare function newAnswerResult(toolCallId: string, toolName: string, answer: unknown, next?: string): LhMessage & ToolResultMessage;
 /** The probe→teach handoff wake: scaffolding, not speech — the model reads
  *  HANDOFF_TEXT, the UI renders the quiet system line. */
 export declare function newHandoffMessage(chatId: string): LhMarkerMessage;
+/** The hidden second request when a lesson ends on plain text without its
+ *  owed check: model-facing scaffolding only. No view case renders it. */
+export declare const CHECK_CONTINUATION_TEXT = "Continue: pose the graded question this step owes by calling quiz or explain.";
+export declare function newCheckContinuationMessage(): LhMarkerMessage;
 /** The plan presentation block: pure UI history (a frozen snapshot), no
  *  model face — toLlmMessages filters it. `planCallId` keys idempotent
  *  emission (one block per successful plan_init call). */
@@ -158,7 +178,7 @@ export declare function newGraphContextMessage(picks: readonly GraphContextPick[
  *  content label is the single "Your thinking"; `details` keeps the raw
  *  payload for the transcript card. One problem may carry many
  *  submissions. */
-export declare function newThinkingMessage(problemCallId: string, text: string, images?: readonly ImageContent[]): LhMarkerMessage;
+export declare function newThinkingMessage(problemCallId: string, text: string, images?: readonly ImageContent[], widgetAnswer?: WidgetAnswer): LhMarkerMessage;
 /** The learner's explicit move-on signal (owner round 16): appended by
  *  the next input (the composer band's chip, or Enter on an empty
  *  composer during the between-problems pause). The content is the
@@ -186,6 +206,8 @@ export declare function practiceProblemForCall(messages: readonly LhMessage[], o
     input: unknown;
     pluginProblem?: PluginProblemSnapshot;
 } | null;
+/** The widget answer of the learner's newest submission on a problem, or undefined when none carried one. */
+export declare function lastWidgetAnswerOf(messages: readonly LhMessage[], problemCallId: string): WidgetAnswer | undefined;
 /** The conclusion reveals the solution committed by the newest clean pose
  * BEFORE this physical conclude call, never a later pose in the same batch.
  * Legacy conclude-only solutionReveal fallback remains owned by the card. */
@@ -202,13 +224,15 @@ export declare function problemInputForConclude(messages: readonly LhMessage[], 
     target?: unknown;
     modelSolution?: unknown;
 } | undefined;
-export declare function activeProblemOf(messages: readonly LhMessage[]): {
+export declare function activeProblemOf(messages: readonly LhMessage[], 
+/** Spoiler protection still considers an unresolved blocked pose private. */
+includeBlocked?: boolean): {
     toolCallId: string;
     input: unknown;
     pluginProblem?: PluginProblemSnapshot;
 } | null;
 /** Exact source of the same clean activation selected by activeProblemOf. */
-export declare function activeProblemOccurrenceOf(messages: readonly LhMessage[]): PluginSubmissionOccurrence | null;
+export declare function activeProblemOccurrenceOf(messages: readonly LhMessage[], includeBlocked?: boolean): PluginSubmissionOccurrence | null;
 /** Is a problem-dismissal marker waiting for its conclude synthesis? The
  *  text/continue appends read this: the pair rides the user's next input
  *  (input-events). Newest-marker-wins scan: the first dismissal marker or
@@ -249,6 +273,10 @@ export declare function pluginQuestionCallsOf(messages: readonly LhMessage[]): P
 /** Saved authority only; no current registry/tool-name lookup or live ack. */
 export declare function pendingPluginQuestionOf(messages: readonly LhMessage[]): PluginQuestionSnapshot | undefined;
 export declare const danglingPluginQuestionOf: typeof pendingPluginQuestionOf;
+export declare function nativePoseBlocked(message: LhMessage, tail: readonly LhMessage[]): boolean;
+/** Current learner-facing AGY poses, retaining exact historical owner IDs.
+ * Native continuation authority is checked by the host against its ref. */
+export declare function nativePoseSources(messages: readonly LhMessage[]): (LhMessage & AssistantMessage)[];
 /** The pending-question gate (findPendingToolCall's native twin): the
  *  NEWEST assistant message's FIRST answerable question-tool call with no
  *  result in the tail — never a failed generation or malformed fragment. */
@@ -257,10 +285,11 @@ export declare function danglingQuestionOf(messages: readonly LhMessage[]): {
     tool: string;
     input: unknown;
 } | null;
-/** The same authority, retaining native boundaries for the client dock.
- * Unique call ids are stable even when a live message's local id is replaced
- * by its persisted stamp. Only colliding ids need an occurrence-qualified
- * draft/reset key; this never changes stored ids or the answer wire. */
+/** Unique native call ids are stable even when a live message's local id is
+ * replaced by its persisted stamp. Only colliding ids need an occurrence-
+ * qualified draft/reset key; this never changes stored ids or the wire. */
+export declare function nativeSubmissionDraftKey(messages: readonly LhMessage[], occurrence: Pick<PluginSubmissionOccurrence, "messageId" | "contentIndex" | "toolCallId">): string;
+/** The same authority, retaining native boundaries for the client dock. */
 export declare function pendingQuestionOf(messages: readonly LhMessage[]): PendingQuestion | null;
 export interface QuestionCall extends Omit<PendingQuestion, "key"> {
     status: "streaming" | "answerable" | "malformed" | "failed";
@@ -300,7 +329,6 @@ export declare function endsInQuestionRecovery(record: readonly LhMessage[]): bo
 export type RequestCause = "foreground" | "background";
 export type ReconstructedCause = RequestCause | "ambiguous";
 export type NativeInputCause = "learner" | "automatic" | "neutral" | "unrecognizable";
-/** Native causes only: flattened user roles, IDs' prefixes and prose confer no permission. */
 export declare function nativeInputCause(message: AgentMessage, history: readonly AgentMessage[]): NativeInputCause;
 /** Full persisted native record, including pre-compaction causes. Never guessed foreground. */
 export declare function reconstructRequestCause(messages: readonly LhMessage[]): ReconstructedCause;

@@ -1,0 +1,68 @@
+.lh-root .fv-card {
+  display: flex;
+  flex-direction: column;
+  gap: 12px;
+  max-width: 480px;
+  margin: 24px;
+  padding: 16px;
+  border: 1px solid var(--border);
+  border-radius: var(--radius-lg, 12px);
+  background: var(--card);
+  color: var(--foreground);
+  font-size: var(--text-base, 14px);
+}
+
+.lh-root .fv-card h2 {
+  margin: 0;
+  font-family: var(--font-title);
+  font-size: var(--text-xl, 20px);
+}
+
+.lh-root .fv-status {
+  margin: 0;
+  color: var(--muted-foreground);
+  font-family: var(--font-mono);
+  font-size: var(--text-xs, 11px);
+}
+
+.lh-root .fv-dialog {
+  display: flex;
+  flex-direction: column;
+  gap: 12px;
+  padding: 16px;
+}
+
+.lh-root .fv-form {
+  display: flex;
+  flex-direction: column;
+  gap: 8px;
+}
+
+.lh-root .fv-form input {
+  height: 32px;
+  padding: 0 8px;
+  border: 1px solid var(--border);
+  border-radius: var(--radius-md, 8px);
+  background: var(--background);
+  color: var(--foreground);
+}
+
+.lh-root .fv-form input[aria-invalid="true"] {
+  border-color: var(--lh-error);
+}
+
+.lh-root .fv-error {
+  margin: 0;
+  color: var(--lh-error);
+  font-size: var(--text-xs, 11px);
+}
+
+.lh-root .fv-submit {
+  align-self: flex-start;
+  height: 32px;
+  padding: 0 12px;
+  border: 1px solid var(--border);
+  border-radius: var(--radius-md, 8px);
+  background: var(--card);
+  color: var(--foreground);
+}

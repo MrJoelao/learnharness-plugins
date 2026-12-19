@@ -1,0 +1,109 @@
+name: Plugin harness
+
+on:
+  push:
+    branches: [main, dev]
+  pull_request:
+
+permissions:
+  contents: read
+
+concurrency:
+  group: plugin-harness-${{ github.ref }}
+  cancel-in-progress: ${{ github.event_name == 'pull_request' }}
+
+env:
+  NEXT_TELEMETRY_DISABLED: "1"
+  # Preinstalled on ubuntu-24.04 runners; the same Chrome the host CI uses.
+  CHROME_PATH: /usr/bin/google-chrome
+
+jobs:
+  plugins:
+    name: Plugins (build, typecheck, test, validate)
+    runs-on: ubuntu-24.04
+    timeout-minutes: 20
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7
+        with:
+          persist-credentials: false
+      - uses: actions/setup-node@8fccf151e3ba8038c300f83b40c8fd1e94f9c5ce # v7
+        with:
+          node-version: "26"
+          cache: npm
+      - run: npm ci
+      - run: npm run build
+      - run: npm run typecheck
+      - run: npm test
+      - run: npm run validate:all
+      - run: npm run test:harness
+
+  harness-e2e:
+    name: Harness e2e (pinned host)
+    needs: plugins
+    runs-on: ubuntu-24.04
+    timeout-minutes: 45
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7
+        with:
+          persist-credentials: false
+      - uses: actions/setup-node@8fccf151e3ba8038c300f83b40c8fd1e94f9c5ce # v7
+        with:
+          node-version: "26"
+          cache: npm
+      # Public host clone plus its prepared worktree; keyed on the pinned commit.
+      - uses: actions/cache@0057852bfaa89a56745cba8c7296529d2fc39830 # v4
+        with:
+          path: .cache/host
+          key: plugin-host-${{ runner.os }}-node26-${{ hashFiles('harness/host.json') }}
+      - run: npm ci
+      - run: npm run plugin:setup
+      - run: npm run plugin:doctor
+      - run: npm run test:harness:e2e
+      - name: Upload failure evidence
+        if: failure()
+        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7
+        with:
+          name: harness-e2e-artifacts
+          path: |
+            artifacts/
+            .cache/host/*/artifacts/ui/
+          retention-days: 14
+          if-no-files-found: ignore
+
+  host-verify:
+    # Heaviest job: runs the pinned host's own verify and e2e suites. It duplicates
+    # host CI by design, so drop it from this workflow if it becomes too slow.
+    name: Host verify (pinned host)
+    needs: plugins
+    runs-on: ubuntu-24.04
+    timeout-minutes: 45
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7
+        with:
+          persist-credentials: false
+      - uses: actions/setup-node@8fccf151e3ba8038c300f83b40c8fd1e94f9c5ce # v7
+        with:
+          node-version: "26"
+          cache: npm
+      - uses: actions/cache@0057852bfaa89a56745cba8c7296529d2fc39830 # v4
+        with:
+          path: .cache/host
+          key: plugin-host-${{ runner.os }}-node26-${{ hashFiles('harness/host.json') }}
+      - run: npm ci
+      - run: npm run plugin:setup
+      - name: Host verify and e2e
+        run: |
+          set -euo pipefail
+          # plugin:setup prints the prepared host directory on stdout.
+          HOST_DIR="$(npm run -s plugin:setup)"
+          cd "$HOST_DIR"
+          npm run verify
+          npm run test:e2e
+      - name: Upload host UI artifacts
+        if: failure()
+        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7
+        with:
+          name: host-verify-ui-artifacts
+          path: .cache/host/*/artifacts/ui/
+          retention-days: 14
+          if-no-files-found: ignore

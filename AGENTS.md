@@ -131,7 +131,7 @@ Before committing any UI code, verify:
 
 1. **Zero Host Imports**:
    - 🚫 NEVER import from `@/...`, `@/components`, or `next/*`.
-   - Runtime plugins run in an isolated sandbox. Only use standard Web APIs, Node built-ins (in `src/backend.ts`), and declarations from `learnharness-plugin-api` (`file:.sdk`).
+   - Plugins are trusted local code, not sandboxed: backends run in the host Node server, frontends in the app page. Keep to the supported surface: only use standard Web APIs, Node built-ins (in `src/backend.ts`), and declarations from `learnharness-plugin-api` (`file:.sdk`).
 2. **Lifecycle Hygiene**:
    - Every `mount` call in a frontend renderer (`registerView`, `registerModeRenderer`, `registerSettings`) **must** listen to `signal.addEventListener("abort", cleanup)` and remove all attached event listeners, intervals, animation frames, and observers.
 3. **Deterministic Separation of Concerns**:
@@ -175,6 +175,17 @@ npm run validate <id>
 # 6. Build standalone bundle:
 npm run build
 
-# 7. Install to local LearnHarness instance:
+# 7. Preview and test the real UI in an isolated host instance (see "Plugin dev harness"):
+npm run plugin:preview -- <id> --detach   # repro, edit, plugin:restart, verify
+npm run plugin:stop                      # one instance per checkout: stop before test:ui
+npm run test:ui -- <id>
+
+# 8. Only when explicitly asked: install into the REAL desktop profile (default target!):
 npm run install:plugin <id>
 ```
+
+---
+
+## Plugin dev harness
+
+Preview, UI-test and review plugins in an isolated host instance: `npm run plugin:setup`, `plugin:doctor`, `plugin:preview`, `plugin:browser`, `plugin:stop`, `test:ui`. Single reference: [`docs/plugin-dev-harness.md`](docs/plugin-dev-harness.md). Agent skill: `plugin-ui-review` (`.claude/skills/`, `.agents/skills/`). T3 actions: `t3.json`. Never run `install:plugin` without an explicit scratch target, never kill processes by name or port, stop every instance you start.

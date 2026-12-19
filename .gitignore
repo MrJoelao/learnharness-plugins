@@ -3,3 +3,6 @@ dist/
 .DS_Store
 .t3/
 .orch/
+.cache/
+artifacts/
+!harness/fixtures/**/dist/

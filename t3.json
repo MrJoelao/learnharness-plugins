@@ -1,0 +1,41 @@
+{
+  "$schema": "https://t3.codes/schema/t3.json",
+  "scripts": [
+    {
+      "name": "Setup",
+      "command": "npm ci && npm run plugin:setup",
+      "icon": "configure",
+      "runOnWorktreeCreate": false
+    },
+    {
+      "name": "Doctor",
+      "command": "npm run plugin:doctor",
+      "icon": "debug"
+    },
+    {
+      "name": "Preview",
+      "command": "npm run plugin:preview",
+      "icon": "play"
+    },
+    {
+      "name": "Stop preview",
+      "command": "npm run plugin:stop",
+      "icon": "debug"
+    },
+    {
+      "name": "UI test",
+      "command": "npm run test:ui",
+      "icon": "test"
+    },
+    {
+      "name": "Accessibility",
+      "command": "npm run test:ui -- --a11y-strict",
+      "icon": "test"
+    },
+    {
+      "name": "Verify",
+      "command": "npm run typecheck && npm test && npm run validate:all && npm run test:harness",
+      "icon": "lint"
+    }
+  ]
+}
