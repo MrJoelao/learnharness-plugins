@@ -6,6 +6,7 @@ import os from "node:os";
 import path from "node:path";
 import test, { after } from "node:test";
 import { repoRoot, resolveHost } from "../lib/host.mjs";
+import { decodePng, encodePng } from "../lib/png.mjs";
 import { readLock } from "../lib/launcher.mjs";
 
 const host = resolveHost();
@@ -33,7 +34,74 @@ test("test:ui passes on fixture-view and leaves nothing behind", async () => {
   assert.ok(fs.existsSync(path.join(dir, "panel-dark.png")) && fs.existsSync(path.join(dir, "panel-light.png")));
   assert.ok(fs.existsSync(path.join(dir, "axe.json")) && fs.existsSync(path.join(dir, "server.log")));
   assert.ok(!JSON.stringify(report).includes(os.homedir()), "report leaks the home directory");
+  assert.deepEqual(report.viewports, ["desktop", "small"]);
+  assert.ok(fs.existsSync(path.join(dir, "panel-small-dark.png")));
+  for (const theme of ["dark", "light"]) assert.deepEqual(report.axe.panel[theme].plugin, [], `plugin a11y violations in ${theme}`);
+  assert.ok(report.hostIssues.every((h) => h.source === "a11y" || h.source === "layout"));
+  assert.deepEqual(["desktop", "small"].map((v) => report.layout.panel[v].plugin.length), [0, 0]);
+  assert.equal(report.checks.find((c) => c.id === "dialog-focus" && c.surface === "prefs")?.status, "PASS");
+  assert.equal(report.visual, null);
   await noInstance();
+});
+
+test("a plugin that overflows and has accessibility violations fails (plugin findings only; host findings stay non-blocking)", async () => {
+  const r = run("test-ui.mjs", ["--path", fixture("fixture-bad-ui"), "--no-build", "--a11y-strict", "--viewport", "desktop"]);
+  assert.equal(r.status, 1, r.stderr.slice(-3000));
+  const report = JSON.parse(fs.readFileSync(path.join(evidenceOf(r), "report.json"), "utf8"));
+  assert.equal(report.pluginUi, "failed");
+  assert.equal(report.surfaces.find((s) => s.id === "broken")?.status, "failed");
+  const failed = report.checks.filter((c) => c.status === "FAIL").map((c) => c.id);
+  assert.deepEqual([...new Set(failed)].sort(), ["axe", "layout"]);
+  assert.ok(report.layout.broken.desktop.plugin.some((f) => f.kind === "overflow-container" && f.excess > 1000));
+  assert.deepEqual(report.axe.broken.dark.plugin.map((v) => v.id).sort(), ["button-name", "image-alt"]);
+  assert.ok(report.hostIssues.length > 0 && report.hostIssues.every((h) => !["button-name", "image-alt"].includes(h.id)), "plugin violations leaked into hostIssues");
+  assert.ok(fs.existsSync(path.join(evidenceOf(r), "broken-dark.png")), "evidence saved on failure");
+  await noInstance();
+
+  const lenient = run("test-ui.mjs", ["--path", fixture("fixture-bad-ui"), "--no-build", "--viewport", "desktop"]);
+  assert.equal(lenient.status, 1, "overflow alone must still fail without --a11y-strict");
+  const lenientReport = JSON.parse(fs.readFileSync(path.join(evidenceOf(lenient), "report.json"), "utf8"));
+  assert.deepEqual([...new Set(lenientReport.checks.filter((c) => c.status === "FAIL").map((c) => c.id))], ["layout"]);
+  await noInstance();
+});
+
+test("visual regression: no baseline is skipped, --update-baseline writes, a changed baseline fails with a diff image, nothing is auto-updated", async () => {
+  const dir = fs.mkdtempSync(path.join(os.tmpdir(), "lh-visual-"));
+  try {
+    const copy = path.join(dir, "fixture-view");
+    fs.cpSync(path.join(repoRoot, fixture("fixture-view")), copy, { recursive: true });
+    const flags = ["--path", copy, "--no-build", "--viewport", "desktop,small"];
+    const visualChecks = (r) => JSON.parse(fs.readFileSync(path.join(evidenceOf(r), "report.json"), "utf8")).checks.filter((c) => c.id === "visual");
+    const baselines = path.join(copy, "dev", "baselines");
+
+    const first = run("test-ui.mjs", [...flags, "--visual"]);
+    assert.equal(first.status, 0, first.stderr.slice(-3000));
+    assert.ok(visualChecks(first).length >= 3 && visualChecks(first).every((c) => c.status === "SKIPPED" && /no baseline/.test(c.detail)));
+    assert.ok(!fs.existsSync(baselines), "a compare run must not create baselines");
+    await noInstance();
+
+    const update = run("test-ui.mjs", [...flags, "--update-baseline"]);
+    assert.equal(update.status, 0, update.stderr.slice(-3000));
+    assert.ok(["panel-desktop-dark.png", "panel-desktop-light.png", "panel-small-dark.png"].every((f) => fs.existsSync(path.join(baselines, f))));
+    await noInstance();
+
+    const target = path.join(baselines, "panel-desktop-dark.png");
+    const image = decodePng(fs.readFileSync(target));
+    for (let y = 100; y < 300; y += 1) for (let x = 100; x < 400; x += 1) image.data.set([255, 0, 255, 255], (y * image.width + x) * 4);
+    fs.writeFileSync(target, encodePng(image));
+    const before = Object.fromEntries(fs.readdirSync(baselines).map((f) => [f, fs.readFileSync(path.join(baselines, f)).toString("base64")]));
+
+    const compare = run("test-ui.mjs", [...flags, "--visual"]);
+    assert.equal(compare.status, 1, compare.stderr.slice(-3000));
+    const checks = visualChecks(compare);
+    assert.deepEqual(checks.filter((c) => c.status === "FAIL").map((c) => [c.surface, c.theme, c.viewport ?? "desktop"]), [["panel", "dark", "desktop"]]);
+    assert.ok(checks.length >= 3 && checks.filter((c) => c.status === "PASS").length === checks.length - 1, "unchanged baselines must match (rendering is not deterministic)");
+    assert.ok(fs.existsSync(path.join(evidenceOf(compare), "visual", "panel-desktop-dark-diff.png")), "diff image missing");
+    assert.deepEqual(Object.fromEntries(fs.readdirSync(baselines).map((f) => [f, fs.readFileSync(path.join(baselines, f)).toString("base64")])), before, "baselines changed without --update-baseline");
+    await noInstance();
+  } finally {
+    fs.rmSync(dir, { recursive: true, force: true });
+  }
 });
 
 test("test:ui passes on fixture-mode with the seeded scenario (RPC, persistence across restart, errors, async)", async () => {

@@ -1,4 +1,5 @@
 /** Pure helpers for plugin preview/test: no I/O, unit-tested in harness/test. */
+import { DEFAULT_VISUAL, parseViewport, parseVisual } from "./uicheck-pure.mjs";
 
 const SLUG = /^[a-z0-9][a-z0-9-]*$/;
 const ENV_NAME = /^[A-Z_][A-Z0-9_]*$/;
@@ -82,7 +83,7 @@ function parseTest(raw, i, errors) {
 export function parseHarnessJson(value, { secretEnv = SECRET_ENV } = {}) {
   const errors = [];
   if (!value || typeof value !== "object" || Array.isArray(value)) throw new Error("harness.json: must be an object");
-  checkKeys(value, ["$schema", "surfaces", "defaultSurface", "scenarios", "tests"], "harness.json", errors);
+  checkKeys(value, ["$schema", "surfaces", "defaultSurface", "scenarios", "tests", "viewports", "visual"], "harness.json", errors);
   const list = (key) => {
     if (value[key] === undefined) return [];
     if (!Array.isArray(value[key])) return void errors.push(`${key}: must be an array`) ?? [];
@@ -91,6 +92,8 @@ export function parseHarnessJson(value, { secretEnv = SECRET_ENV } = {}) {
   const surfaces = list("surfaces").map((s, i) => parseSurface(s, i, errors)).filter(Boolean);
   const scenarios = list("scenarios").map((s, i) => parseScenario(s, i, errors, secretEnv)).filter(Boolean);
   const tests = list("tests").map((t, i) => parseTest(t, i, errors)).filter(Boolean);
+  const viewports = list("viewports").map((v, i) => parseViewport(v, `viewports[${i}]`, errors)).filter(Boolean);
+  const visual = parseVisual(value.visual, errors);
   for (const [name, items] of [["surfaces", surfaces], ["scenarios", scenarios]]) {
     const seen = new Set();
     for (const { id } of items) {
@@ -100,10 +103,10 @@ export function parseHarnessJson(value, { secretEnv = SECRET_ENV } = {}) {
   }
   if (value.defaultSurface !== undefined && (typeof value.defaultSurface !== "string" || !value.defaultSurface)) errors.push("defaultSurface: must be a surface id");
   if (errors.length) throw new Error(`Invalid harness.json:\n  - ${errors.join("\n  - ")}`);
-  return { surfaces, defaultSurface: value.defaultSurface, scenarios, tests };
+  return { surfaces, defaultSurface: value.defaultSurface, scenarios, tests, viewports, visual };
 }
 
-export const EMPTY_HARNESS = { surfaces: [], defaultSurface: undefined, scenarios: [], tests: [] };
+export const EMPTY_HARNESS = { surfaces: [], defaultSurface: undefined, scenarios: [], tests: [], viewports: [], visual: { ...DEFAULT_VISUAL } };
 
 // ---- plugin selection ------------------------------------------------------
 

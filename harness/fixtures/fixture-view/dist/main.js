@@ -18,7 +18,31 @@ export function activate(ctx) {
       status.dataset.testid = "fv-status";
       const slot = el("div");
       slot.dataset.testid = "fv-slot";
-      card.append(el("h2", "", "Fixture view"), slot, status);
+      const form = el("form", "fv-form");
+      form.noValidate = true;
+      const label = el("label", "", "Name");
+      label.htmlFor = "fv-name";
+      const input = el("input");
+      input.id = "fv-name";
+      input.required = true;
+      input.setAttribute("aria-describedby", "fv-name-error");
+      const error = el("p", "fv-error");
+      error.id = "fv-name-error";
+      error.hidden = true;
+      const result = el("p", "fv-status");
+      result.dataset.testid = "fv-result";
+      const submit = el("button", "fv-submit", "Save");
+      submit.type = "submit";
+      form.addEventListener("submit", (event) => {
+        event.preventDefault();
+        const empty = !input.value.trim();
+        input.setAttribute("aria-invalid", String(empty));
+        error.hidden = !empty;
+        error.textContent = empty ? "Name is required" : "";
+        result.textContent = empty ? "" : `saved: ${input.value.trim()}`;
+      });
+      form.append(label, input, error, submit, result);
+      card.append(el("h2", "", "Fixture view"), slot, form, status);
       root.append(card);
       container.append(root);
 

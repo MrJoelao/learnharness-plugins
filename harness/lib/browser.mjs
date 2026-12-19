@@ -58,32 +58,6 @@ export async function openSurface(page, surface, pluginId) {
   return res;
 }
 
-const FOCUSABLE = 'a[href],button:not([disabled]),input:not([disabled]),select,textarea,[tabindex]:not([tabindex="-1"])';
-
-/**
- * Keyboard smoke. The host disables Tab navigation by design (components/keyboard-shortcuts.tsx), so Tab is
- * not asserted; instead focus must land on a visible control and stay there (no focus stealing, no trap
- * that bounces it back to the body) after a key press that is harmless everywhere (Shift).
- */
-export async function keyboardSmoke(page) {
-  const target = await page.evaluate((selector) => {
-    const el = [...document.querySelectorAll(selector)].find((n) => n instanceof HTMLElement && n.offsetParent !== null);
-    el?.focus();
-    return el ? { count: document.querySelectorAll(selector).length } : null;
-  }, FOCUSABLE);
-  if (!target) return { ok: false, detail: "no visible focusable element on the surface" };
-  await page.keyboard.press("Shift");
-  await new Promise((resolve) => setTimeout(resolve, 300));
-  const held = await page.evaluate((selector) => document.activeElement instanceof HTMLElement && document.activeElement.matches(selector), FOCUSABLE);
-  return held ? { ok: true, detail: `focus landed and held (${target.count} focusable in DOM)` } : { ok: false, detail: "focus did not stay on the focused control" };
-}
-
-export async function runAxe(page, hostDir) {
-  await page.addScriptTag({ path: path.join(hostDir, "node_modules", "axe-core", "axe.min.js") });
-  const result = await page.evaluate(() => window.axe.run(document));
-  return result.violations.map((v) => ({ id: v.id, impact: v.impact ?? "unknown", help: v.help, nodes: v.nodes.length, targets: v.nodes.slice(0, 3).map((n) => n.target.join(" ")) }));
-}
-
 export async function screenshot(page, dir, name) {
   fs.mkdirSync(dir, { recursive: true });
   const file = path.join(dir, `${name}.png`);

@@ -23,6 +23,10 @@ The registry lives in the browser's plugin manager and is not exposed, hence the
 
 Report (`report.json` and the console table of `test:ui`): every surface is `verified` (checks passed and `plugin-content` proven), `failed` (a check failed, or a declared surface does not exist), `skipped` (not selected, or the run stopped before it) or `undetectable` (see table, or a route without `ready` whose plugin content cannot be told apart from host UI). `pluginUi` is `failed` > `verified` > `no-ui` (nothing contributed: clean pass, browser not started) > `unverified` (UI exists, nothing proven: exit 1 unless `--allow-unverified`). Load, console, HTTP, axe and theme checks run against host pages too, so on their own they never produce `verified`.
 
+## UI checks
+
+Pure decisions (viewports, layout tolerance and attribution, axe attribution, pixel diff, baseline names) in `lib/uicheck-pure.mjs` (tests: `test/uicheck-pure.test.mjs`); measurement in the page in `lib/ui-checks.mjs`; PNG codec for the diff in `lib/png.mjs` (node:zlib, no dependency); interactions for plugin tests in `testkit.mjs`. `test-ui.mjs` only orchestrates and records. Nothing is plugin-specific; `fixtures/fixture-bad-ui` (overflow, missing alt, unnamed button) must keep failing `test:ui`. Behaviour and flags: [reference](../docs/plugin-dev-harness.md#test-ui-and-the-testkit).
+
 ## Host version and cache
 
 Modes (`harness/lib/host.mjs`, decision logic in `harness/lib/pure.mjs`, tests in `harness/test/pure.test.mjs`):

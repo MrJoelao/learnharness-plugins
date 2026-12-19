@@ -27,8 +27,7 @@ test("RPC increments the counter, notifies, and the value persists across a host
   await waitText(page, "last-event", `event: count ${start + 1}`);
   await kit.captureEvidence("counter-incremented");
 
-  await kit.restart();
-  await kit.open("main");
+  await kit.restartAndReopen("main");
   await waitText(page, "counter-value", String(start + 1));
 });
 
@@ -37,10 +36,10 @@ test("async operation shows a loading state and settles", async (t) => {
   t.after(() => kit.close());
   const { page } = kit;
   await kit.open("main");
-  await click(page, "btn-slow");
-  await waitText(page, "async-status", "slow: loading");
+  await kit.click('[data-testid="btn-slow"] button');
+  await kit.expectText('[data-testid="async-status"]', "slow: loading");
   assert.equal(await page.$eval('[data-testid="fm-root"]', (n) => n.getAttribute("aria-busy")), "true");
-  await waitText(page, "async-status", "slow: done");
+  await kit.expectText('[data-testid="async-status"]', "slow: done");
 });
 
 test("a failing operation surfaces its error in the UI", async (t) => {

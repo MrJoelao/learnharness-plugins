@@ -13,7 +13,7 @@ Full procedure and rules: `docs/plugin-dev-harness.md`. This is the checklist.
 4. Capture evidence for the failing and the fixed state (screenshots under `artifacts/`) and open them.
 5. Reproduce the bug first, then fix the plugin source, `npm run plugin:restart -- <plugin-id>` to rebuild (storage persists) and verify again.
 6. `npm run plugin:stop` (runs the scenario teardown, deletes the scratch). One instance per checkout: `test:ui` and a second preview exit 8 while a preview is live.
-7. `npm run test:ui -- <plugin-id>` (add `--a11y-strict` for accessibility) and the plugin's own tests.
+7. `npm run test:ui -- <plugin-id>` (viewports desktop+small by default; add `--viewport all`, `--a11y-strict`, `--visual`) and the plugin's own tests. Read `report.json`: plugin findings (`layout`, `axe`) are yours to fix, `hostIssues` are not. Visual baselines change only with an explicit `--update-baseline` after you reviewed the screenshots.
 
 Rules:
 - Never write to the real desktop profile: do not run `scripts/install-plugin.mjs` without an explicit scratch target.

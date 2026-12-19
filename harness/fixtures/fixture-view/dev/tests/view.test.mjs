@@ -3,26 +3,36 @@ import test from "node:test";
 
 const { connect } = await import(process.env.LH_TESTKIT);
 
-test("host dialog opens and closes with the keyboard, focus returns to the trigger", async (t) => {
+test("dialog contract: opens from the keyboard, focus moves in, Escape closes, focus returns", async (t) => {
   const kit = await connect();
   t.after(() => kit.close());
-  const { page } = kit;
   await kit.open("panel");
+  await kit.checkDialog({ trigger: '[data-testid="fv-slot"] button', returnTo: '[data-testid="fv-slot"]' });
+  await kit.expectText('[data-testid="fv-status"]', "dialog: closed");
+  await kit.captureEvidence("dialog-closed");
+});
 
-  const trigger = '[data-testid="fv-slot"] button';
-  await page.waitForSelector(trigger);
-  await page.focus(trigger);
-  await page.keyboard.press("Enter");
-  await page.waitForSelector('[role="dialog"]');
-  await page.waitForSelector('[data-testid="fv-dialog-body"]');
-  assert.equal(await page.$eval('[data-testid="fv-status"]', (n) => n.textContent), "dialog: open");
-  await kit.captureEvidence("dialog-open");
+test("form validation: empty submit is invalid with a message, a value saves", async (t) => {
+  const kit = await connect();
+  t.after(() => kit.close());
+  await kit.open("panel");
+  await kit.click(".fv-submit");
+  assert.deepEqual(await kit.validation("#fv-name"), { invalid: true, message: "Name is required" });
+  await kit.fill("#fv-name", "Ada");
+  await kit.click(".fv-submit");
+  await kit.expectText('[data-testid="fv-result"]', "saved: Ada");
+  assert.equal((await kit.validation("#fv-name")).invalid, false);
+  await kit.expectHidden(".fv-error");
+});
 
-  await page.keyboard.press("Escape");
-  await page.waitForSelector('[role="dialog"]', { hidden: true });
-  assert.equal(await page.$eval('[data-testid="fv-status"]', (n) => n.textContent), "dialog: closed");
-  const focusReturned = await page.evaluate((sel) => document.querySelector(sel)?.contains(document.activeElement) ?? false, '[data-testid="fv-slot"]');
-  assert.ok(focusReturned, "focus did not return to the host button that opened the dialog");
+test("plugin-owned layout and accessibility are clean on the current page", async (t) => {
+  const kit = await connect();
+  t.after(() => kit.close());
+  await kit.open("panel");
+  await kit.setViewport("small");
+  const { layout, a11y } = await kit.audit("panel");
+  assert.deepEqual(layout.plugin, []);
+  assert.deepEqual(a11y.blocking, []);
 });
 
 test("settings surface renders the plugin's settings body", async (t) => {

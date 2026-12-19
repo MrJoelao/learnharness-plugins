@@ -5,6 +5,7 @@
  *   npm run test:ui -- [<plugin-id>] [--path <dir>] [--scenario <id>] [--surface <id>] [--no-build]
  *                      [--allow-unverified] [--stop-preview]
  *                      [--a11y-strict] [--update-evidence]
+ *                      [--viewport desktop,small,mobile|all] [--visual] [--update-baseline]
  *
  * Evidence: artifacts/plugin-ui/<plugin-id>/<run-id>/ (report.json, screenshots, axe.json, server.log, tests.log),
  * written before the instance is stopped (and again after it). Exit 0 all passed, 1 any failure, else the codes of plugin:preview.
@@ -16,13 +17,15 @@ import os from "node:os";
 import path from "node:path";
 import { parseArgs } from "node:util";
 import { spawn } from "node:child_process";
-import { inAppErrors, keyboardSmoke, launchBrowser, openSurface, pluginContent, runAxe, screenshot, setTheme, watchPage } from "./lib/browser.mjs";
+import { inAppErrors, launchBrowser, openSurface, pluginContent, screenshot, setTheme, watchPage } from "./lib/browser.mjs";
 import { hostModule, repoRoot } from "./lib/host.mjs";
 import { HostError, requireHost, restartInstance, startInstance, stopInstance } from "./lib/launcher.mjs";
 import { ensureFree } from "./lib/lifecycle.mjs";
 import { devPath, ExitError, main, preparePlugin } from "./lib/plugin.mjs";
 import { EXIT, sanitize } from "./lib/preview-pure.mjs";
 import { loadScenario, prepareSession, runHook, runTeardown } from "./lib/scenario.mjs";
+import { checkAccessibility, checkLayout, escapeCloses, focusInDialog, keyboardInPlugin, visualCompare } from "./lib/ui-checks.mjs";
+import { describeFinding, resolveViewports } from "./lib/uicheck-pure.mjs";
 import { SurfaceError, classifySurface, formatSurfaceReport, verdictOf, verdictPasses } from "./lib/surfaces.mjs";
 
 const { values, positionals } = parseArgs({
@@ -36,10 +39,12 @@ const { values, positionals } = parseArgs({
     "no-build": { type: "boolean" },
     "a11y-strict": { type: "boolean" },
     "update-evidence": { type: "boolean" },
+    viewport: { type: "string" },
+    visual: { type: "boolean" },
+    "update-baseline": { type: "boolean" },
   },
 });
 const log = (m) => console.error(`[test:ui] ${m}`);
-const STRICT_IMPACTS = ["serious", "critical"];
 
 await main(async () => {
   const { plugin, harness, bundle } = await preparePlugin({ id: positionals[0], pathArg: values.path, noBuild: values["no-build"], log });
@@ -50,13 +55,20 @@ await main(async () => {
   const evidenceDir = path.join(repoRoot, "artifacts", "plugin-ui", plugin.id, runId);
   fs.mkdirSync(evidenceDir, { recursive: true });
 
-  const report = { plugin: plugin.id, runId, scenario: scenario?.def.id ?? null, host: { commit: host.commit }, startedAt: new Date().toISOString(), pluginUi: null, surfaces: [], checks: [], axe: {}, tests: null, stop: null, ok: false };
+  let viewports;
+  try {
+    viewports = resolveViewports({ flag: values.viewport, configured: harness.viewports });
+  } catch (error) {
+    throw new ExitError(error.message, EXIT.USAGE);
+  }
+  const report = { plugin: plugin.id, runId, scenario: scenario?.def.id ?? null, host: { commit: host.commit }, startedAt: new Date().toISOString(), pluginUi: null, surfaces: [], checks: [], axe: {}, layout: {}, hostIssues: [], viewports: viewports.map((v) => v.name), visual: values.visual || values["update-baseline"] ? { mode: values["update-baseline"] ? "update-baseline" : "compare", ...harness.visual } : null, tests: null, stop: null, ok: false };
   let launch = null;
   const clean = (text) => sanitize(text, { scratch: launch?.scratch, hostDir: host.dir, pluginDir: plugin.dir, home: os.homedir() });
-  const check = (id, surface, theme, ok, detail = "") => {
-    report.checks.push({ id, surface, theme, status: ok ? "PASS" : "FAIL", detail: clean(detail) });
-    log(`${ok ? "PASS" : "FAIL"} ${surface ?? "-"}${theme ? `/${theme}` : ""} ${id}${detail && !ok ? `: ${clean(detail).split("\n")[0]}` : ""}`);
+  const record = (id, surface, theme, status, detail = "", viewport) => {
+    report.checks.push({ id, surface, theme, ...(viewport && { viewport }), status, detail: clean(detail) });
+    log(`${status} ${surface ?? "-"}${theme ? `/${theme}` : ""}${viewport ? `@${viewport}` : ""} ${id}${detail && status !== "PASS" ? `: ${clean(detail).split("\n")[0]}` : ""}`);
   };
+  const check = (id, surface, theme, ok, detail = "") => record(id, surface, theme, ok ? "PASS" : "FAIL", detail);
   const writeReport = () => {
     if (session) {
       report.surfaces = session.all.map((s) => ({ id: s.id, kind: s.kind, source: s.source, ...classifySurface({ surface: s, selected: session.surfaces.some((x) => x.id === s.id), checks: report.checks }) }));
@@ -134,38 +146,65 @@ await main(async () => {
     const testable = session.surfaces.filter((s) => s.url && !s.problem);
     if (testable.length) browser = await launchBrowser(host.dir);
     else log("no openable UI surface selected: skipping browser checks");
-    for (const theme of testable.length ? ["dark", "light"] : []) {
+    const visualOn = Boolean(report.visual);
+    // First viewport = primary: both themes, a11y, keyboard, dialog focus. Others: dark only, layout and screenshot.
+    const runs = testable.length ? viewports.flatMap((vp, i) => (i === 0 ? ["dark", "light"] : ["dark"]).map((theme) => ({ vp, theme, primary: i === 0 }))) : [];
+    for (const theme of ["dark", "light"]) {
+      if (!runs.some((r) => r.theme === theme)) continue;
       const themeId = await setTheme(session.ctx.api, theme);
-      for (const surface of testable) {
-        const page = await browser.newPage();
-        const seen = watchPage(page, hostCheck, origin);
-        const at = (id, ok, detail) => check(id, surface.id, theme, ok, detail);
-        try {
-          const res = await openSurface(page, surface, plugin.id);
-          at("load", !res || res.status() < 400, `status ${res?.status()}`);
-          const errors = await inAppErrors(page, hostCheck);
-          at("no-plugin-error", !errors.length, errors.join("\n"));
-          const content = await pluginContent(page, surface, bundle.name);
-          if (theme === "dark") report.checks.push({ id: "plugin-content", surface: surface.id, theme, status: content.status, detail: clean(content.detail) });
-          if (content.status === "FAIL") at("plugin-content", false, content.detail);
-          const isDark = await page.evaluate(() => document.documentElement.classList.contains("dark"));
-          at("theme-applied", isDark === (theme === "dark"), `theme ${themeId}, html.dark=${isDark}`);
-          await screenshot(page, evidenceDir, `${surface.id}-${theme}`);
-          if (theme === "dark") {
-            const kb = await keyboardSmoke(page);
-            at("keyboard", kb.ok, kb.detail);
-            const violations = await runAxe(page, host.dir);
-            report.axe[surface.id] = violations.map((v) => ({ ...v, targets: v.targets.map(clean) }));
-            const blocking = violations.filter((v) => STRICT_IMPACTS.includes(v.impact));
-            at("axe", !(values["a11y-strict"] && blocking.length), `${violations.length} violation(s), ${blocking.length} serious/critical${values["a11y-strict"] ? "" : " (report-only)"}`);
+      for (const { vp, primary } of runs.filter((r) => r.theme === theme)) {
+        for (const surface of testable) {
+          const page = await browser.newPage();
+          await page.setViewport({ width: vp.width, height: vp.height });
+          const seen = watchPage(page, hostCheck, origin);
+          const rec = (id, status, detail) => record(id, surface.id, theme, status, detail, primary ? undefined : vp.name);
+          const at = (id, ok, detail) => rec(id, ok ? "PASS" : "FAIL", detail);
+          try {
+            const res = await openSurface(page, surface, plugin.id);
+            at("load", !res || res.status() < 400, `status ${res?.status()}`);
+            const dialogFocused = surface.kind === "settings" && primary && theme === "dark" ? await focusInDialog(page) : null;
+            const errors = await inAppErrors(page, hostCheck);
+            at("no-plugin-error", !errors.length, errors.join("\n"));
+            const content = await pluginContent(page, surface, bundle.name);
+            if (theme === "dark" && primary) report.checks.push({ id: "plugin-content", surface: surface.id, theme, status: content.status, detail: clean(content.detail) });
+            if (content.status === "FAIL") at("plugin-content", false, content.detail);
+            const isDark = await page.evaluate(() => document.documentElement.classList.contains("dark"));
+            at("theme-applied", isDark === (theme === "dark"), `theme ${themeId}, html.dark=${isDark}`);
+            await screenshot(page, evidenceDir, primary ? `${surface.id}-${theme}` : `${surface.id}-${vp.name}-${theme}`);
+            if (visualOn) {
+              const v = await visualCompare(page, { plugin, surface, viewport: vp.name, theme, visual: harness.visual, update: values["update-baseline"], evidenceDir });
+              rec("visual", v.status, v.detail);
+            }
+            if (primary) {
+              const a11y = await checkAccessibility(page, surface, host.dir);
+              (report.axe[surface.id] ??= {})[theme] = { plugin: a11y.plugin, host: a11y.host };
+              for (const h of a11y.host) report.hostIssues.push({ source: "a11y", surface: surface.id, theme, id: h.id, impact: h.impact, nodes: h.nodes });
+              const strict = values["a11y-strict"] && a11y.blocking.length;
+              rec("axe", strict ? "FAIL" : "PASS", `plugin: ${a11y.plugin.length} violation(s), ${a11y.blocking.length} serious/critical${a11y.blocking.length && !values["a11y-strict"] ? " (report-only without --a11y-strict)" : ""}; host: ${a11y.host.length} (non-blocking)${a11y.plugin.length ? `\n${a11y.plugin.map((v) => `${v.id} [${v.impact}] ${v.targets[0]}`).join("\n")}` : ""}`);
+            }
+            if (primary && theme === "dark") {
+              const kb = await keyboardInPlugin(page, surface);
+              rec("keyboard", kb.status, kb.detail);
+            }
+            if (theme === "dark") {
+              const layout = await checkLayout(page, surface);
+              (report.layout[surface.id] ??= {})[vp.name] = { plugin: layout.plugin, host: layout.host };
+              for (const h of layout.host) report.hostIssues.push({ source: "layout", surface: surface.id, viewport: vp.name, id: h.kind, detail: describeFinding(h) });
+              rec("layout", layout.ok ? "PASS" : "FAIL", `${layout.plugin.length} plugin finding(s), ${layout.host.length} host (non-blocking)${layout.plugin.length ? `\n${layout.plugin.map(describeFinding).join("\n")}` : ""}`);
+            }
+            if (dialogFocused !== null) {
+              const closes = await escapeCloses(page);
+              rec("dialog-focus", dialogFocused && closes ? "PASS" : "FAIL", `${dialogFocused ? "focus inside the dialog" : "focus NOT inside the dialog"}; Escape ${closes ? "closed" : "did not close"} it`);
+            }
+          } catch (error) {
+            at("load", false, error.message);
+            await screenshot(page, evidenceDir, `${surface.id}-${vp.name}-${theme}-failure`).catch(() => undefined);
           }
-        } catch (error) {
-          at("load", false, error.message);
+          at("console-errors", !seen.consoleErrors.length, seen.consoleErrors.join("\n"));
+          at("http-errors", !seen.badResponses.length && !seen.failedRequests.length, [...seen.badResponses, ...seen.failedRequests].join("\n"));
+          at("page-errors", !seen.pageErrors.length, seen.pageErrors.join("\n"));
+          await page.close().catch(() => undefined);
         }
-        at("console-errors", !seen.consoleErrors.length, seen.consoleErrors.join("\n"));
-        at("http-errors", !seen.badResponses.length && !seen.failedRequests.length, [...seen.badResponses, ...seen.failedRequests].join("\n"));
-        at("page-errors", !seen.pageErrors.length, seen.pageErrors.join("\n"));
-        await page.close().catch(() => undefined);
       }
     }
     if (testable.length) await setTheme(session.ctx.api, "dark");

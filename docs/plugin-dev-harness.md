@@ -63,10 +63,24 @@ Evidence lands in `artifacts/plugin-ui/<id>/<run>/` (`report.json`, per-surface 
 ## `test:ui` and the testkit
 
 ```bash
-npm run test:ui -- [<id>] [--path dir] [--scenario s] [--surface s] [--a11y-strict] [--allow-unverified] [--stop-preview] [--update-evidence]
+npm run test:ui -- [<id>] [--path dir] [--scenario s] [--surface s] [--viewport desktop,small,mobile|all] [--a11y-strict] [--visual] [--update-baseline] [--allow-unverified] [--stop-preview] [--update-evidence]
 ```
 
-Generic checks per surface, dark then light (via the host's appearance setting): load, no "Plugin Error" text, theme applied, screenshot, console errors, HTTP >= 400, page errors; in dark also a keyboard smoke (the host disables Tab navigation by design, so it asserts focus lands and holds) and axe-core (report-only unless `--a11y-strict`). Then the plugin's `tests`.
+Three layers, kept apart:
+
+1. **Generic checks** (this section, no plugin knowledge): run on every selected surface.
+2. **Integration checks**: scenarios (`dev/scenarios`, seed through the real plugin API) and the testkit's `restartAndReopen` / `api.callPlugin`.
+3. **Plugin-specific tests**: `dev/tests/*.test.mjs` (`node --test`), the only place for domain interactions.
+
+Generic checks per surface. The first viewport is the primary one (both themes, via the host's appearance setting): load, no "Plugin Error" text, theme applied, screenshot, console errors, HTTP >= 400, page errors, axe-core in dark and light, a keyboard check inside the plugin container (the host disables Tab navigation by design, so it asserts focus lands on a plugin control and holds; there is no focus ring to require, see the no-ring law in `AGENTS.md`), and for settings a dialog-focus check (focus inside, Escape closes). Every viewport also gets, in dark, a `layout` check and a screenshot (`<surface>-<viewport>-dark.png`; the primary viewport keeps `<surface>-<theme>.png`).
+
+- **Viewports**: `--viewport` (names or `all`), else `viewports` in `dev/harness.json` (built-in `desktop` 1280x800, `small` 800x600, `mobile` 390x844, or `{name,width,height}`), else `desktop,small`. `mobile` is opt-in: the host's own dialogs are cramped at 390px.
+- **Layout** (`layout` check): horizontal overflow (container or page), clipped content (`overflow:hidden` boxes with more content than they show; opt out with `data-lh-allow-clip`), unreachable controls (outside the window after scrolling into view, or covered), a collapsed plugin container. 2px tolerance.
+- **Attribution**: the plugin surface container is `[data-testid="workspace-container"]` (mode), `[data-plugin-view-scroll]` (view), `[role="dialog"] .lh-root` (settings), else the declared `ready` selector; a route without `ready` has no container, so nothing is attributable and everything counts as host. Only plugin-owned findings fail a check. Host-owned findings go to `report.hostIssues` and never change a surface's status, so a host color-contrast violation cannot turn a plugin surface `failed`, and a clean host page cannot make it `verified` (only `plugin-content` proves that).
+- **Accessibility**: axe-core (pinned `4.14.1` devDependency; the host's copy is the fallback). A plugin violation is a node inside the container. `report.axe[surface][theme] = {plugin, host}`. Serious/critical plugin violations fail only with `--a11y-strict`; layout findings always fail.
+- **Visual regression** (opt-in): `--visual` compares the viewport screenshot with `dev/baselines/<surface>-<viewport>-<theme>.png`. Baselines are written only by `--update-baseline` (review and commit them); a compare run never writes one. No baseline is `SKIPPED` ("no baseline"), not a failure. Tolerance and masking in `dev/harness.json`: `visual: {tolerance: {pixel: 0.1, ratio: 0.001}, mask: [".clock"]}` (masked elements get `visibility:hidden`; animations and caret are frozen). A mismatch saves `visual/<name>-{baseline,actual,diff}.png` in the evidence directory. Same machine and Chrome only: baselines are not portable across OS/fonts.
+
+Evidence is written before the instance stops (and again after). `report.json` adds `viewports`, `layout`, `hostIssues`, `visual` and per-check `viewport`.
 
 Each surface also gets a `plugin-content` proof (the mode/view body mounted, the settings dialog names the plugin, or the declared `ready` selector appeared): a healthy host page is not plugin UI. `report.json` has `surfaces` (each `verified | failed | skipped | undetectable` with a reason) and `pluginUi`: `verified`, `failed`, `no-ui` (the plugin contributes nothing: clean pass, no browser run) or `unverified` (it has UI but nothing could be proven; exit 1 unless `--allow-unverified`).
 
@@ -74,8 +88,10 @@ Plugin tests run with `LH_PREVIEW_JSON`, `LH_PREVIEW_URL`, `LH_EVIDENCE_DIR`, `L
 
 ```js
 const { connect } = await import(process.env.LH_TESTKIT);
-const kit = await connect(); // {preview, browser, page, api, surfaceUrl(id), open(id), theme(mode), captureEvidence(name), restart(), close()}
+const kit = await connect(); // {preview, browser, page, api, surfaceUrl(id), open(id), theme(mode), captureEvidence(name), restart(), restartAndReopen(id), close(), ...helpers below}
 ```
+
+Generic helpers (selectors come from your test; no plugin logic lives in the kit): `click`, `fill`, `press`, `expectVisible`, `expectHidden`, `expectText` (string or RegExp, polls: async updates, results, errors), `waitFor`, `validation(selector)` (`{invalid, message}`), `waitForState({loading, content, empty, error}, name)` (that state is the only visible one), `checkDialog({trigger})` (opens from the keyboard, focus moves in, Escape closes, focus returns), `setViewport(name|{width,height})`, `audit(surfaceId)` (the layout and a11y verdicts above for the current page, split plugin/host), `restartAndReopen(id)` (persistence across a host restart). Frontend/backend integration: act through the UI, then assert both the DOM and `kit.api.callPlugin(...)`.
 
 ## Writing scenarios and tests
 
