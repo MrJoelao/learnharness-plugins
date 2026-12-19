@@ -5,6 +5,7 @@
  *   none     no lock
  *   stale    the lock's process is gone (or its scratch is): nothing runs, only leftovers
  *   foreign  something runs that the harness did not start (no harness session record): never touched
+ *   legacy   a harness-session.json without `owner` (written by an older harness): not signalled, see legacyMessage
  *   live     a harness-owned instance; `mode` is how it was started, `active` says whether its owner process is still running
  * lock: host lock record {pid, scratch}; session: harness-session.json content or null; probes: injected process/fs checks.
  */
@@ -12,10 +13,14 @@ export function classifyInstance({ lock, session, scratchExists, pidAlive, group
   if (!lock) return { state: "none" };
   if (!scratchExists) return { state: "stale", reason: "its scratch directory is gone", scratch: lock.scratch };
   if (!pidAlive(lock.pid) && !groupAlive(lock.pid)) return { state: "stale", reason: `its process ${lock.pid} is not running`, scratch: lock.scratch };
-  if (!session?.owner) return { state: "foreign", scratch: lock.scratch, pid: lock.pid };
+  if (session && !session.owner) return { state: "legacy", scratch: lock.scratch, pid: lock.pid };
+  if (!session) return { state: "foreign", scratch: lock.scratch, pid: lock.pid };
   const { mode, pid } = session.owner;
   return { state: "live", scratch: lock.scratch, mode, plugin: session.plugin ?? null, url: session.url ?? null, active: mode === "detached" || pidAlive(pid) };
 }
+
+/** How to stop a legacy instance by hand: the harness never signals what it cannot prove it owns. */
+export const legacyMessage = (c) => `the instance in this checkout (${c.scratch}, pid ${c.pid}) was started by an older harness (session file without owner); it is never signalled. Stop it by hand: kill -- -${c.pid}; rm -rf ${c.scratch}`;
 
 const describe = (c) => `${c.plugin ? `preview of ${c.plugin}` : "instance"} (${c.mode}, ${c.scratch}${c.url ? `, ${c.url}` : ""})`;
 
@@ -28,6 +33,7 @@ export function decideStart(c, { replace = false } = {}) {
     case "none": return { action: "proceed" };
     case "stale": return { action: "reap", message: `found a dead instance (${c.reason}); cleaning up ${c.scratch}` };
     case "foreign": return { action: "refuse", message: `an instance this harness did not start is running in this checkout (${c.scratch}, pid ${c.pid}); it is never touched. Stop it yourself first` };
+    case "legacy": return { action: "refuse", message: legacyMessage(c) };
     case "live": {
       if (replace) return { action: "stop", message: `stopping the running ${describe(c)} (scenario teardown runs, its data is deleted)` };
       const how = c.active && c.mode !== "detached" ? "Ctrl+C in the terminal that runs it, or" : "";
@@ -37,11 +43,21 @@ export function decideStart(c, { replace = false } = {}) {
   }
 }
 
+/**
+ * `plugin:stop` on a live instance whose owner process (test:ui, foreground preview) still runs in another terminal
+ * needs --force. Returns an error message or null.
+ */
+export function stopBlocker(c, { force = false } = {}) {
+  if (c.state !== "live" || force || !c.active || c.mode === "detached") return null;
+  return `a ${c.mode} instance is running in another terminal${c.plugin ? ` (preview of ${c.plugin})` : ""} (${c.scratch}); stop it there with Ctrl+C, or pass --force to stop it from here`;
+}
+
 /** `plugin:restart` only works on detached instances. Returns an error message or null. */
 export function restartBlocker(c) {
   if (c.state === "none") return "No running instance to restart (start one with: npm run plugin:preview -- --detach)";
   if (c.state === "stale") return `The instance is dead (${c.reason}); run npm run plugin:stop, then start a new one`;
   if (c.state === "foreign") return "The running instance was not started by this harness; it is never touched";
+  if (c.state === "legacy") return legacyMessage(c);
   return c.mode === "detached" ? null : `A ${c.mode} instance cannot be restarted; stop it and start one with: npm run plugin:preview -- --detach`;
 }
 

@@ -68,8 +68,8 @@ export async function screenshot(page, dir, name) {
 
 /**
  * Proof that the page shows the PLUGIN's content, not just a healthy host page. Returns {status: "PASS"|"FAIL"|"SKIPPED", detail}.
- * mode: the host's workspace container has mounted children; view: the plugin view body has content beyond
- * alerts/status; settings: the settings dialog names the plugin; any surface with a declared `ready` selector
+ * mode: the host's workspace container has mounted children; view: the plugin's mount point inside the view body has
+ * content (the host adds one private slot per mount, the plugin's DOM is inside it); settings: the plugin's settings mount point in the dialog has children; any surface with a declared `ready` selector
  * is proven by that selector (openSurface already waited for it); a route without `ready` cannot be proven.
  */
 export async function pluginContent(page, surface, pluginName) {
@@ -80,13 +80,12 @@ export async function pluginContent(page, surface, pluginName) {
       return el && el.children.length ? "" : "the mode workspace container is empty (the mode renderer did not mount)";
     },
     view: () => {
-      const body = document.querySelector("[data-plugin-view-scroll]");
-      const content = body && [...body.children].filter((n) => !n.matches('[role="alert"], [role="status"]'));
-      return content?.length && !body.textContent?.includes("Back to home") ? "" : "the plugin view body is empty or shows the host's unavailable message";
+      const mount = document.querySelector("[data-plugin-view-scroll] > div[aria-label]");
+      return mount && [...mount.children].some((slot) => slot.children.length) ? "" : "the plugin view mount point is empty (the view did not render anything, or it threw)";
     },
     settings: (name) => {
-      const dialog = document.querySelector('[role="dialog"]');
-      return dialog?.textContent?.toLowerCase().includes(name.toLowerCase()) ? "" : "the settings dialog does not mention the plugin";
+      const mount = [...document.querySelectorAll('[role="dialog"] div[aria-label]')].find((n) => n.getAttribute("aria-label") === `${name} settings`);
+      return mount && [...mount.children].some((slot) => slot.children.length) ? "" : "the plugin settings mount point is empty (the settings page did not render anything, or it threw)";
     },
   }[surface.kind];
   if (!probe) return { status: "SKIPPED", detail: `${surface.kind} surface has no "ready" selector: plugin content cannot be told apart from host UI` };

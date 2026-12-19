@@ -130,9 +130,10 @@ export function selectPlugin({ id, env = {}, cwd, plugins }) {
 
 // ---- evidence --------------------------------------------------------------
 
-/** Only operating-system settings required by our child processes cross the boundary. */
+/** Only operating-system settings required by our child processes cross the boundary, plus names listed in LH_HARNESS_ENV_PASSTHROUGH (comma-separated, e.g. HTTPS_PROXY,NODE_EXTRA_CA_CERTS). */
 export function childEnv(source = process.env) {
   const allowed = new Set(["PATH", "HOME", "USER", "LOGNAME", "SHELL", "TMPDIR", "TMP", "TEMP", "LANG", "LC_ALL", "LC_CTYPE", "TZ", "DISPLAY", "WAYLAND_DISPLAY", "XDG_RUNTIME_DIR", "DBUS_SESSION_BUS_ADDRESS", "CHROME_PATH", "SSL_CERT_FILE", "SSL_CERT_DIR"]);
+  for (const name of (source.LH_HARNESS_ENV_PASSTHROUGH ?? "").split(",")) if (name.trim()) allowed.add(name.trim());
   return Object.fromEntries(Object.entries(source).filter(([key, value]) => allowed.has(key) && typeof value === "string"));
 }
 

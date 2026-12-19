@@ -1,6 +1,6 @@
 import test from "node:test";
 import assert from "node:assert/strict";
-import { checkBrowserArgs, findDistLeaks, loopbackUrl, parseHarnessJson, sanitize, selectPlugin } from "../lib/preview-pure.mjs";
+import { checkBrowserArgs, childEnv, findDistLeaks, loopbackUrl, parseHarnessJson, sanitize, selectPlugin } from "../lib/preview-pure.mjs";
 
 const plugins = [{ id: "a", dir: "/r/a" }, { id: "b", dir: "/r/b" }];
 
@@ -74,4 +74,10 @@ test("parseHarnessJson uses the supplied secret env pattern", () => {
   const value = { scenarios: [{ id: "s", module: "./s.mjs", env: { MY_FLAG: "1" } }] };
   assert.ok(parseHarnessJson(value));
   assert.throws(() => parseHarnessJson(value, { secretEnv: /FLAG/ }), /secret-looking/);
+});
+
+test("childEnv: allowlist drops proxy/CA/npm settings unless named in LH_HARNESS_ENV_PASSTHROUGH", () => {
+  const source = { PATH: "/bin", HTTPS_PROXY: "http://p", NODE_EXTRA_CA_CERTS: "/ca.pem", npm_config_registry: "r", SECRET: "s" };
+  assert.deepEqual(childEnv(source), { PATH: "/bin" });
+  assert.deepEqual(childEnv({ ...source, LH_HARNESS_ENV_PASSTHROUGH: "HTTPS_PROXY, NODE_EXTRA_CA_CERTS,missing" }), { PATH: "/bin", HTTPS_PROXY: "http://p", NODE_EXTRA_CA_CERTS: "/ca.pem" });
 });

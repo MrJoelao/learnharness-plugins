@@ -1,6 +1,6 @@
 import test from "node:test";
 import assert from "node:assert/strict";
-import { classifyInstance, decideStart, hookTimeoutMs, restartBlocker, withTimeout } from "../lib/lifecycle-pure.mjs";
+import { classifyInstance, decideStart, hookTimeoutMs, restartBlocker, stopBlocker, withTimeout } from "../lib/lifecycle-pure.mjs";
 
 const lock = { pid: 100, scratch: "/tmp/lh-run.a" };
 const session = (mode, pid = 7) => ({ owner: { pid, mode }, plugin: "p", url: "http://localhost:3200" });
@@ -13,7 +13,8 @@ test("classifyInstance: none, stale (dead pid, dead group, missing scratch), for
   assert.equal(classify({}, { scratchExists: false }).state, "stale");
   assert.equal(classify({}, { alive: [], groups: [100] }).state, "live", "leader dead but its group still runs: not stale");
   assert.equal(classify({ session: null }).state, "foreign");
-  assert.equal(classify({ session: {} }).state, "foreign");
+  assert.equal(classify({ session: {} }).state, "legacy", "a session file without owner is never signalled");
+  assert.match(decideStart(classify({ session: {} })).message, /kill -- -100; rm -rf \/tmp\/lh-run\.a/);
   assert.deepEqual(classify({}), { state: "live", scratch: lock.scratch, mode: "detached", plugin: "p", url: "http://localhost:3200", active: true });
 });
 
@@ -56,4 +57,13 @@ test("hookTimeoutMs: env override, invalid values fall back", () => {
   assert.equal(hookTimeoutMs({ LH_HARNESS_HOOK_TIMEOUT_MS: "500" }), 500);
   assert.equal(hookTimeoutMs({ LH_HARNESS_HOOK_TIMEOUT_MS: "abc" }), 120_000);
   assert.equal(hookTimeoutMs({ LH_HARNESS_HOOK_TIMEOUT_MS: "-1" }), 120_000);
+});
+
+test("stopBlocker: a live non-detached instance with a running owner needs --force", () => {
+  const fg = classify({ session: session("foreground", 7) }, { alive: [100, 7] });
+  assert.match(stopBlocker(fg), /another terminal.*--force/);
+  assert.equal(stopBlocker(fg, { force: true }), null);
+  assert.equal(stopBlocker(classify({ session: session("test-ui", 7) }, { alive: [100] })), null, "owner gone: nothing to protect");
+  assert.equal(stopBlocker(classify({})), null, "detached");
+  assert.equal(stopBlocker({ state: "none" }), null);
 });

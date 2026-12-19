@@ -65,6 +65,19 @@ test("a plugin that overflows and has accessibility violations fails (plugin fin
   await noInstance();
 });
 
+for (const [name, surface] of [["fixture-empty-view", "view-empty"], ["fixture-throw-view", "view-boom"], ["fixture-empty-settings", "settings"]]) {
+  test(`${name}: a plugin UI that renders nothing fails test:ui and is not verified`, async () => {
+    const r = run("test-ui.mjs", ["--path", fixture(name), "--no-build", "--viewport", "desktop"]);
+    assert.equal(r.status, 1, r.stderr.slice(-3000));
+    const report = JSON.parse(fs.readFileSync(path.join(evidenceOf(r), "report.json"), "utf8"));
+    assert.equal(report.ok, false);
+    assert.notEqual(report.pluginUi, "verified");
+    assert.equal(report.surfaces.find((s) => s.id === surface)?.status, "failed");
+    assert.equal(report.checks.find((c) => c.id === "plugin-content" && c.surface === surface)?.status, "FAIL");
+    await noInstance();
+  });
+}
+
 test("visual regression: no baseline is skipped, --update-baseline writes, a changed baseline fails with a diff image, nothing is auto-updated", async () => {
   const dir = fs.mkdtempSync(path.join(os.tmpdir(), "lh-visual-"));
   try {
@@ -281,6 +294,10 @@ test("foreground preview runs teardown on SIGTERM and removes the scratch", asyn
   const conflict = run("preview.mjs", ["--path", fixture("fixture-view"), "--no-build", "--json"]);
   assert.equal(conflict.status, 8, conflict.stderr.slice(-2000));
   assert.match(conflict.stderr, /Ctrl\+C/);
+  const refusedStop = run("stop.mjs", []);
+  assert.equal(refusedStop.status, 1);
+  assert.match(refusedStop.stderr, /another terminal.*--force/);
+  assert.ok(fs.existsSync(info.scratch), "plugin:stop must not kill a live foreground run without --force");
   child.kill("SIGTERM");
   assert.equal(await exited, 0);
   assert.deepEqual(marks(), ["setup", "teardown"]);
