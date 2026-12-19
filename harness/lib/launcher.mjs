@@ -2,13 +2,15 @@
 import fs from "node:fs";
 import path from "node:path";
 import { spawn, spawnSync } from "node:child_process";
-import { cacheDir, hostModule, resolveHost } from "./host.mjs";
+import { cacheDir, hostModule, requireUsableHost } from "./host.mjs";
 import { describeExit } from "./preview-pure.mjs";
 
 export function requireHost() {
-  const host = resolveHost();
-  if (!host) throw Object.assign(new Error("No host prepared. Run: npm run plugin:setup"), { exitCode: 1 });
-  return host;
+  try {
+    return requireUsableHost();
+  } catch (error) {
+    throw Object.assign(error, { exitCode: 1 });
+  }
 }
 
 const cli = (host) => path.join(host.dir, "scripts", "ui", "cli.mjs");

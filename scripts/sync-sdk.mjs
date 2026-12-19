@@ -44,7 +44,12 @@ function parseLearnHarnessPath(argv) {
   }
   const sibling = path.resolve(repoRoot, "../learnharness");
   if (fs.existsSync(sibling)) return sibling;
-  return resolveHost()?.dir ?? sibling;
+  const host = resolveHost();
+  if (host?.status.level === "error") {
+    console.error(`Error: the prepared host is unusable: ${host.status.message}. Run: ${host.status.hint}`);
+    process.exit(1);
+  }
+  return host?.dir ?? sibling;
 }
 
 function usesLocalSdk(pkg) {
@@ -94,6 +99,13 @@ if (result.error) {
 if (result.status !== 0) {
   process.exit(result.status ?? 1);
 }
+
+const head = spawnSync("git", ["rev-parse", "HEAD"], { cwd: learnHarnessRoot, encoding: "utf8" });
+const stampPath = path.join(repoRoot, "harness", "sdk-source.json");
+if (head.status === 0) {
+  fs.writeFileSync(stampPath, `${JSON.stringify({ commit: head.stdout.trim() }, null, 2)}\n`);
+  console.log(`Recorded SDK source commit ${head.stdout.trim().slice(0, 12)} in harness/sdk-source.json`);
+} else fs.rmSync(stampPath, { force: true });
 
 const workspaces = discoverSdkWorkspaces();
 for (const ws of workspaces) {

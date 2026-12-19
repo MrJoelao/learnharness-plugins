@@ -5,7 +5,7 @@ import fs from "node:fs";
 import os from "node:os";
 import path from "node:path";
 import { findChrome, isPrepared, readPin, repoRoot, resolveHost, run } from "./lib/host.mjs";
-import { compareVersions, satisfies, summarizeSdkDiff } from "./lib/pure.mjs";
+import { compareVersions, describeHost, satisfies, sdkStampVerdict, summarizeSdkDiff } from "./lib/pure.mjs";
 
 const json = process.argv.includes("--json");
 const checks = [];
@@ -41,9 +41,11 @@ add(fs.existsSync(path.join(repoRoot, "node_modules")) ? "ok" : "error", "root d
 const host = resolveHost();
 if (!host) {
   add("error", "host", "not prepared", "npm run plugin:setup");
+} else if (host.status.level === "error") {
+  add("error", "host", `${describeHost(host)}: ${host.status.message}`, host.status.hint);
 } else {
-  add("ok", "host", `${host.source} ${host.commit.slice(0, 12)} at ${host.dir}`);
-  if (host.commit !== pin.commit) add("warn", "host vs pin", `host ${host.commit.slice(0, 12)} differs from pin ${pin.commit.slice(0, 12)}`, "npm run plugin:setup -- --pinned");
+  add(host.status.level, "host", `${describeHost(host)}: ${host.status.message}`, host.status.hint);
+  if (host.source !== "pinned" && host.commit !== pin.commit) add("ok", "host vs pin", `${host.source} host ${host.commit.slice(0, 12)} differs from pin ${pin.commit.slice(0, 12)} (expected for a local host)`);
   const stale = isPrepared(host);
   add(stale.length ? "error" : "ok", "host prepared", stale.join(", "), stale.length ? "npm run plugin:setup" : "");
   const hostPkg = readJson(path.join(host.dir, "package.json"));
@@ -65,6 +67,9 @@ if (!host) {
     else {
       const diff = summarizeSdkDiff(hashTree(tmp), hashTree(path.join(repoRoot, "shared", "sdk")));
       const files = [...diff.added.map((f) => `+${f}`), ...diff.removed.map((f) => `-${f}`), ...diff.changed.map((f) => `~${f}`)];
+      const stampFile = path.join(repoRoot, "harness", "sdk-source.json");
+      const verdict = sdkStampVerdict(fs.existsSync(stampFile) ? readJson(stampFile) : null, host.commit);
+      add(verdict.level === "info" ? "ok" : verdict.level, "sdk source", verdict.message, verdict.level === "warn" ? `npm run sdk:sync -- --from-learnharness ${host.dir}` : "");
       add(diff.inSync ? "ok" : "warn", "sdk", diff.inSync ? "shared/sdk in sync with host" : `${files.length} file(s) differ: ${files.slice(0, 8).join(", ")}${files.length > 8 ? ", ..." : ""}`, diff.inSync ? "" : `npm run sdk:sync -- --from-learnharness ${host.dir}`);
     }
     fs.rmSync(tmp, { recursive: true, force: true });

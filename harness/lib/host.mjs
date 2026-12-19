@@ -5,7 +5,7 @@ import os from "node:os";
 import path from "node:path";
 import { spawnSync } from "node:child_process";
 import { fileURLToPath, pathToFileURL } from "node:url";
-import { parsePin, staleReasons } from "./pure.mjs";
+import { classifyHost, isOwnedWorktreeName, isStrictlyInside, parsePin, staleReasons } from "./pure.mjs";
 
 export const repoRoot = path.resolve(path.dirname(fileURLToPath(import.meta.url)), "..", "..");
 export const pinPath = path.join(repoRoot, "harness", "host.json");
@@ -27,6 +27,12 @@ export function git(args, opts = {}) {
   const r = run("git", args, { quiet: true, ...opts });
   if (!r.ok) throw new Error(`git ${args.join(" ")} failed: ${r.err}`);
   return r.out;
+}
+
+/** The only deletion primitive: refuses anything outside the harness-owned cache. */
+function rmOwned(target) {
+  if (!isStrictlyInside(cacheDir, path.resolve(target))) throw new Error(`Refusing to delete ${target}: outside ${cacheDir}`);
+  fs.rmSync(target, { recursive: true, force: true });
 }
 
 const hasCommit = (gitDir, sha) => run("git", ["--git-dir", gitDir, "cat-file", "-e", `${sha}^{commit}`], { quiet: true }).ok;
@@ -76,18 +82,18 @@ async function hasLiveLauncher(keepDir, dir) {
   return Boolean(held && instance.isPidAlive(held.pid));
 }
 
-/** Local-host worktrees are keyed by commit: drop the ones for older commits, unless a preview runs from them. */
-async function pruneLocalWorktrees(keepDir, log) {
+/** Commit-keyed worktrees (pinned and local) for other commits are dropped, unless a preview runs from them. */
+async function pruneWorktrees(keepDir, log) {
   if (!fs.existsSync(cacheDir)) return;
   for (const name of fs.readdirSync(cacheDir)) {
     const dir = path.join(cacheDir, name);
-    if (!name.startsWith("local-") || dir === keepDir) continue;
+    if (!isOwnedWorktreeName(name) || dir === keepDir) continue;
     if (await hasLiveLauncher(keepDir, dir)) {
-      log(`keeping local host worktree ${name}: a preview is still running from it`);
+      log(`keeping host worktree ${name}: a preview is still running from it`);
       continue;
     }
-    log(`removing old local host worktree ${name}`);
-    if (!run("git", ["--git-dir", bareDir, "worktree", "remove", "--force", dir], { quiet: true }).ok) fs.rmSync(dir, { recursive: true, force: true });
+    log(`removing old host worktree ${name}`);
+    if (!run("git", ["--git-dir", bareDir, "worktree", "remove", "--force", dir], { quiet: true }).ok) rmOwned(dir);
   }
   run("git", ["--git-dir", bareDir, "worktree", "prune"], { quiet: true });
 }
@@ -95,7 +101,7 @@ async function pruneLocalWorktrees(keepDir, log) {
 function ensureBare(pin, log) {
   if (fs.existsSync(path.join(bareDir, "HEAD"))) return;
   log(`cloning ${pin.repository} (blobless)`);
-  fs.rmSync(bareDir, { recursive: true, force: true });
+  rmOwned(bareDir);
   fs.mkdirSync(cacheDir, { recursive: true });
   git(["clone", "--bare", "--filter=blob:none", pin.repository, bareDir]);
 }
@@ -111,7 +117,7 @@ function ensureWorktree(dir, commit, log) {
   const head = fs.existsSync(path.join(dir, ".git")) ? run("git", ["rev-parse", "HEAD"], { cwd: dir, quiet: true }) : null;
   if (head?.ok && head.out === commit) return;
   log(`checking out ${commit.slice(0, 12)} -> ${path.relative(repoRoot, dir)}`);
-  fs.rmSync(dir, { recursive: true, force: true });
+  rmOwned(dir);
   run("git", ["--git-dir", bareDir, "worktree", "prune"], { quiet: true });
   git(["--git-dir", bareDir, "worktree", "add", "--detach", "--force", dir, commit]);
 }
@@ -135,17 +141,18 @@ export async function prepareHost(sel, log = () => {}) {
     ensureCommit(pin.commit, pin.repository, log);
     host = { dir: path.join(cacheDir, pin.commit), commit: pin.commit, source: "pinned" };
     ensureWorktree(host.dir, host.commit, log);
+    await pruneWorktrees(host.dir, log);
   } else if (sel.inPlace) {
     const dir = path.resolve(sel.path);
-    host = { dir, commit: git(["rev-parse", "HEAD"], { cwd: dir }), source: "in-place" };
+    host = { dir, commit: git(["rev-parse", "HEAD"], { cwd: dir }), source: "in-place", origin: dir };
   } else {
     const local = path.resolve(sel.path);
     const commit = git(["rev-parse", "HEAD"], { cwd: local });
     ensureBare(pin, log);
     ensureCommit(commit, local, log);
-    host = { dir: path.join(cacheDir, `local-${commit.slice(0, 12)}`), commit, source: "local" };
+    host = { dir: path.join(cacheDir, `local-${commit.slice(0, 12)}`), commit, source: "local", origin: local };
     ensureWorktree(host.dir, commit, log);
-    await pruneLocalWorktrees(host.dir, log);
+    await pruneWorktrees(host.dir, log);
     if (git(["status", "--porcelain"], { cwd: local })) log("note: uncommitted changes in the local host are NOT included (HEAD only); use --in-place");
   }
   const stale = isPrepared(host);
@@ -162,12 +169,35 @@ export async function prepareHost(sel, log = () => {}) {
   return host;
 }
 
-/** The host chosen by the last `plugin:setup` (else the pinned worktree); null when none exists. */
+const headOf = (dir) => {
+  const r = run("git", ["rev-parse", "HEAD"], { cwd: dir, quiet: true });
+  return r.ok ? r.out : null;
+};
+
+/**
+ * The host chosen by the last `plugin:setup` (else the pinned worktree), judged against harness/host.json.
+ * Returns null when nothing exists; otherwise {dir, commit, source, origin?, status:{level,state,message,hint?}}.
+ * Callers must not use a host whose status.level is "error" (see requireUsableHost).
+ */
 export function resolveHost() {
+  const pin = readPin();
   const current = readJson(currentPath);
-  if (current && fs.existsSync(current.dir)) return { dir: current.dir, commit: current.commit, source: current.source };
-  const pinned = path.join(cacheDir, readPin().commit);
-  return fs.existsSync(pinned) ? { dir: pinned, commit: readPin().commit, source: "pinned" } : null;
+  const pinnedDir = path.join(cacheDir, pin.commit);
+  const dir = current?.dir ?? pinnedDir;
+  const dirExists = fs.existsSync(dir);
+  if (!current && !dirExists) return null;
+  const originHead = current && current.source !== "pinned" && current.origin && fs.existsSync(current.origin) ? headOf(current.origin) : null;
+  const status = classifyHost({ pin, current, dirExists, originHead });
+  if (status.state === "missing") return null;
+  return { dir, commit: status.commit, source: status.mode, origin: current?.origin, status };
+}
+
+/** resolveHost that throws a clear error for a missing or stale host. */
+export function requireUsableHost() {
+  const host = resolveHost();
+  if (!host) throw new Error("No host prepared. Run: npm run plugin:setup");
+  if (host.status.level === "error") throw new Error(`${host.status.message}. Run: ${host.status.hint}`);
+  return host;
 }
 
 /** Chrome/Chromium for UI checks: CHROME_PATH, the host helper, then common install locations. */

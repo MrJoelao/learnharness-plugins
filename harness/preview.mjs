@@ -15,6 +15,7 @@ import { parseArgs } from "node:util";
 import { spawn } from "node:child_process";
 import { requireHost, startArgs, startInstance, stopInstance } from "./lib/launcher.mjs";
 import { ExitError, main, preparePlugin } from "./lib/plugin.mjs";
+import { describeHost } from "./lib/pure.mjs";
 import { describeExit, EXIT, modesToOpen } from "./lib/preview-pure.mjs";
 import { loadScenario, prepareSession, runHook } from "./lib/scenario.mjs";
 
@@ -34,6 +35,7 @@ const log = (m) => console.error(`[plugin:preview] ${m}`);
 function printBlock({ host, plugin, launch, surfaces, scenario, detach }) {
   const lines = [
     "",
+    `Host      ${describeHost(host)}`,
     `Plugin    ${plugin.id}${scenario ? `  (scenario: ${scenario.def.id})` : ""}`,
     `Open      ${launch.url}`,
     ...surfaces.map((s) => `Surface   ${s.id.padEnd(12)} ${s.kind.padEnd(8)} ${s.url}`),
