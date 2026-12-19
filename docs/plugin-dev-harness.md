@@ -7,6 +7,7 @@ Nothing in `harness/` knows a plugin id. A plugin opts in with an optional, dev-
 ## Prerequisites
 
 - Git, Node `>=26` (the pin in `harness/host.json` decides), a Chrome or Chromium (`CHROME_PATH` overrides detection), and the OS libraries Chrome needs.
+- Linux and macOS need the native libraries required by the installed browser and host addons; macOS is not verified. Quote paths containing spaces. Temporary directories must be writable and each worktree needs its own writable local cache. Setup requires network access to fetch the pinned host and dependencies.
 - Nothing is installed globally. The host checkout, its `node_modules` and Agent Browser live under `.cache/host/` in this repo.
 
 ## Onboarding on a fresh clone
@@ -50,11 +51,15 @@ It builds, validates, boots an isolated instance (scratch under `/tmp/lh-run.*`,
 
 Optional; validated against `harness/schema/plugin-harness.schema.json`. Keys: `surfaces` (`id`, `kind`, `modeId`/`viewId`/`path`, optional `ready` CSS selector), `defaultSurface` (any discovered surface id), `scenarios` (`{id, description?, surface?, module, env?}`), `tests` (globs relative to `dev/`, run with `node --test`; `{path, requires:["network"]}` runs only with `LH_HARNESS_ALLOW_EXTERNAL=1`). `scenarios[].env` goes to the host process so a plugin backend can pick its own injected fakes; names matching `API_KEY|ACCESS_KEY|SECRET|_TOKEN|_AUTH|CREDENTIALS` are rejected. `npm run create:plugin` writes a minimal file for `library` and `tool` (a view surface) and none for `lab` (the mode is discovered).
 
+## Shared agent procedure
+
+Claude Code, Codex and Antigravity follow the same steps; their skill files only point here. Identify the plugin and its scenario/surface, run `npm run plugin:doctor` and resolve required failures, then start `npm run plugin:preview -- <id> --detach --json`. Read the dynamic surface URL from that JSON (or the scratch's `harness-session.json`); do not assume a port. Use one of the browser modes below to open the surface and reproduce the interaction. Inspect the DOM, screenshot, console, HTTP and JavaScript errors. Edit the plugin, run `npm run plugin:restart -- <id>`, repeat the interaction and capture evidence. Close any tab you opened and run `npm run plugin:stop` even on failure. Then run `npm run test:ui -- <id>` and the plugin's tests; inspect `report.json`, screenshots and logs. Report commands, exit codes and evidence paths. Only update visual baselines explicitly after review.
+
 ## Interacting with the preview
 
 1. **T3 browser (preferred inside T3 Code).** Enable Settings -> Browser -> Agent browser access, then start a new session so the agent gets the `preview_*` tools. T3 also picks up the actions in `t3.json`. Both are local T3 settings, not `t3.json` fields. Open the URLs the launcher printed.
 2. **Agent Browser fallback.** `npm run plugin:browser -- <agent-browser args>` runs the host's pinned `agent-browser` with its own session (derived from the instance scratch), Chrome from the shared finder and a harness-owned config (`.cache/agent-browser.json`, `autoConnect: false`) passed with `--config`, so `~/.agent-browser/config.json` (autoConnect, cdp, profile, provider, plugins) and `AGENT_BROWSER_*` variables are ignored. Example flow: `npm run plugin:browser -- open <url>`, `npm run plugin:browser -- snapshot -i`, `npm run plugin:browser -- click @e3`, `npm run plugin:browser -- screenshot artifacts/shot.png`, `npm run plugin:browser -- close`. Enforced: an allowlist of commands (`open goto navigate back forward reload snapshot click dblclick type fill press keyboard hover focus check uncheck select scroll scrollintoview wait screenshot get is find eval console errors close`) and of flags (`--json -i -c -d -s --annotate --by`); everything else is refused, including `--config`, `--engine`, `--args`, `--session`, providers, `--cdp`, `--auto-connect`, `connect`, `auth`, `tab`, `network`, `state`, `batch`, `plugin`. `open`/`goto`/`navigate` targets must be the loopback URL of the running instance (the host's `scripts/ui/target-guard.mjs`). NOT enforced: navigation inside the page after load (a link click, `eval`) is not intercepted; the page is a plugin you trust. `plugin:stop` closes the session.
-3. **Terminal only.** `npm run test:ui` needs no human or agent browser; it drives Chrome itself and writes evidence.
+3. **Puppeteer and testkit.** `npm run test:ui` drives an isolated Chrome using Puppeteer and writes evidence. Plugin-specific tests can use the testkit described below for interactions and assertions.
 
 ## Evidence, reproducing bugs, verifying fixes
 
@@ -105,7 +110,7 @@ Generic helpers (selectors come from your test; no plugin logic lives in the kit
 
 One instance per checkout (the lock lives in the cached host's git dir under this checkout's `.cache/`, so worktrees are independent; scratch, port and Agent Browser session are per instance). `plugin:preview` and `test:ui` refuse to start while one is live (exit 8, nothing is touched); `test:ui --stop-preview` stops the live preview first, explicitly. Only instances with a harness session record (`harness-session.json` in the scratch) are managed: an instance the harness did not start is never stopped, restarted or replaced. Scratch directories are kept on `plugin:restart` and deleted on stop. Never kill by process name or port: `plugin:stop` is the only supported way.
 
-Plugins are trusted local code. The scratch is an isolation of data (separate profile, port, data directory), NOT a filesystem or network sandbox: a plugin under preview can read your files and reach the network. Preview only code you trust. The instance uses no real profile and no credentials (secret-looking env names are dropped). The browser wrapper and the host's target guard keep browsers on the loopback instance. `scripts/install-plugin.mjs` defaults to the REAL desktop profile (`~/.config/LearnHarness-forked/data/plugins`); never run it without an explicit scratch target.
+Plugins are trusted local code. The scratch is an isolation of data (separate profile, port, data directory), NOT a filesystem or network sandbox: a plugin under preview can read your files and reach the network. Preview only code you trust. Host, browser and plugin-test children receive an operating-system environment allowlist plus explicit scenario/test variables; ambient credentials are not passed. Reports and text logs redact known secret values and machine paths where possible; screenshots and plugin-written artifacts can still contain sensitive content, so review them before sharing. The browser wrapper and the host's target guard keep browsers on the loopback instance. `scripts/install-plugin.mjs` defaults to the REAL desktop profile (`~/.config/LearnHarness-forked/data/plugins`); never run it without an explicit scratch target.
 
 ## CI
 
@@ -125,7 +130,7 @@ Delete `.cache/` (host, re-created by `plugin:setup`) and `artifacts/`. Revert a
 | --- | --- |
 | Linux (x64), Node 26, Chrome | Verified (e2e, Agent Browser drive, CI) |
 | macOS | NOT VERIFIED |
-| Windows | Unsupported (the host uses POSIX process groups) |
+| Windows | Native Windows unsupported (the host uses POSIX process groups); WSL is Linux but has not been verified. Install Linux Node, Chrome and native libraries inside WSL. |
 | T3 Code, Claude Code with `preview_*` tools | VERIFIED: fixture-mode opened, Increment clicked, counter 0 -> 1 (RPC + backend event), tab closed, instance stopped |
 | T3 Code, Codex (gpt-6-luna) | PARTIAL: `preview_*` available, page opened and snapshot taken; interaction not completed |
 | T3 Code, Antigravity | NOT VERIFIED (provider quota exhausted during the run) |

@@ -3,6 +3,7 @@ import fs from "node:fs";
 import path from "node:path";
 import readline from "node:readline/promises";
 import { spawnSync } from "node:child_process";
+import { childEnv } from "./preview-pure.mjs";
 import { hostModule, repoRoot, resolveHost } from "./host.mjs";
 import { EMPTY_HARNESS, EXIT, findDistLeaks, parseHarnessJson, selectPlugin } from "./preview-pure.mjs";
 import { scanFrontendSource } from "./surfaces.mjs";
@@ -85,7 +86,7 @@ export function buildPlugin(plugin, log) {
   const pkgFile = path.join(plugin.dir, "package.json");
   if (!fs.existsSync(pkgFile) || !readJson(pkgFile).scripts?.build) return 0;
   log(`building ${plugin.id}`);
-  const r = spawnSync("npm", ["run", "build"], { cwd: plugin.dir, stdio: ["ignore", 2, 2] });
+  const r = spawnSync("npm", ["run", "build"], { cwd: plugin.dir, env: childEnv(), stdio: ["ignore", 2, 2] });
   return r.status === 0 ? 0 : EXIT.BUILD;
 }
 
@@ -97,7 +98,7 @@ function listFiles(dir) {
 /** Repo validator plus the dev-only-content-in-dist rule. Returns an exit code (0 ok). */
 export function validateBundle(plugin, log) {
   log(`validating ${plugin.id}`);
-  const r = spawnSync(process.execPath, [path.join(repoRoot, "scripts", "validate-plugin.mjs"), plugin.dir], { encoding: "utf8" });
+  const r = spawnSync(process.execPath, [path.join(repoRoot, "scripts", "validate-plugin.mjs"), plugin.dir], { env: childEnv(), encoding: "utf8" });
   if (r.status !== 0) {
     process.stderr.write(r.stdout ?? "");
     return EXIT.VALIDATE;

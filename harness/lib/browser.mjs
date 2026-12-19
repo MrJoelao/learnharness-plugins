@@ -2,6 +2,7 @@
 import fs from "node:fs";
 import path from "node:path";
 import { createRequire } from "node:module";
+import { childEnv } from "./preview-pure.mjs";
 import { findChrome } from "./host.mjs";
 
 export const VIEWPORT = { width: 1280, height: 800 };
@@ -13,7 +14,7 @@ export async function launchBrowser(hostDir) {
   const puppeteer = createRequire(path.join(hostDir, "package.json"))("puppeteer-core");
   const executablePath = await findChrome(hostDir);
   if (!executablePath) throw new Error("No Chrome/Chromium found. Set CHROME_PATH or run: npm run plugin:doctor");
-  return puppeteer.launch({ executablePath, headless: true, args: ["--no-sandbox"], defaultViewport: VIEWPORT });
+  return puppeteer.launch({ env: childEnv(), executablePath, headless: true, args: ["--no-sandbox"], defaultViewport: VIEWPORT });
 }
 
 /** The host's real theme mechanism: the appearance setting (server-rendered on next load). */

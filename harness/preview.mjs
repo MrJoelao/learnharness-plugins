@@ -18,7 +18,7 @@ import { closeBrowserSession, requireHost, sessionRecord, startArgs, startInstan
 import { ensureFree, inspectInstance, reapStale } from "./lib/lifecycle.mjs";
 import { ExitError, main, preparePlugin } from "./lib/plugin.mjs";
 import { describeHost } from "./lib/pure.mjs";
-import { describeExit, EXIT } from "./lib/preview-pure.mjs";
+import { childEnv, describeExit, EXIT } from "./lib/preview-pure.mjs";
 import { loadScenario, prepareSession, runHook, runTeardown } from "./lib/scenario.mjs";
 
 const { values, positionals } = parseArgs({
@@ -81,7 +81,7 @@ await main(async () => {
   const owner = { pid: process.pid, mode: values.detach ? "detached" : "foreground" };
   if (values.detach) launch = await startInstance(host, opts, { env, owner, plugin, scenario });
   else {
-    child = spawn(process.execPath, [`${host.dir}/scripts/ui/cli.mjs`, ...startArgs("dev", opts)], { cwd: host.dir, env: { ...process.env, ...env }, stdio: ["ignore", "pipe", "inherit"] });
+    child = spawn(process.execPath, [`${host.dir}/scripts/ui/cli.mjs`, ...startArgs("dev", opts)], { cwd: host.dir, env: { ...childEnv(), ...env }, stdio: ["ignore", "pipe", "inherit"] });
     exited = new Promise((resolve) => child.on("close", (code) => resolve(code ?? 1)));
     for (const sig of ["SIGINT", "SIGTERM", "SIGHUP"]) process.on(sig, () => { shutdown(sig); });
     launch = await new Promise((resolve) => {

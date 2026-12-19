@@ -22,7 +22,7 @@ import { hostModule, repoRoot } from "./lib/host.mjs";
 import { HostError, requireHost, restartInstance, startInstance, stopInstance } from "./lib/launcher.mjs";
 import { ensureFree } from "./lib/lifecycle.mjs";
 import { devPath, ExitError, main, preparePlugin } from "./lib/plugin.mjs";
-import { EXIT, sanitize } from "./lib/preview-pure.mjs";
+import { childEnv, EXIT, sanitizeEvidence } from "./lib/preview-pure.mjs";
 import { loadScenario, prepareSession, runHook, runTeardown } from "./lib/scenario.mjs";
 import { checkAccessibility, checkLayout, escapeCloses, focusInDialog, keyboardInPlugin, visualCompare } from "./lib/ui-checks.mjs";
 import { describeFinding, resolveViewports } from "./lib/uicheck-pure.mjs";
@@ -61,9 +61,9 @@ await main(async () => {
   } catch (error) {
     throw new ExitError(error.message, EXIT.USAGE);
   }
-  const report = { plugin: plugin.id, runId, scenario: scenario?.def.id ?? null, host: { commit: host.commit }, startedAt: new Date().toISOString(), pluginUi: null, surfaces: [], checks: [], axe: {}, layout: {}, hostIssues: [], viewports: viewports.map((v) => v.name), visual: values.visual || values["update-baseline"] ? { mode: values["update-baseline"] ? "update-baseline" : "compare", ...harness.visual } : null, tests: null, stop: null, ok: false };
+  const report = { plugin: plugin.id, runId, scenario: scenario?.def.id ?? null, host: { commit: host.commit, version: JSON.parse(fs.readFileSync(path.join(host.dir, "package.json"), "utf8")).version }, startedAt: new Date().toISOString(), pluginUi: null, surfaces: [], checks: [], axe: {}, layout: {}, hostIssues: [], viewports: viewports.map((v) => v.name), visual: values.visual || values["update-baseline"] ? { mode: values["update-baseline"] ? "update-baseline" : "compare", ...harness.visual } : null, tests: null, stop: null, ok: false };
   let launch = null;
-  const clean = (text) => sanitize(text, { scratch: launch?.scratch, hostDir: host.dir, pluginDir: plugin.dir, home: os.homedir() });
+  const clean = (text) => sanitizeEvidence(text, { scratch: launch?.scratch, hostDir: host.dir, pluginDir: plugin.dir, home: os.homedir() });
   const record = (id, surface, theme, status, detail = "", viewport) => {
     report.checks.push({ id, surface, theme, ...(viewport && { viewport }), status, detail: clean(detail) });
     log(`${status} ${surface ?? "-"}${theme ? `/${theme}` : ""}${viewport ? `@${viewport}` : ""} ${id}${detail && status !== "PASS" ? `: ${clean(detail).split("\n")[0]}` : ""}`);
@@ -75,8 +75,10 @@ await main(async () => {
       report.pluginUi = verdictOf(report.surfaces);
     }
     report.ok = report.checks.every((c) => c.status !== "FAIL") && (report.stop ?? 0) === 0 && (report.pluginUi === null ? false : verdictPasses(report.pluginUi, { allowUnverified: values["allow-unverified"] }));
-    fs.writeFileSync(path.join(evidenceDir, "report.json"), `${JSON.stringify(report, null, 2)}\n`);
-    fs.writeFileSync(path.join(evidenceDir, "axe.json"), `${JSON.stringify(report.axe, null, 2)}\n`);
+    const safeReport = sanitizeEvidence(report, { scratch: launch?.scratch, hostDir: host.dir, pluginDir: plugin.dir, home: os.homedir() });
+    safeReport.host.commit = report.host.commit;
+    fs.writeFileSync(path.join(evidenceDir, "report.json"), `${JSON.stringify(safeReport, null, 2)}\n`);
+    fs.writeFileSync(path.join(evidenceDir, "axe.json"), `${JSON.stringify(sanitizeEvidence(report.axe, { scratch: launch?.scratch, hostDir: host.dir, pluginDir: plugin.dir, home: os.homedir() }), null, 2)}\n`);
   };
 
   let session = null;
@@ -214,7 +216,7 @@ await main(async () => {
     previewDir = fs.mkdtempSync(path.join(os.tmpdir(), "lh-preview-"));
     const previewJson = path.join(previewDir, "preview.json");
     fs.writeFileSync(previewJson, JSON.stringify({ url: launch.url, scratch: launch.scratch, pid: launch.pid, plugin, hostDir: host.dir, scenario: scenario?.def.id ?? null, surfaces: session.all.filter((s) => s.url).map(({ id, kind, url, workspaceId, ready }) => ({ id, kind, url, workspaceId, ready })), evidenceDir }));
-    await runPluginTests({ harness, plugin, host, launch, previewJson, evidenceDir, report, check, clean, testRun });
+    await runPluginTests({ harness, plugin, host, launch, previewJson, evidenceDir, report, check, clean, testRun, scenario });
   } catch (error) {
     if (!report.checks.some((c) => c.status === "FAIL")) check("run", null, null, false, error.stack ?? error.message);
     log(`aborted: ${clean(error.message)}`);
@@ -245,7 +247,7 @@ async function stopTestChild({ child, exited }) {
   clearTimeout(timer);
 }
 
-async function runPluginTests({ harness, plugin, host, launch, previewJson, evidenceDir, report, check, clean, testRun }) {
+async function runPluginTests({ harness, plugin, host, launch, previewJson, evidenceDir, report, check, clean, testRun, scenario }) {
   const files = [];
   const skipped = [];
   for (const entry of harness.tests) {
@@ -258,9 +260,10 @@ async function runPluginTests({ harness, plugin, host, launch, previewJson, evid
   }
   report.tests = { files: files.map((f) => path.relative(plugin.dir, f)), skipped: skipped.map((f) => path.relative(plugin.dir, f)), exitCode: null };
   if (!files.length) return;
-  const { NODE_TEST_CONTEXT: _nested, ...parentEnv } = process.env;
+  const parentEnv = childEnv();
   const env = {
     ...parentEnv,
+    ...scenario?.def.env,
     ...(report.scenario && { LH_SCENARIO: report.scenario }),
     LH_PREVIEW_JSON: previewJson,
     LH_PREVIEW_URL: launch.url,

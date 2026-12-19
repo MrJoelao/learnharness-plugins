@@ -35,7 +35,11 @@ const pin = readPin();
 
 // Toolchain
 add(satisfies(process.versions.node, pin.node) ? "ok" : "error", "node", `${process.versions.node} (pin requires ${pin.node})`);
-add(run("git", ["--version"], { quiet: true }).ok ? "ok" : "error", "git");
+try {
+  add(run("git", ["--version"], { quiet: true }).ok ? "ok" : "error", "git");
+} catch {
+  add("error", "git", "not found", "install Git and ensure it is on PATH");
+}
 add(fs.existsSync(path.join(repoRoot, "node_modules")) ? "ok" : "error", "root dependencies", "", "npm ci");
 
 const host = resolveHost();

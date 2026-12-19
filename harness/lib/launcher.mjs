@@ -3,7 +3,7 @@ import fs from "node:fs";
 import path from "node:path";
 import { spawn, spawnSync } from "node:child_process";
 import { cacheDir, hostModule, requireUsableHost } from "./host.mjs";
-import { describeExit } from "./preview-pure.mjs";
+import { childEnv, describeExit } from "./preview-pure.mjs";
 
 export function requireHost() {
   try {
@@ -30,7 +30,7 @@ const lastJson = (stdout) => {
  */
 export function runCli(host, args, { env } = {}) {
   return new Promise((resolve) => {
-    const child = spawn(process.execPath, [cli(host), ...args], { cwd: host.dir, env: { ...process.env, ...env }, stdio: ["ignore", "pipe", "inherit"] });
+    const child = spawn(process.execPath, [cli(host), ...args], { cwd: host.dir, env: { ...childEnv(), ...env }, stdio: ["ignore", "pipe", "inherit"] });
     const forward = (sig) => child.kill(sig);
     const sigs = ["SIGINT", "SIGTERM"];
     for (const sig of sigs) process.on(sig, forward);
@@ -83,7 +83,7 @@ export async function restartInstance(host, scratch, pluginDir) {
 }
 
 export function stopInstance(host, scratch) {
-  const r = spawnSync(process.execPath, [cli(host), "stop", scratch], { cwd: host.dir, stdio: ["ignore", 2, 2] });
+  const r = spawnSync(process.execPath, [cli(host), "stop", scratch], { cwd: host.dir, env: childEnv(), stdio: ["ignore", 2, 2] });
   return r.status ?? 1;
 }
 
@@ -104,7 +104,7 @@ export function agentBrowserConfig() {
   return file;
 }
 
-export const cleanAgentEnv = () => Object.fromEntries(Object.entries(process.env).filter(([k]) => !k.startsWith("AGENT_BROWSER_")));
+export const cleanAgentEnv = () => childEnv();
 
 /** Close the Agent Browser session bound to a scratch; errors (no session, no binary) are ignored. */
 export function closeBrowserSession(host, scratch) {

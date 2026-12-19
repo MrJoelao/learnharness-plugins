@@ -4,7 +4,7 @@ import { DEFAULT_VISUAL, parseViewport, parseVisual } from "./uicheck-pure.mjs";
 const SLUG = /^[a-z0-9][a-z0-9-]*$/;
 const ENV_NAME = /^[A-Z_][A-Z0-9_]*$/;
 /** Fallback for the host's AMBIENT_SECRET_ENV (used before a host is prepared). */
-export const SECRET_ENV = /(API_KEY|ACCESS_KEY|SECRET|_TOKEN|_AUTH|CREDENTIALS)/i;
+export const SECRET_ENV = /(API_KEY|ACCESS_KEY|SECRET|_TOKEN|_AUTH|CREDENTIALS|PASSWORD)/i;
 const SURFACE_KINDS = ["mode", "view", "settings", "route"];
 const KIND_FIELD = { mode: "modeId", view: "viewId", route: "path" };
 
@@ -129,6 +129,26 @@ export function selectPlugin({ id, env = {}, cwd, plugins }) {
 }
 
 // ---- evidence --------------------------------------------------------------
+
+/** Only operating-system settings required by our child processes cross the boundary. */
+export function childEnv(source = process.env) {
+  const allowed = new Set(["PATH", "HOME", "USER", "LOGNAME", "SHELL", "TMPDIR", "TMP", "TEMP", "LANG", "LC_ALL", "LC_CTYPE", "TZ", "DISPLAY", "WAYLAND_DISPLAY", "XDG_RUNTIME_DIR", "DBUS_SESSION_BUS_ADDRESS", "CHROME_PATH", "SSL_CERT_FILE", "SSL_CERT_DIR"]);
+  return Object.fromEntries(Object.entries(source).filter(([key, value]) => allowed.has(key) && typeof value === "string"));
+}
+
+/** Redact nested report fields, including findings returned by browser tooling. */
+export function sanitizeEvidence(value, options = {}, env = process.env) {
+  if (typeof value === "string") {
+    let result = sanitize(value, options);
+    for (const [key, secret] of Object.entries(env)) {
+      if (SECRET_ENV.test(key) && typeof secret === "string" && secret.length >= 4) result = result.split(secret).join("<redacted>");
+    }
+    return result;
+  }
+  if (Array.isArray(value)) return value.map((item) => sanitizeEvidence(item, options, env));
+  if (value && typeof value === "object") return Object.fromEntries(Object.entries(value).map(([key, item]) => [key, sanitizeEvidence(item, options, env)]));
+  return value;
+}
 
 /** Strip query/hash, tokens, and machine-specific paths before anything lands in a report. */
 export function sanitize(text, { scratch, hostDir, pluginDir, home } = {}) {

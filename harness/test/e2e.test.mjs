@@ -111,7 +111,15 @@ test("test:ui passes on fixture-mode with the seeded scenario (RPC, persistence 
 });
 
 test("a failing plugin test exits 1 and evidence exists before teardown", async () => {
-  const r = run("test-ui.mjs", ["--path", fixture("fixture-mode"), "--scenario", "seeded", "--no-build"], { LH_HARNESS_SELFTEST_FAIL: "1" });
+  const temp = fs.mkdtempSync(path.join(os.tmpdir(), "lh-failing-fixture-"));
+  const copy = path.join(temp, "fixture-mode");
+  fs.cpSync(fixture("fixture-mode"), copy, { recursive: true });
+  const configFile = path.join(copy, "dev", "harness.json");
+  const config = JSON.parse(fs.readFileSync(configFile, "utf8"));
+  config.scenarios.find((s) => s.id === "seeded").env.LH_HARNESS_SELFTEST_FAIL = "1";
+  fs.writeFileSync(configFile, JSON.stringify(config));
+  const r = run("test-ui.mjs", ["--path", copy, "--scenario", "seeded", "--no-build"]);
+  fs.rmSync(temp, { recursive: true, force: true });
   assert.equal(r.status, 1, r.stderr.slice(-3000));
   const dir = evidenceOf(r);
   assert.ok(dir, "evidence dir not printed");

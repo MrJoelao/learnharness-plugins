@@ -205,7 +205,8 @@ export async function findChrome(hostDir) {
   if (process.env.CHROME_PATH) return fs.existsSync(process.env.CHROME_PATH) ? process.env.CHROME_PATH : null;
   try {
     const mod = await hostModule({ dir: hostDir }, "scripts/isolated-env.mjs");
-    return mod.findChrome();
+    const found = await mod.findChrome();
+    if (found) return found;
   } catch { /* host helper unavailable or found nothing: fall back */ }
   const fixed = ["/usr/bin/google-chrome", "/usr/bin/google-chrome-stable", "/usr/bin/chromium", "/usr/bin/chromium-browser", "/snap/bin/chromium", "/Applications/Google Chrome.app/Contents/MacOS/Google Chrome"];
   const pw = path.join(os.homedir(), ".cache", "ms-playwright");
