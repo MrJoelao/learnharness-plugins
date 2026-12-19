@@ -4,6 +4,25 @@ Code for `npm run plugin:setup | plugin:doctor | plugin:preview | plugin:restart
 
 Fixtures under `fixtures/` are framework test subjects, not products. Unit tests: `npm run test:harness`; end to end (real host and Chrome): `npm run test:harness:e2e`.
 
+## Surface discovery and the report
+
+Pure logic in `harness/lib/surfaces.mjs` (tests: `harness/test/surfaces.test.mjs`), I/O in `lib/scenario.mjs` (`prepareSession`), `lib/plugin.mjs` (`inspectBundle`) and `lib/browser.mjs` (`pluginContent`). Nothing is plugin-specific.
+
+What the SDK lets a plugin contribute, and what the harness does with it:
+
+| Contribution | Found by | Surface id | Handling |
+| --- | --- | --- | --- |
+| mode / workspace (`registerMode` backend) | runtime: `GET /api/plugins/modes` | `mode-<modeId>` | opened as a workspace created through the API |
+| view (`registerView`) | static scan of `dist/<main>` (literal `id`) | `view-<viewId>` | `/plugins/<plugin>/<viewId>`; a non-literal id is `undetectable` (`view-dynamic`) |
+| settings (`registerSettings`) | static scan | `settings` | host dialog via `lh:open-plugin-settings` |
+| route | declared only | declared id | any absolute path on the instance |
+| action, side panel, top-bar item, selection action, code-block / tool / question / problem renderer, submission interceptor | static scan | `<kind>-<id>` | `undetectable`: needs a host context (placement, selection, chat output) |
+| `ui.openDialog / openSurface / openSidePanel / openPopover / openMenu` | static scan | `ui-<kind>` | `undetectable`: opened by an interaction |
+
+The registry lives in the browser's plugin manager and is not exposed, hence the static scan (method names survive minification). `dev/harness.json` stays optional: use it for `route` surfaces, `ready` selectors, scenarios, plugin tests and to give a surface a stable id. A declared surface replaces the discovered one with the same target. Selection (`--surface`, scenario `surface`), `defaultSurface` and ambiguity rules are in the [reference](../docs/plugin-dev-harness.md#preview-surfaces-scenarios).
+
+Report (`report.json` and the console table of `test:ui`): every surface is `verified` (checks passed and `plugin-content` proven), `failed` (a check failed, or a declared surface does not exist), `skipped` (not selected, or the run stopped before it) or `undetectable` (see table, or a route without `ready` whose plugin content cannot be told apart from host UI). `pluginUi` is `failed` > `verified` > `no-ui` (nothing contributed: clean pass, browser not started) > `unverified` (UI exists, nothing proven: exit 1 unless `--allow-unverified`). Load, console, HTTP, axe and theme checks run against host pages too, so on their own they never produce `verified`.
+
 ## Host version and cache
 
 Modes (`harness/lib/host.mjs`, decision logic in `harness/lib/pure.mjs`, tests in `harness/test/pure.test.mjs`):

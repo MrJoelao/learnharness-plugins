@@ -3,7 +3,8 @@ import fs from "node:fs";
 import path from "node:path";
 import { pathToFileURL } from "node:url";
 import { devPath } from "./plugin.mjs";
-import { deriveSurfaces, loopbackUrl, missingWorkspaceModes, pickSurfaces } from "./preview-pure.mjs";
+import { loopbackUrl } from "./preview-pure.mjs";
+import { defaultSurfaceOf, discoverSurfaces, modesNeedingWorkspace, resolveUrls, selectSurfaces } from "./surfaces.mjs";
 
 /** fetch against the instance's real HTTP API; loopback only, /api/* only. */
 export function createApi(baseUrl) {
@@ -43,33 +44,27 @@ export async function loadScenario(harness, scenarioId) {
 }
 
 /**
- * After the launcher reports ready: create workspaces for discovered modes, derive surfaces,
- * build the scenario context. `restart` is supplied by the caller (not every run mode supports it).
+ * After the launcher reports ready: discover every surface, select the run's, create the workspaces the selected
+ * modes need, resolve urls, build the scenario context. `restart` is supplied by the caller.
+ * `all` keeps every discovered surface (unselected ones without urls); `surfaces` is what the run covers.
  */
-export async function prepareSession({ plugin, harness, launch, scenario, surfaceId, restart, log }) {
+export async function prepareSession({ plugin, harness, bundle, launch, scenario, surfaceId, restart, log }) {
   const launchPlugin = launch.plugins.find((p) => p.id === plugin.id);
   if (!launchPlugin) throw new Error(`Launcher did not report plugin "${plugin.id}"`);
   const api = withPluginApi(createApi(launch.url), plugin.id);
-  const selected = surfaceId ?? scenario?.def.surface;
-  for (const modeId of missingWorkspaceModes({ launchPlugin, harness, selected })) {
+  const discovered = discoverSurfaces({ modes: launchPlugin.modes, scan: bundle.scan, harness });
+  const defaultSurface = defaultSurfaceOf({ surfaces: discovered, wanted: harness.defaultSurface });
+  const selected = selectSurfaces({ surfaces: discovered, wanted: surfaceId ?? scenario?.def.surface });
+  for (const modeId of modesNeedingWorkspace({ selected, workspaces: launchPlugin.workspaces })) {
     const ws = await api.createWorkspace(modeId, `${modeId} (harness)`);
     launchPlugin.workspaces.push({ modeId, id: ws.id, url: `${launch.url}/workspaces/${ws.id}` });
   }
-  const all = deriveSurfaces({ baseUrl: launch.url, pluginId: plugin.id, launchPlugin, harness, selected });
-  const surfaces = pickSurfaces({ surfaces: all, surfaceId, scenario: scenario?.def });
+  const resolved = resolveUrls({ surfaces: selected, baseUrl: launch.url, pluginId: plugin.id, workspaces: launchPlugin.workspaces });
+  const all = discovered.map((s) => resolved.find((r) => r.id === s.id) ?? s);
   const dataDir = path.join(launch.scratch, "scenario-data");
   fs.mkdirSync(dataDir, { recursive: true });
-  const ctx = {
-    baseUrl: launch.url,
-    plugin: { id: plugin.id, dir: plugin.dir },
-    scratch: launch.scratch,
-    dataDir,
-    surfaces: all,
-    api,
-    restart,
-    log,
-  };
-  return { ctx, surfaces, all, launchPlugin };
+  const ctx = { baseUrl: launch.url, plugin: { id: plugin.id, dir: plugin.dir }, scratch: launch.scratch, dataDir, surfaces: all, api, restart, log };
+  return { ctx, surfaces: resolved, all, defaultSurface };
 }
 
 export async function runHook(scenario, name, ctx) {

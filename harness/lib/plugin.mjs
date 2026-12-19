@@ -5,6 +5,7 @@ import readline from "node:readline/promises";
 import { spawnSync } from "node:child_process";
 import { hostModule, repoRoot, resolveHost } from "./host.mjs";
 import { EMPTY_HARNESS, EXIT, findDistLeaks, parseHarnessJson, selectPlugin } from "./preview-pure.mjs";
+import { scanFrontendSource } from "./surfaces.mjs";
 
 const readJson = (file) => JSON.parse(fs.readFileSync(file, "utf8"));
 
@@ -69,6 +70,16 @@ export function devPath(harness, relative) {
   return full;
 }
 
+/** What the built bundle declares: the UI registrations its frontend source contains (static scan). */
+export function inspectBundle(plugin) {
+  const dist = path.join(plugin.dir, "dist");
+  const manifestFile = path.join(dist, "manifest.json");
+  const manifest = fs.existsSync(manifestFile) ? readJson(manifestFile) : (readManifest(plugin.dir) ?? {});
+  const mainFile = manifest.main ? path.join(dist, manifest.main) : null;
+  const source = mainFile && fs.existsSync(mainFile) ? fs.readFileSync(mainFile, "utf8") : "";
+  return { name: manifest.name ?? plugin.id, scan: scanFrontendSource(source) };
+}
+
 /** Build the plugin when it has a build script. Returns an exit code (0 ok). */
 export function buildPlugin(plugin, log) {
   const pkgFile = path.join(plugin.dir, "package.json");
@@ -124,7 +135,7 @@ export async function preparePlugin({ id, pathArg, noBuild, log }) {
   }
   if (!noBuild && buildPlugin(plugin, log) !== 0) throw new ExitError(`Build failed for ${plugin.id}`, EXIT.BUILD);
   if (validateBundle(plugin, log) !== 0) throw new ExitError(`Validation failed for ${plugin.id}`, EXIT.VALIDATE);
-  return { plugin, harness };
+  return { plugin, harness, bundle: inspectBundle(plugin) };
 }
 
 /** Run a CLI body: ExitError and HostError become a message plus their exit code. */

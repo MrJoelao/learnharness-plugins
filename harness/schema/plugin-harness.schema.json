@@ -9,7 +9,7 @@
     "$schema": { "type": "string" },
     "surfaces": {
       "type": "array",
-      "description": "Places the harness opens and checks. Without this file, one mode surface per registered mode plus settings are discovered.",
+      "description": "Places the harness opens and checks. Without this file every registered mode, every registerView and registerSettings found in the built frontend are discovered (ids mode-<modeId>, view-<viewId>, settings). Declare surfaces to add routes, readiness selectors or stable ids; a declared surface replaces the discovered one with the same target. A route or surface without `ready` cannot prove plugin content.",
       "items": {
         "type": "object",
         "required": ["id", "kind"],
@@ -19,7 +19,7 @@
           "modeId": { "type": "string", "minLength": 1 },
           "viewId": { "type": "string", "minLength": 1 },
           "path": { "type": "string", "pattern": "^/(?!/)[^\\s:]*$", "description": "Absolute path on the instance." },
-          "ready": { "type": "string", "description": "CSS selector that must appear before checks run." }
+          "ready": { "type": "string", "description": "CSS selector that must appear before checks run; it also proves the surface shows plugin content (required to verify a route)." }
         },
         "allOf": [
           { "if": { "properties": { "kind": { "const": "mode" } } }, "then": { "required": ["modeId"] } },
@@ -29,7 +29,7 @@
         "additionalProperties": false
       }
     },
-    "defaultSurface": { "type": "string", "description": "Must be a declared surface id." },
+    "defaultSurface": { "type": "string", "description": "Any surface id, declared or auto-discovered (checked after discovery). Picks the surface the preview points the browser at." },
     "scenarios": {
       "type": "array",
       "items": {
@@ -38,7 +38,7 @@
         "properties": {
           "id": { "type": "string", "pattern": "^[a-z0-9][a-z0-9-]*$" },
           "description": { "type": "string" },
-          "surface": { "type": "string", "description": "Declared surface this scenario targets (preview opens only it)." },
+          "surface": { "type": "string", "description": "Surface id (declared or auto-discovered) this scenario targets; preview and test:ui cover only it." },
           "module": { "type": "string", "pattern": "^\\./.+\\.[cm]?js$", "description": "Relative to dev/. Optional exports: setup(ctx), teardown(ctx)." },
           "env": {
             "type": "object",

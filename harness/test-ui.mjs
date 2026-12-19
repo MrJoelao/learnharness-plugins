@@ -2,7 +2,8 @@
 /**
  * Generic UI checks plus the plugin's own tests, against an isolated instance, with evidence.
  *
- *   npm run test:ui -- [<plugin-id>] [--path <dir>] [--scenario <id>] [--no-build]
+ *   npm run test:ui -- [<plugin-id>] [--path <dir>] [--scenario <id>] [--surface <id>] [--no-build]
+ *                      [--allow-unverified]
  *                      [--a11y-strict] [--update-evidence]
  *
  * Evidence: artifacts/plugin-ui/<plugin-id>/<run-id>/ (report.json, screenshots, axe.json, server.log, tests.log),
@@ -13,18 +14,21 @@ import os from "node:os";
 import path from "node:path";
 import { parseArgs } from "node:util";
 import { spawn } from "node:child_process";
-import { inAppErrors, launchBrowser, keyboardSmoke, openSurface, runAxe, screenshot, setTheme, watchPage } from "./lib/browser.mjs";
+import { inAppErrors, keyboardSmoke, launchBrowser, openSurface, pluginContent, runAxe, screenshot, setTheme, watchPage } from "./lib/browser.mjs";
 import { hostModule, repoRoot } from "./lib/host.mjs";
 import { HostError, requireHost, restartInstance, startInstance, stopInstance } from "./lib/launcher.mjs";
 import { devPath, ExitError, main, preparePlugin } from "./lib/plugin.mjs";
-import { EXIT, modesToOpen, sanitize } from "./lib/preview-pure.mjs";
+import { EXIT, sanitize } from "./lib/preview-pure.mjs";
 import { loadScenario, prepareSession, runHook } from "./lib/scenario.mjs";
+import { SurfaceError, classifySurface, formatSurfaceReport, verdictOf, verdictPasses } from "./lib/surfaces.mjs";
 
 const { values, positionals } = parseArgs({
   allowPositionals: true,
   options: {
     path: { type: "string" },
     scenario: { type: "string" },
+    surface: { type: "string" },
+    "allow-unverified": { type: "boolean" },
     "no-build": { type: "boolean" },
     "a11y-strict": { type: "boolean" },
     "update-evidence": { type: "boolean" },
@@ -34,14 +38,14 @@ const log = (m) => console.error(`[test:ui] ${m}`);
 const STRICT_IMPACTS = ["serious", "critical"];
 
 await main(async () => {
-  const { plugin, harness } = await preparePlugin({ id: positionals[0], pathArg: values.path, noBuild: values["no-build"], log });
+  const { plugin, harness, bundle } = await preparePlugin({ id: positionals[0], pathArg: values.path, noBuild: values["no-build"], log });
   const host = requireHost();
   const scenario = await loadScenario(harness, values.scenario).catch((e) => { throw new ExitError(e.message, EXIT.USAGE); });
   const runId = new Date().toISOString().replace(/[:.]/g, "-");
   const evidenceDir = path.join(repoRoot, "artifacts", "plugin-ui", plugin.id, runId);
   fs.mkdirSync(evidenceDir, { recursive: true });
 
-  const report = { plugin: plugin.id, runId, scenario: scenario?.def.id ?? null, host: { commit: host.commit }, startedAt: new Date().toISOString(), checks: [], axe: {}, tests: null, stop: null, ok: false };
+  const report = { plugin: plugin.id, runId, scenario: scenario?.def.id ?? null, host: { commit: host.commit }, startedAt: new Date().toISOString(), pluginUi: null, surfaces: [], checks: [], axe: {}, tests: null, stop: null, ok: false };
   let launch = null;
   const clean = (text) => sanitize(text, { scratch: launch?.scratch, hostDir: host.dir, pluginDir: plugin.dir, home: os.homedir() });
   const check = (id, surface, theme, ok, detail = "") => {
@@ -49,7 +53,11 @@ await main(async () => {
     log(`${ok ? "PASS" : "FAIL"} ${surface ?? "-"}${theme ? `/${theme}` : ""} ${id}${detail && !ok ? `: ${clean(detail).split("\n")[0]}` : ""}`);
   };
   const writeReport = () => {
-    report.ok = report.checks.every((c) => c.status !== "FAIL") && (report.stop ?? 0) === 0;
+    if (session) {
+      report.surfaces = session.all.map((s) => ({ id: s.id, kind: s.kind, source: s.source, ...classifySurface({ surface: s, selected: session.surfaces.some((x) => x.id === s.id), checks: report.checks }) }));
+      report.pluginUi = verdictOf(report.surfaces);
+    }
+    report.ok = report.checks.every((c) => c.status !== "FAIL") && (report.stop ?? 0) === 0 && (report.pluginUi === null ? false : verdictPasses(report.pluginUi, { allowUnverified: values["allow-unverified"] }));
     fs.writeFileSync(path.join(evidenceDir, "report.json"), `${JSON.stringify(report, null, 2)}\n`);
     fs.writeFileSync(path.join(evidenceDir, "axe.json"), `${JSON.stringify(report.axe, null, 2)}\n`);
   };
@@ -88,9 +96,8 @@ await main(async () => {
 
   let bootCode = 0;
   try {
-    const open = modesToOpen({ harness, scenario: scenario?.def });
     try {
-      starting = startInstance(host, { pluginDir: plugin.dir, open }, scenario?.def.env).then((l) => { launch = l; });
+      starting = startInstance(host, { pluginDir: plugin.dir, open: [] }, scenario?.def.env).then((l) => { launch = l; });
       await starting;
     } catch (error) {
       check("boot", null, null, false, error.message);
@@ -99,7 +106,13 @@ await main(async () => {
     }
     check("boot", null, null, true);
     const restart = async () => { launch = await restartInstance(host, launch.scratch, plugin.dir); return launch; };
-    session = await prepareSession({ plugin, harness, launch, scenario, restart, log });
+    try {
+      session = await prepareSession({ plugin, harness, bundle, launch, scenario, surfaceId: values.surface, restart, log });
+    } catch (error) {
+      check("surfaces", null, null, false, error.message);
+      bootCode = error instanceof SurfaceError ? EXIT.USAGE : 0;
+      throw error;
+    }
     try {
       await runHook(scenario, "setup", session.ctx);
       if (scenario) check("scenario-setup", null, null, true);
@@ -110,10 +123,12 @@ await main(async () => {
 
     const hostCheck = await hostModule(host, "scripts/ui/check.mjs");
     const origin = new URL(launch.url).origin;
-    browser = await launchBrowser(host.dir);
-    for (const theme of ["dark", "light"]) {
+    const testable = session.surfaces.filter((s) => s.url && !s.problem);
+    if (testable.length) browser = await launchBrowser(host.dir);
+    else log("no openable UI surface selected: skipping browser checks");
+    for (const theme of testable.length ? ["dark", "light"] : []) {
       const themeId = await setTheme(session.ctx.api, theme);
-      for (const surface of session.surfaces) {
+      for (const surface of testable) {
         const page = await browser.newPage();
         const seen = watchPage(page, hostCheck, origin);
         const at = (id, ok, detail) => check(id, surface.id, theme, ok, detail);
@@ -122,6 +137,9 @@ await main(async () => {
           at("load", !res || res.status() < 400, `status ${res?.status()}`);
           const errors = await inAppErrors(page, hostCheck);
           at("no-plugin-error", !errors.length, errors.join("\n"));
+          const content = await pluginContent(page, surface, bundle.name);
+          if (theme === "dark") report.checks.push({ id: "plugin-content", surface: surface.id, theme, status: content.status, detail: clean(content.detail) });
+          if (content.status === "FAIL") at("plugin-content", false, content.detail);
           const isDark = await page.evaluate(() => document.documentElement.classList.contains("dark"));
           at("theme-applied", isDark === (theme === "dark"), `theme ${themeId}, html.dark=${isDark}`);
           await screenshot(page, evidenceDir, `${surface.id}-${theme}`);
@@ -142,13 +160,13 @@ await main(async () => {
         await page.close().catch(() => undefined);
       }
     }
-    await setTheme(session.ctx.api, "dark");
-    await browser.close();
+    if (testable.length) await setTheme(session.ctx.api, "dark");
+    await browser?.close();
     browser = null;
 
     previewDir = fs.mkdtempSync(path.join(os.tmpdir(), "lh-preview-"));
     const previewJson = path.join(previewDir, "preview.json");
-    fs.writeFileSync(previewJson, JSON.stringify({ url: launch.url, scratch: launch.scratch, pid: launch.pid, plugin, hostDir: host.dir, scenario: scenario?.def.id ?? null, surfaces: session.all.map(({ id, kind, url, workspaceId, ready }) => ({ id, kind, url, workspaceId, ready })), evidenceDir }));
+    fs.writeFileSync(previewJson, JSON.stringify({ url: launch.url, scratch: launch.scratch, pid: launch.pid, plugin, hostDir: host.dir, scenario: scenario?.def.id ?? null, surfaces: session.all.filter((s) => s.url).map(({ id, kind, url, workspaceId, ready }) => ({ id, kind, url, workspaceId, ready })), evidenceDir }));
     await runPluginTests({ harness, plugin, host, launch, previewJson, evidenceDir, report, check, clean, testRun });
   } catch (error) {
     if (!report.checks.some((c) => c.status === "FAIL")) check("run", null, null, false, error.stack ?? error.message);
@@ -161,7 +179,8 @@ await main(async () => {
     fs.rmSync(latest, { recursive: true, force: true });
     fs.cpSync(evidenceDir, latest, { recursive: true });
   }
-  console.error(`\nevidence: ${evidenceDir}\nresult: ${report.ok ? "PASS" : "FAIL"} (${report.checks.filter((c) => c.status === "FAIL").length} failed of ${report.checks.length})`);
+  console.error(`\n${formatSurfaceReport({ surfaces: report.surfaces, verdict: report.pluginUi ?? "not reached" })}`);
+  console.error(`\nevidence: ${evidenceDir}\nresult: ${report.ok ? "PASS" : "FAIL"} (${report.checks.filter((c) => c.status === "FAIL").length} failed of ${report.checks.length}${report.pluginUi === "unverified" && !report.ok ? "; plugin UI unverified, pass --allow-unverified to accept" : ""})`);
   process.exit(bootCode || (report.ok ? 0 : 1));
 });
 

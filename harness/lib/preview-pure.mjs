@@ -97,11 +97,9 @@ export function parseHarnessJson(value, { secretEnv = SECRET_ENV } = {}) {
       seen.add(id);
     }
   }
-  const ids = new Set(surfaces.map((s) => s.id));
-  if (value.defaultSurface !== undefined && !ids.has(value.defaultSurface)) errors.push(`defaultSurface: "${value.defaultSurface}" is not a declared surface`);
-  for (const sc of scenarios) if (sc.surface !== undefined && !ids.has(sc.surface)) errors.push(`scenario "${sc.id}": surface "${sc.surface}" is not declared`);
+  if (value.defaultSurface !== undefined && (typeof value.defaultSurface !== "string" || !value.defaultSurface)) errors.push("defaultSurface: must be a surface id");
   if (errors.length) throw new Error(`Invalid harness.json:\n  - ${errors.join("\n  - ")}`);
-  return { surfaces, defaultSurface: value.defaultSurface ?? surfaces[0]?.id, scenarios, tests };
+  return { surfaces, defaultSurface: value.defaultSurface, scenarios, tests };
 }
 
 export const EMPTY_HARNESS = { surfaces: [], defaultSurface: undefined, scenarios: [], tests: [] };
@@ -124,60 +122,6 @@ export function selectPlugin({ id, env = {}, cwd, plugins }) {
   if (here) return { kind: "found", plugin: here };
   if (plugins.length === 1) return { kind: "found", plugin: plugins[0] };
   return { kind: "ambiguous" };
-}
-
-// ---- surfaces --------------------------------------------------------------
-
-const enc = encodeURIComponent;
-
-/** Mode ids the host must open (--open) for this run. */
-export function modesToOpen({ harness, surfaceId, scenario }) {
-  const selected = surfaceId ?? scenario?.surface;
-  const modes = harness.surfaces.filter((s) => s.kind === "mode" && (!selected || s.id === selected)).map((s) => s.modeId);
-  return [...new Set(modes)];
-}
-
-/** Registered modes that need a workspace created through the API (no declared surface opened them). */
-export function missingWorkspaceModes({ launchPlugin, harness, selected }) {
-  if (selected) return [];
-  const have = new Set(launchPlugin.workspaces.map((w) => w.modeId));
-  const declared = new Set(harness.surfaces.filter((s) => s.kind === "mode").map((s) => s.modeId));
-  return launchPlugin.modes.map((m) => m.modeId).filter((m) => !have.has(m) && !declared.has(m));
-}
-
-/**
- * Resolve concrete surfaces: declared ones first, then discovered modes, then settings.
- * With `selected`, only that surface's workspace was opened, so other mode surfaces are skipped.
- * Settings is a dialog opened by the host's own event, so its url is the app home.
- */
-export function deriveSurfaces({ baseUrl, pluginId, launchPlugin, harness, selected }) {
-  const out = [];
-  const workspaceFor = (modeId) => launchPlugin.workspaces.find((w) => w.modeId === modeId);
-  for (const s of harness.surfaces) {
-    if (s.kind === "mode") {
-      const ws = workspaceFor(s.modeId);
-      if (!ws && selected && selected !== s.id) continue;
-      if (!ws) throw new Error(`Surface "${s.id}": no workspace exists for mode "${s.modeId}" (is the mode registered?)`);
-      out.push({ ...s, url: ws.url, workspaceId: ws.id });
-    } else if (s.kind === "view") out.push({ ...s, url: `${baseUrl}/plugins/${enc(pluginId)}/${enc(s.viewId)}` });
-    else if (s.kind === "route") out.push({ ...s, url: `${baseUrl}${s.path}` });
-    else out.push({ ...s, url: `${baseUrl}/chat/new` });
-  }
-  const declaredModes = new Set(harness.surfaces.filter((s) => s.kind === "mode").map((s) => s.modeId));
-  for (const ws of launchPlugin.workspaces) {
-    if (!declaredModes.has(ws.modeId)) out.push({ id: `mode-${ws.modeId}`, kind: "mode", modeId: ws.modeId, url: ws.url, workspaceId: ws.id });
-  }
-  if (!out.some((s) => s.kind === "settings")) out.push({ id: "settings", kind: "settings", url: `${baseUrl}/chat/new` });
-  return out;
-}
-
-/** Surfaces a run covers: one when selected (or the scenario's), else all. */
-export function pickSurfaces({ surfaces, surfaceId, scenario }) {
-  const wanted = surfaceId ?? scenario?.surface;
-  if (!wanted) return surfaces;
-  const hit = surfaces.filter((s) => s.id === wanted);
-  if (!hit.length) throw new Error(`Unknown surface "${wanted}". Available: ${surfaces.map((s) => s.id).join(", ")}`);
-  return hit;
 }
 
 // ---- evidence --------------------------------------------------------------

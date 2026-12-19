@@ -7,6 +7,7 @@ import { findChrome } from "./host.mjs";
 export const VIEWPORT = { width: 1280, height: 800 };
 const NAV_TIMEOUT = 60_000;
 const SETTLE_TIMEOUT = 30_000;
+const CONTENT_TIMEOUT = 15_000;
 
 export async function launchBrowser(hostDir) {
   const puppeteer = createRequire(path.join(hostDir, "package.json"))("puppeteer-core");
@@ -88,4 +89,34 @@ export async function screenshot(page, dir, name) {
   const file = path.join(dir, `${name}.png`);
   await page.screenshot({ path: file });
   return file;
+}
+
+/**
+ * Proof that the page shows the PLUGIN's content, not just a healthy host page. Returns {status: "PASS"|"FAIL"|"SKIPPED", detail}.
+ * mode: the host's workspace container has mounted children; view: the plugin view body has content beyond
+ * alerts/status; settings: the settings dialog names the plugin; any surface with a declared `ready` selector
+ * is proven by that selector (openSurface already waited for it); a route without `ready` cannot be proven.
+ */
+export async function pluginContent(page, surface, pluginName) {
+  if (surface.ready) return { status: "PASS", detail: `declared ready selector present: ${surface.ready}` };
+  const probe = {
+    mode: () => {
+      const el = document.querySelector('[data-testid="workspace-container"]');
+      return el && el.children.length ? "" : "the mode workspace container is empty (the mode renderer did not mount)";
+    },
+    view: () => {
+      const body = document.querySelector("[data-plugin-view-scroll]");
+      const content = body && [...body.children].filter((n) => !n.matches('[role="alert"], [role="status"]'));
+      return content?.length && !body.textContent?.includes("Back to home") ? "" : "the plugin view body is empty or shows the host's unavailable message";
+    },
+    settings: (name) => {
+      const dialog = document.querySelector('[role="dialog"]');
+      return dialog?.textContent?.toLowerCase().includes(name.toLowerCase()) ? "" : "the settings dialog does not mention the plugin";
+    },
+  }[surface.kind];
+  if (!probe) return { status: "SKIPPED", detail: `${surface.kind} surface has no "ready" selector: plugin content cannot be told apart from host UI` };
+  // Hosts mount plugin content after hydration ("Loading workspace..."): poll, then report the last problem.
+  await page.waitForFunction((fn, name) => !new Function(`return (${fn})`)()(name), { polling: 250, timeout: CONTENT_TIMEOUT }, probe.toString(), pluginName).catch(() => undefined);
+  const problem = await page.evaluate(probe, pluginName);
+  return problem ? { status: "FAIL", detail: problem } : { status: "PASS", detail: `${surface.kind} content rendered` };
 }

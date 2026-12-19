@@ -16,7 +16,7 @@ import { spawn } from "node:child_process";
 import { requireHost, startArgs, startInstance, stopInstance } from "./lib/launcher.mjs";
 import { ExitError, main, preparePlugin } from "./lib/plugin.mjs";
 import { describeHost } from "./lib/pure.mjs";
-import { describeExit, EXIT, modesToOpen } from "./lib/preview-pure.mjs";
+import { describeExit, EXIT } from "./lib/preview-pure.mjs";
 import { loadScenario, prepareSession, runHook } from "./lib/scenario.mjs";
 
 const { values, positionals } = parseArgs({
@@ -32,28 +32,31 @@ const { values, positionals } = parseArgs({
 });
 const log = (m) => console.error(`[plugin:preview] ${m}`);
 
-function printBlock({ host, plugin, launch, surfaces, scenario, detach }) {
+function printBlock({ host, plugin, launch, surfaces, all, defaultSurface, scenario, detach }) {
+  const openable = surfaces.filter((s) => s.url);
+  const unopenable = all.filter((s) => !s.url);
   const lines = [
     "",
     `Host      ${describeHost(host)}`,
     `Plugin    ${plugin.id}${scenario ? `  (scenario: ${scenario.def.id})` : ""}`,
     `Open      ${launch.url}`,
-    ...surfaces.map((s) => `Surface   ${s.id.padEnd(12)} ${s.kind.padEnd(8)} ${s.url}`),
+    ...openable.map((s) => `Surface   ${s.id.padEnd(16)} ${s.kind.padEnd(8)} ${s.url}${s.id === defaultSurface?.id ? "  (default)" : ""}`),
+    ...unopenable.map((s) => `Not open  ${s.id.padEnd(16)} ${s.kind.padEnd(8)} ${s.problem ?? s.reason ?? "not selected"}`),
+    ...(all.length ? [] : ["Surface   none: the plugin contributes no UI surfaces"]),
     `Scratch   ${launch.scratch}`,
     detach ? `Stop      npm run plugin:stop -- ${launch.scratch}` : "Stop      Ctrl+C in this terminal",
-    `Browser   npm run plugin:browser -- open ${surfaces[0]?.url ?? launch.url}`,
+    `Browser   npm run plugin:browser -- open ${defaultSurface?.url ?? openable[0]?.url ?? launch.url}`,
     "",
   ];
   console.error(lines.join("\n"));
 }
 
 await main(async () => {
-  const { plugin, harness } = await preparePlugin({ id: positionals[0], pathArg: values.path, noBuild: values["no-build"], log });
+  const { plugin, harness, bundle } = await preparePlugin({ id: positionals[0], pathArg: values.path, noBuild: values["no-build"], log });
   const host = requireHost();
   const scenario = await loadScenario(harness, values.scenario).catch((e) => { throw new ExitError(e.message, EXIT.USAGE); });
   const env = scenario?.def.env;
-  const open = modesToOpen({ harness, surfaceId: values.surface, scenario: scenario?.def });
-  const opts = { pluginDir: plugin.dir, open };
+  const opts = { pluginDir: plugin.dir, open: [] };
 
   let launch;
   let child = null;
@@ -83,7 +86,7 @@ await main(async () => {
 
   try {
     const restart = async () => { throw new Error("ctx.restart() is not available in preview; use --detach and `npm run plugin:restart`"); };
-    session = await prepareSession({ plugin, harness, launch, scenario, surfaceId: values.surface, restart, log });
+    session = await prepareSession({ plugin, harness, bundle, launch, scenario, surfaceId: values.surface, restart, log });
     await runHook(scenario, "setup", session.ctx);
   } catch (error) {
     if (child) { stopping = true; await shutdown("SIGINT"); await exited; }
@@ -91,9 +94,9 @@ await main(async () => {
     throw error;
   }
 
-  const summary = { url: launch.url, surfaces: session.surfaces.map(({ id, kind, url }) => ({ id, kind, url })), scratch: launch.scratch, pid: launch.pid, plugin: plugin.id, scenario: scenario?.def.id ?? null };
+  const summary = { url: launch.url, surfaces: session.surfaces.filter((s) => s.url).map(({ id, kind, url }) => ({ id, kind, url })), notOpened: session.all.filter((s) => !s.url).map(({ id, kind, problem, reason }) => ({ id, kind, reason: problem ?? reason ?? "not selected" })), defaultSurface: session.defaultSurface?.id ?? null, scratch: launch.scratch, pid: launch.pid, plugin: plugin.id, scenario: scenario?.def.id ?? null };
   if (values.json) console.log(JSON.stringify(summary));
-  else printBlock({ host, plugin, launch, surfaces: session.surfaces, scenario, detach: values.detach });
+  else printBlock({ host, plugin, launch, surfaces: session.surfaces, all: session.all, defaultSurface: session.defaultSurface, scenario, detach: values.detach });
   if (values.detach) return;
   const code = await exited;
   process.exit(stopping && [129, 130, 143].includes(code) ? 0 : code);

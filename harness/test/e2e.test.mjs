@@ -112,3 +112,34 @@ test("scaffolded plugins (lab: discovered mode, tool: view) pass test:ui with ze
     fs.rmSync(parent, { recursive: true, force: true });
   }
 });
+
+test("a plugin without UI passes cleanly and says so; --surface errors list candidates and exit 2", async () => {
+  const noUi = bundle({ "dist/manifest.json": manifest("no-ui"), "dist/main.js": mainJs });
+  const r = run("test-ui.mjs", ["--path", noUi, "--no-build"]);
+  assert.equal(r.status, 0, r.stderr.slice(-3000));
+  assert.match(r.stderr, /no UI surfaces/);
+  const report = JSON.parse(fs.readFileSync(path.join(evidenceOf(r), "report.json"), "utf8"));
+  assert.deepEqual([report.ok, report.pluginUi, report.surfaces], [true, "no-ui", []]);
+  await noInstance();
+
+  const bad = run("test-ui.mjs", ["--path", fixture("fixture-mode"), "--no-build", "--surface", "nope"]);
+  assert.equal(bad.status, 2, bad.stderr.slice(-3000));
+  assert.match(bad.stderr, /Unknown surface "nope"\. Available: main/);
+  await noInstance();
+});
+
+test("--surface selects an auto-discovered mode (by its generated id)", async () => {
+  const parent = fs.mkdtempSync(path.join(repoRoot, ".cache", "surface-e2e-"));
+  try {
+    const s = spawnSync(process.execPath, [path.join(repoRoot, "scripts", "create-plugin.mjs"), "surf-lab", "--template=lab", "--dir", parent], { cwd: repoRoot, encoding: "utf8" });
+    assert.equal(s.status, 0, s.stderr);
+    const r = run("test-ui.mjs", ["--path", path.join(parent, "surf-lab"), "--surface", "mode-surf-lab-mode"]);
+    assert.equal(r.status, 0, r.stderr.slice(-3000));
+    const report = JSON.parse(fs.readFileSync(path.join(evidenceOf(r), "report.json"), "utf8"));
+    assert.equal(report.pluginUi, "verified");
+    assert.equal(report.surfaces.find((x) => x.id === "mode-surf-lab-mode")?.status, "verified");
+    await noInstance();
+  } finally {
+    fs.rmSync(parent, { recursive: true, force: true });
+  }
+});
