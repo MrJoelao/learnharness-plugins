@@ -1,7 +1,7 @@
 /** Instance lifecycle shared by preview, restart, stop and test:ui: classify the checkout's instance, free it, stop it. */
 import fs from "node:fs";
 import { closeBrowserSession, readLock, readSession, stopInstance } from "./launcher.mjs";
-import { hostModule } from "./host.mjs";
+import { candidateHosts, hostModule } from "./host.mjs";
 import { classifyInstance, decideStart } from "./lifecycle-pure.mjs";
 import { EXIT } from "./preview-pure.mjs";
 import { runStoredTeardown } from "./scenario.mjs";
@@ -35,7 +35,10 @@ export async function stopOwned(host, c, log) {
   return { code: stopInstance(host, c.scratch), teardownError };
 }
 
-/** Make the checkout free for a new instance, or throw an ExitError(CONFLICT) saying why not. */
+/**
+ * Make the checkout free for a new instance, or throw an ExitError(CONFLICT) saying why not.
+ * Returns the failure of a replaced instance's scenario teardown (or null): the caller must surface it.
+ */
 export async function ensureFree(host, { replace = false, log }) {
   const c = await inspectInstance(host);
   const decision = decideStart(c, { replace });
@@ -43,7 +46,18 @@ export async function ensureFree(host, { replace = false, log }) {
   if (decision.action === "refuse") throw new ExitError(decision.message, EXIT.CONFLICT);
   if (decision.action === "reap") await reapStale(host, c);
   if (decision.action === "stop") {
-    const { code } = await stopOwned(host, c, log);
+    const { code, teardownError } = await stopOwned(host, c, log);
     if (code !== 0) throw new ExitError(`could not stop the running instance (exit ${code})`, EXIT.CONFLICT);
+    return teardownError;
   }
+  return null;
+}
+
+/** The host a recorded instance runs from: the current one first, then every other harness-owned worktree (the pin may have moved since). */
+export async function findInstance() {
+  for (const host of candidateHosts()) {
+    const c = await inspectInstance(host);
+    if (c.state !== "none") return { host, c };
+  }
+  return { host: candidateHosts()[0] ?? null, c: { state: "none" } };
 }

@@ -13,7 +13,7 @@ What the SDK lets a plugin contribute, and what the harness does with it:
 | Contribution | Found by | Surface id | Handling |
 | --- | --- | --- | --- |
 | mode / workspace (`registerMode` backend) | runtime: `GET /api/plugins/modes` | `mode-<modeId>` | opened as a workspace created through the API |
-| view (`registerView`) | static scan of `dist/<main>` (literal `id`) | `view-<viewId>` | `/plugins/<plugin>/<viewId>`; a non-literal id is `undetectable` (`view-dynamic`) |
+| view (`registerView`) | static scan of `dist/<main>` (literal `id`) | `view-<viewId>` | `/plugins/<plugin>/<viewId>`; a non-literal id is `undetectable` (`view-dynamic`); `ctx.registerView`, `ctx["registerView"]` and `ctx?.registerView` are all parsed, while an alias, destructuring or computed name is reported `undetectable` (`ui-unparsed`), never `no-ui` |
 | settings (`registerSettings`) | static scan | `settings` | host dialog via `lh:open-plugin-settings` |
 | route | declared only | declared id | any absolute path on the instance |
 | action, side panel, top-bar item, selection action, code-block / tool / question / problem renderer, submission interceptor | static scan | `<kind>-<id>` | `undetectable`: needs a host context (placement, selection, chat output) |

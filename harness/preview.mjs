@@ -5,7 +5,9 @@
  *   npm run plugin:preview -- [<plugin-id>] [--path <dir>] [--scenario <id>] [--surface <id>]
  *                             [--no-build] [--detach] [--json]
  *
- * Foreground by default: Ctrl+C stops the instance through the host's own handler.
+ * Foreground by default: Ctrl+C stops the instance through the host's own handler. The host CLI runs in its own process
+ * group, so the terminal's Ctrl+C reaches only this wrapper, which runs the scenario teardown first (while the instance
+ * still serves) and then forwards the signal.
  * --detach leaves it running (stop with `npm run plugin:stop`, which runs the scenario `teardown`; rebuild with
  * `npm run plugin:restart`). A failure after launch (scenario setup, unknown surface) runs teardown and stops the instance.
  * One instance per checkout: a live instance is refused (exit 8), a dead one is cleaned up. The scenario env is kept
@@ -81,7 +83,7 @@ await main(async () => {
   const owner = { pid: process.pid, mode: values.detach ? "detached" : "foreground" };
   if (values.detach) launch = await startInstance(host, opts, { env, owner, plugin, scenario });
   else {
-    child = spawn(process.execPath, [`${host.dir}/scripts/ui/cli.mjs`, ...startArgs("dev", opts)], { cwd: host.dir, env: { ...childEnv(), ...env }, stdio: ["ignore", "pipe", "inherit"] });
+    child = spawn(process.execPath, [`${host.dir}/scripts/ui/cli.mjs`, ...startArgs("dev", opts)], { cwd: host.dir, env: { ...childEnv(), ...env }, stdio: ["ignore", "pipe", "inherit"], detached: true });
     exited = new Promise((resolve) => child.on("close", (code) => resolve(code ?? 1)));
     for (const sig of ["SIGINT", "SIGTERM", "SIGHUP"]) process.on(sig, () => { shutdown(sig); });
     launch = await new Promise((resolve) => {

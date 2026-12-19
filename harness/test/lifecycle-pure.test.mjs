@@ -38,6 +38,17 @@ test("decideStart: free, reap stale, refuse foreign always, refuse live unless r
   assert.throws(() => decideStart({ state: "weird" }));
 });
 
+test("decideStart --stop-preview: replaces a detached preview or an orphaned owner, never a live foreground or test-ui run", () => {
+  const alive = { alive: [100, 7] };
+  assert.equal(decideStart(classify({ session: session("detached") }), { replace: true }).action, "stop");
+  for (const mode of ["foreground", "test-ui"]) {
+    const live = decideStart(classify({ session: session(mode) }, alive), { replace: true });
+    assert.equal(live.action, "refuse", `${mode} with a live owner`);
+    assert.match(live.message, /another terminal.*only replaces a detached preview.*--force/);
+    assert.equal(decideStart(classify({ session: session(mode) }, { alive: [100] }), { replace: true }).action, "stop", `${mode} whose owner is gone`);
+  }
+});
+
 test("restartBlocker: only a live detached instance can be restarted", () => {
   assert.equal(restartBlocker(classify({})), null);
   assert.match(restartBlocker({ state: "none" }), /No running instance/);

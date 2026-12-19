@@ -192,6 +192,23 @@ export function resolveHost() {
   return { dir, commit: status.commit, source: status.mode, origin: current?.origin, status };
 }
 
+/**
+ * Every host an instance of this checkout may run from, regardless of the pin: the recorded current host, then the other
+ * harness-owned worktrees. `plugin:stop` uses it so that changing harness/host.json never strands a running preview.
+ */
+export function candidateHosts() {
+  const hosts = [];
+  const current = resolveHost();
+  if (current && fs.existsSync(current.dir)) hosts.push(current);
+  if (fs.existsSync(cacheDir)) {
+    for (const name of fs.readdirSync(cacheDir)) {
+      const dir = path.join(cacheDir, name);
+      if (isOwnedWorktreeName(name) && !hosts.some((h) => h.dir === dir) && fs.existsSync(path.join(dir, "scripts", "ui", "cli.mjs"))) hosts.push({ dir, commit: name, source: "pinned" });
+    }
+  }
+  return hosts;
+}
+
 /** resolveHost that throws a clear error for a missing or stale host. */
 export function requireUsableHost() {
   const host = resolveHost();

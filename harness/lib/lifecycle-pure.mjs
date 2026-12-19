@@ -26,7 +26,8 @@ const describe = (c) => `${c.plugin ? `preview of ${c.plugin}` : "instance"} (${
 
 /**
  * What a command that needs a free checkout (preview, test:ui) does about the current instance.
- * replace: the caller passed --stop-preview. Returns {action: "proceed" | "reap" | "stop" | "refuse", message}.
+ * replace: the caller passed --stop-preview; it only replaces a detached preview (or an instance whose owner process is gone),
+ * never a foreground preview or test:ui run that still lives in another terminal (that needs plugin:stop --force). Returns {action: "proceed" | "reap" | "stop" | "refuse", message}.
  */
 export function decideStart(c, { replace = false } = {}) {
   switch (c.state) {
@@ -35,9 +36,10 @@ export function decideStart(c, { replace = false } = {}) {
     case "foreign": return { action: "refuse", message: `an instance this harness did not start is running in this checkout (${c.scratch}, pid ${c.pid}); it is never touched. Stop it yourself first` };
     case "legacy": return { action: "refuse", message: legacyMessage(c) };
     case "live": {
-      if (replace) return { action: "stop", message: `stopping the running ${describe(c)} (scenario teardown runs, its data is deleted)` };
-      const how = c.active && c.mode !== "detached" ? "Ctrl+C in the terminal that runs it, or" : "";
-      return { action: "refuse", message: `a ${describe(c)} is already running: one instance per checkout. Stop it first (${how ? `${how} ` : ""}npm run plugin:stop) or pass --stop-preview` };
+      const running = c.active && c.mode !== "detached";
+      if (replace && !running) return { action: "stop", message: `stopping the running ${describe(c)} (scenario teardown runs, its data is deleted)` };
+      if (running) return { action: "refuse", message: `a ${describe(c)} is running in another terminal: one instance per checkout. --stop-preview only replaces a detached preview; stop it there with Ctrl+C, or from here with npm run plugin:stop -- --force` };
+      return { action: "refuse", message: `a ${describe(c)} is already running: one instance per checkout. Stop it first (npm run plugin:stop) or pass --stop-preview` };
     }
     default: throw new Error(`unknown instance state: ${c.state}`);
   }

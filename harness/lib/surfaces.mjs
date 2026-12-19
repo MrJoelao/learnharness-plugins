@@ -35,23 +35,40 @@ const OVERLAYS = {
 
 const slug = (value) => String(value).toLowerCase().replace(/[^a-z0-9]+/g, "-").replace(/^-+|-+$/g, "") || "x";
 const LITERAL_ID = String.raw`\{[^{}]{0,400}?\bid\s*:\s*(["'\x60])([^"'\x60]+)\1`;
+/** `.name(`, `?.name(`, `["name"](` and a template-literal key: every spelling of a literal member call. */
+const memberCall = (method) => String.raw`(?:\??\.|\[\s*["'\x60])${method}(?:["'\x60]\s*\])?\s*(?:\?\.)?\(`;
+const wordCount = (source, word) => (source.match(new RegExp(String.raw`\b${word}\b`, "g")) ?? []).length;
+const COMPUTED_REGISTER = /\[\s*["'\x60]register["'\x60]\s*\+|\bregister\$\{/;
 
 /**
  * Scan a built frontend bundle for UI registrations. Method names survive minification, ids are read when they
  * are string literals. Returns [{ kind, id|null, reason? }]; id null means the registration exists with a dynamic id.
+ * A registration method that appears more often than the calls the scan parsed (alias, destructuring, computed name)
+ * yields one { kind: "unparsed" } entry: the plugin has UI the scan cannot see, which is never the same as no UI.
  */
 export function scanFrontendSource(source) {
   const found = [];
   const add = (entry) => {
     if (!found.some((f) => f.kind === entry.kind && f.id === entry.id && entry.id !== null)) found.push(entry);
   };
-  for (const m of source.matchAll(new RegExp(String.raw`\.registerView\(\s*(?:${LITERAL_ID})?`, "g"))) add({ kind: "view", id: m[2] ?? null });
-  if (/\.registerSettings\(/.test(source)) found.push({ kind: "settings", id: null });
+  const unparsed = [];
+  const account = (method, parsed) => { if (wordCount(source, method) > parsed) unparsed.push(method); };
+  let parsedViews = 0;
+  for (const m of source.matchAll(new RegExp(String.raw`${memberCall("registerView")}\s*(?:${LITERAL_ID})?`, "g"))) { parsedViews += 1; add({ kind: "view", id: m[2] ?? null }); }
+  account("registerView", parsedViews);
+  const settingsCalls = source.match(new RegExp(memberCall("registerSettings"), "g"))?.length ?? 0;
+  if (settingsCalls) found.push({ kind: "settings", id: null });
+  account("registerSettings", settingsCalls);
   for (const [method, [kind, reason]] of Object.entries(CONTEXT_ONLY)) {
-    for (const m of source.matchAll(new RegExp(String.raw`\.${method}\(\s*(?:${LITERAL_ID})?`, "g"))) add({ kind, id: m[2] ?? null, reason });
+    let parsed = 0;
+    for (const m of source.matchAll(new RegExp(String.raw`${memberCall(method)}\s*(?:${LITERAL_ID})?`, "g"))) { parsed += 1; add({ kind, id: m[2] ?? null, reason }); }
+    account(method, parsed);
   }
   for (const [method, [kind, reason]] of Object.entries(OVERLAYS)) {
-    if (new RegExp(String.raw`\.${method}\(`).test(source)) found.push({ kind, id: null, reason });
+    if (new RegExp(memberCall(method)).test(source)) found.push({ kind, id: null, reason });
+  }
+  if (unparsed.length || COMPUTED_REGISTER.test(source)) {
+    found.push({ kind: "unparsed", id: null, reason: `registration the static scan cannot parse (${unparsed.join(", ") || "computed method name"}: alias, destructuring or computed call); declare the surface in dev/harness.json` });
   }
   return found;
 }

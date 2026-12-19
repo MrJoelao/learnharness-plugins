@@ -17,6 +17,22 @@ test("scanFrontendSource: views with literal ids, settings, context-only contrib
   assert.deepEqual(scanFrontendSource("export function activate(){}"), []);
 });
 
+test("scanFrontendSource: bracket and optional-chaining calls are parsed; aliases and computed names are reported as unparsed", () => {
+  const scan = scanFrontendSource(`ctx["registerView"]({id:"a"});ctx?.registerView({id:"b"});ctx[\`registerView\`]({ id: "c" });ctx['registerSettings'](s);ctx["registerAction"]({id:"run"});ctx.ui["openDialog"](p)`);
+  assert.deepEqual(scan.filter((s) => s.kind === "view").map((s) => s.id), ["a", "b", "c"]);
+  assert.ok(scan.some((s) => s.kind === "settings") && scan.some((s) => s.kind === "action" && s.id === "run") && scan.some((s) => s.kind === "dialog"));
+  assert.ok(!scan.some((s) => s.kind === "unparsed"), "fully parsed source is not flagged");
+  for (const src of [`const {registerView}=ctx;registerView({id:"a"})`, `const r=ctx.registerSettings;r(s)`, `ctx["register"+"View"]({id:"a"})`, `ctx.registerView({id:"a"});const f=ctx.registerView`]) {
+    assert.ok(scanFrontendSource(src).some((s) => s.kind === "unparsed"), src);
+  }
+  const [surface] = discoverSurfaces({ modes: [], scan: scanFrontendSource(`const {registerView}=ctx;registerView(v)`), harness: none }).filter((s) => s.kind === "unparsed");
+  assert.equal(surface.openable, false);
+  assert.match(surface.reason, /cannot parse/);
+  const verdict = verdictOf([{ status: classifySurface({ surface, selected: true, checks: [] }).status }]);
+  assert.equal(verdict, "unverified", "undetectable UI is never reported as no-ui");
+  assert.equal(verdictPasses(verdict), false);
+});
+
 test("discoverSurfaces: runtime modes, static views and settings, context-only entries, stable order", () => {
   const scan = scanFrontendSource(`c.registerView({id:"panel"});c.registerSettings(s);c.registerAction({id:"run"})`);
   const out = discoverSurfaces({ modes: [{ modeId: "a" }, { modeId: "b" }], scan, harness: none });

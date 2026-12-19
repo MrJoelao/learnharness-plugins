@@ -1,0 +1,10 @@
+{
+  "apiVersion": 1,
+  "id": "fixture-declarative-settings",
+  "name": "Fixture Declarative Settings",
+  "version": "0.0.0",
+  "minAppVersion": "0.7.0",
+  "description": "Framework fixture for the plugin dev harness: settings declared as a row schema (host-rendered); test:ui must verify them.",
+  "main": "main.js",
+  "styles": "styles.css"
+}

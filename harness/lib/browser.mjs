@@ -68,24 +68,33 @@ export async function screenshot(page, dir, name) {
 
 /**
  * Proof that the page shows the PLUGIN's content, not just a healthy host page. Returns {status: "PASS"|"FAIL"|"SKIPPED", detail}.
- * mode: the host's workspace container has mounted children; view: the plugin's mount point inside the view body has
- * content (the host adds one private slot per mount, the plugin's DOM is inside it); settings: the plugin's settings mount point in the dialog has children; any surface with a declared `ready` selector
- * is proven by that selector (openSurface already waited for it); a route without `ready` cannot be proven.
+ * Every host mount (PluginManager.mount) appends ONE private empty <div> slot to the plugin's container before calling the
+ * plugin, and the plugin renders inside that slot: the slot itself never counts, its content does.
+ *   mode      children of [data-testid=workspace-container] (the slots) hold content
+ *   view      the slots of the view's mount point hold content
+ *   settings  a callback mount: the slots of the "<name> settings" mount point hold content; a declarative schema: the host
+ *             renders its rows ([data-plugin-setting]) straight into the dialog, there is no slot
+ * Any surface with a declared `ready` selector is proven by that selector (openSurface already waited for it); a route
+ * without `ready` cannot be proven.
  */
 export async function pluginContent(page, surface, pluginName) {
   if (surface.ready) return { status: "PASS", detail: `declared ready selector present: ${surface.ready}` };
   const probe = {
     mode: () => {
       const el = document.querySelector('[data-testid="workspace-container"]');
-      return el && el.children.length ? "" : "the mode workspace container is empty (the mode renderer did not mount)";
+      const filled = (slot) => slot.children.length > 0 || (slot.textContent ?? "").trim() !== "";
+      return el && [...el.children].some(filled) ? "" : "the mode workspace container has no plugin content (the mode renderer rendered nothing, or it threw)";
     },
     view: () => {
       const mount = document.querySelector("[data-plugin-view-scroll] > div[aria-label]");
-      return mount && [...mount.children].some((slot) => slot.children.length) ? "" : "the plugin view mount point is empty (the view did not render anything, or it threw)";
+      const filled = (slot) => slot.children.length > 0 || (slot.textContent ?? "").trim() !== "";
+      return mount && [...mount.children].some(filled) ? "" : "the plugin view mount point is empty (the view did not render anything, or it threw)";
     },
     settings: (name) => {
+      if (document.querySelector('[role="dialog"] [data-plugin-setting]')) return "";
       const mount = [...document.querySelectorAll('[role="dialog"] div[aria-label]')].find((n) => n.getAttribute("aria-label") === `${name} settings`);
-      return mount && [...mount.children].some((slot) => slot.children.length) ? "" : "the plugin settings mount point is empty (the settings page did not render anything, or it threw)";
+      const filled = (slot) => slot.children.length > 0 || (slot.textContent ?? "").trim() !== "";
+      return mount && [...mount.children].some(filled) ? "" : "the plugin settings page is empty (no schema rows and nothing rendered by the callback, or it threw)";
     },
   }[surface.kind];
   if (!probe) return { status: "SKIPPED", detail: `${surface.kind} surface has no "ready" selector: plugin content cannot be told apart from host UI` };

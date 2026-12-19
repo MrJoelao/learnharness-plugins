@@ -50,7 +50,7 @@ await main(async () => {
   const { plugin, harness, bundle } = await preparePlugin({ id: positionals[0], pathArg: values.path, noBuild: values["no-build"], log });
   const host = requireHost();
   const scenario = await loadScenario(harness, values.scenario).catch((e) => { throw new ExitError(e.message, EXIT.USAGE); });
-  await ensureFree(host, { replace: values["stop-preview"], log });
+  const replacedTeardownError = await ensureFree(host, { replace: values["stop-preview"], log });
   const runId = new Date().toISOString().replace(/[:.]/g, "-");
   const evidenceDir = path.join(repoRoot, "artifacts", "plugin-ui", plugin.id, runId);
   fs.mkdirSync(evidenceDir, { recursive: true });
@@ -80,6 +80,8 @@ await main(async () => {
     fs.writeFileSync(path.join(evidenceDir, "report.json"), `${JSON.stringify(safeReport, null, 2)}\n`);
     fs.writeFileSync(path.join(evidenceDir, "axe.json"), `${JSON.stringify(sanitizeEvidence(report.axe, { scratch: launch?.scratch, hostDir: host.dir, pluginDir: plugin.dir, home: os.homedir() }), null, 2)}\n`);
   };
+
+  if (replacedTeardownError) check("replaced-instance-teardown", null, null, false, `the replaced preview's scenario teardown failed: ${replacedTeardownError.stack ?? replacedTeardownError.message}`);
 
   let session = null;
   let browser = null;

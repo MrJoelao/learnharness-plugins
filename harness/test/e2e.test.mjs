@@ -5,7 +5,7 @@ import fs from "node:fs";
 import os from "node:os";
 import path from "node:path";
 import test, { after } from "node:test";
-import { repoRoot, resolveHost } from "../lib/host.mjs";
+import { pinPath, repoRoot, resolveHost } from "../lib/host.mjs";
 import { decodePng, encodePng } from "../lib/png.mjs";
 import { readLock } from "../lib/launcher.mjs";
 
@@ -65,7 +65,7 @@ test("a plugin that overflows and has accessibility violations fails (plugin fin
   await noInstance();
 });
 
-for (const [name, surface] of [["fixture-empty-view", "view-empty"], ["fixture-throw-view", "view-boom"], ["fixture-empty-settings", "settings"]]) {
+for (const [name, surface] of [["fixture-empty-view", "view-empty"], ["fixture-throw-view", "view-boom"], ["fixture-empty-settings", "settings"], ["fixture-empty-mode", "mode-empty"]]) {
   test(`${name}: a plugin UI that renders nothing fails test:ui and is not verified`, async () => {
     const r = run("test-ui.mjs", ["--path", fixture(name), "--no-build", "--viewport", "desktop"]);
     assert.equal(r.status, 1, r.stderr.slice(-3000));
@@ -77,6 +77,17 @@ for (const [name, surface] of [["fixture-empty-view", "view-empty"], ["fixture-t
     await noInstance();
   });
 }
+
+test("fixture-declarative-settings: settings declared as a host-rendered row schema are verified", async () => {
+  const r = run("test-ui.mjs", ["--path", fixture("fixture-declarative-settings"), "--no-build", "--viewport", "desktop"]);
+  assert.equal(r.status, 0, r.stderr.slice(-3000));
+  const report = JSON.parse(fs.readFileSync(path.join(evidenceOf(r), "report.json"), "utf8"));
+  assert.equal(report.ok, true);
+  assert.equal(report.pluginUi, "verified");
+  assert.equal(report.surfaces.find((s) => s.id === "settings")?.status, "verified");
+  assert.equal(report.checks.find((c) => c.id === "plugin-content" && c.surface === "settings")?.status, "PASS");
+  await noInstance();
+});
 
 test("visual regression: no baseline is skipped, --update-baseline writes, a changed baseline fails with a diff image, nothing is auto-updated", async () => {
   const dir = fs.mkdtempSync(path.join(os.tmpdir(), "lh-visual-"));
@@ -305,6 +316,19 @@ test("foreground preview runs teardown on SIGTERM and removes the scratch", asyn
   await noInstance();
 });
 
+test("Ctrl+C reaches only the preview wrapper: teardown runs while the instance still serves", async () => {
+  const { env, marks } = lifecycleEnv({ LH_LIFECYCLE_PROBE: "1" });
+  // detached = its own process group, like a foreground job of a terminal; the group signal is the terminal's Ctrl+C.
+  const child = spawn(process.execPath, [path.join(repoRoot, "harness", "preview.mjs"), "--path", fixture("fixture-mode"), "--no-build", "--scenario", "lifecycle", "--json"], { cwd: repoRoot, env: { ...baseEnv, ...env }, stdio: ["ignore", "pipe", "ignore"], detached: true });
+  const exited = new Promise((resolve) => child.on("close", resolve));
+  const info = JSON.parse(await new Promise((resolve) => child.stdout.once("data", (c) => resolve(String(c).trim()))));
+  process.kill(-child.pid, "SIGINT");
+  assert.equal(await exited, 0);
+  assert.deepEqual(marks(), ["setup", "teardown", "teardown-server-up"]);
+  assert.ok(!fs.existsSync(info.scratch));
+  await noInstance();
+});
+
 test("instance conflict: test:ui and preview refuse a live preview untouched; --stop-preview replaces it explicitly", async () => {
   const { env, marks } = lifecycleEnv();
   assert.equal(detach(env).status, 0);
@@ -321,6 +345,49 @@ test("instance conflict: test:ui and preview refuse a live preview untouched; --
   assert.equal(replaced.status, 0, replaced.stderr.slice(-3000));
   assert.deepEqual(marks(), ["setup", "teardown"], "the replaced preview's teardown ran");
   assert.ok(!fs.existsSync(before));
+  await noInstance();
+});
+
+test("--stop-preview never kills a live foreground run; a failing teardown of a replaced preview fails the replacement run", async () => {
+  const fg = lifecycleEnv();
+  const child = spawn(process.execPath, [path.join(repoRoot, "harness", "preview.mjs"), "--path", fixture("fixture-mode"), "--no-build", "--scenario", "lifecycle", "--json"], { cwd: repoRoot, env: { ...baseEnv, ...fg.env }, stdio: ["ignore", "pipe", "ignore"] });
+  const exited = new Promise((resolve) => child.on("close", resolve));
+  const info = JSON.parse(await new Promise((resolve) => child.stdout.once("data", (c) => resolve(String(c).trim()))));
+  const refused = run("test-ui.mjs", ["--path", fixture("fixture-view"), "--no-build", "--stop-preview"]);
+  assert.equal(refused.status, 8, refused.stderr.slice(-2000));
+  assert.match(refused.stderr, /another terminal.*only replaces a detached preview/);
+  assert.ok(fs.existsSync(info.scratch), "the live foreground run must survive --stop-preview");
+  assert.deepEqual(fg.marks(), ["setup"]);
+  child.kill("SIGTERM");
+  assert.equal(await exited, 0);
+  await noInstance();
+
+  const { env } = lifecycleEnv();
+  assert.equal(detach(env).status, 0);
+  const replaced = run("test-ui.mjs", ["--path", fixture("fixture-view"), "--no-build", "--stop-preview", "--viewport", "desktop"], { ...env, LH_LIFECYCLE_FAIL: "teardown" });
+  assert.equal(replaced.status, 1, replaced.stderr.slice(-3000));
+  const report = JSON.parse(fs.readFileSync(path.join(evidenceOf(replaced), "report.json"), "utf8"));
+  assert.equal(report.ok, false);
+  assert.match(report.checks.find((c) => c.id === "replaced-instance-teardown")?.detail ?? "", /lifecycle teardown failed on purpose/);
+  await noInstance();
+});
+
+test("plugin:stop still stops a recorded instance after harness/host.json changed", async () => {
+  const { env, marks } = lifecycleEnv();
+  assert.equal(detach(env).status, 0);
+  const { scratch } = await readLock(host);
+  const pin = fs.readFileSync(pinPath, "utf8");
+  try {
+    fs.writeFileSync(pinPath, pin.replace(/"commit": "[0-9a-f]{40}"/, `"commit": "${"0".repeat(40)}"`));
+    assert.notEqual(fs.readFileSync(pinPath, "utf8"), pin, "pin was not changed");
+    assert.notEqual(run("preview.mjs", ["--path", fixture("fixture-mode"), "--no-build", "--detach"], env).status, 0, "the stale pin must still block new instances");
+    const stop = run("stop.mjs", [], env);
+    assert.equal(stop.status, 0, stop.stderr);
+  } finally {
+    fs.writeFileSync(pinPath, pin);
+  }
+  assert.deepEqual(marks(), ["setup", "teardown"]);
+  assert.ok(!fs.existsSync(scratch));
   await noInstance();
 });
 

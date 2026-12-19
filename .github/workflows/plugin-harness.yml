@@ -64,9 +64,9 @@ jobs:
         uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7
         with:
           name: harness-e2e-artifacts
-          path: |
-            artifacts/
-            .cache/host/*/artifacts/ui/
+          # Only the harness's sanitized evidence: the host launcher's raw failure report and server.log
+          # (.cache/host/*/artifacts/ui/) carry unredacted paths and environment details and are never uploaded here.
+          path: artifacts/
           retention-days: 14
           if-no-files-found: ignore
 
