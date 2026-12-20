@@ -7,7 +7,7 @@ Nothing in `harness/` knows a plugin id. A plugin opts in with an optional, dev-
 ## Prerequisites
 
 - Git, Node `>=26` (the pin in `harness/host.json` decides), a Chrome or Chromium (`CHROME_PATH` overrides detection), and the OS libraries Chrome needs.
-- Linux and macOS need the native libraries required by the installed browser and host addons; macOS is not verified. Quote paths containing spaces. Temporary directories must be writable and each worktree needs its own writable local cache. Setup requires network access to fetch the pinned host and dependencies.
+- Linux and macOS need the native libraries required by the installed browser and host addons. Quote paths containing spaces. Temporary directories must be writable and each worktree needs its own writable local cache. Setup requires network access to fetch the pinned host and dependencies.
 - Nothing is installed globally. The host checkout, its `node_modules` and Agent Browser live under `.cache/host/` in this repo.
 
 ## Onboarding on a fresh clone
@@ -128,7 +128,7 @@ Delete `.cache/` (host, re-created by `plugin:setup`) and `artifacts/`. Revert a
 
 | Area | Status |
 | --- | --- |
-| Linux (x64), Node 26, Chrome | Verified (e2e, Agent Browser drive, CI) |
+| macOS (Apple Silicon, `macos-latest`), Node 26, Chrome | Verified in CI (plugin build/typecheck/test/validate and the harness e2e suite); the host verify job is Linux-only |
 | macOS | NOT VERIFIED |
 | Windows | Native Windows unsupported (the host uses POSIX process groups); WSL is Linux but has not been verified. Install Linux Node, Chrome and native libraries inside WSL. |
 | T3 Code, Claude Code with `preview_*` tools | VERIFIED: fixture-mode opened, Increment clicked, counter 0 -> 1 (RPC + backend event), tab closed, instance stopped |
