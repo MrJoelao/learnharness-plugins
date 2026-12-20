@@ -134,8 +134,8 @@ Delete `.cache/` (host, re-created by `plugin:setup`) and `artifacts/`. Revert a
 
 | Area | Status |
 | --- | --- |
-| Linux (`ubuntu-24.04`), Node 26, Chrome | Verified in CI (plugin build/typecheck/test/validate, harness e2e and the host's own verify/e2e jobs) |
-| macOS (Apple Silicon, `macos-latest`), Node 26, Chrome | Verified in CI (plugin build/typecheck/test/validate and the harness e2e suite); the host verify job is Linux-only |
+| Linux (`ubuntu-24.04`), Node 26, Chrome | Verified in CI (plugin build/typecheck/test/validate, harness e2e and the host's own verify job) |
+| macOS (Apple Silicon, `macos-latest`), Node 26, Chrome | Verified in CI (plugin build/typecheck/test/validate and the harness e2e suite); the host verify job (no host e2e) is Linux-only |
 | Windows | Native Windows unsupported (the host uses POSIX process groups); WSL is Linux but has not been verified. Install Linux Node, Chrome and native libraries inside WSL. |
 | T3 Code, Claude Code with `preview_*` tools | VERIFIED: fixture-mode opened, Increment clicked, counter 0 -> 1 (RPC + backend event), tab closed, instance stopped |
 | T3 Code, Codex (gpt-6-luna) | PARTIAL: `preview_*` available, page opened and snapshot taken; interaction not completed |

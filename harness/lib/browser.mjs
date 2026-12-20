@@ -9,6 +9,8 @@ export const VIEWPORT = { width: 1280, height: 800 };
 const NAV_TIMEOUT = 60_000;
 const SETTLE_TIMEOUT = 30_000;
 const CONTENT_TIMEOUT = 15_000;
+/** The host runs `next dev`: the first visit of a route compiles it (minutes on a cold macOS runner). */
+export const COLD_TIMEOUT = 180_000;
 
 export async function launchBrowser(hostDir) {
   const puppeteer = createRequire(path.join(hostDir, "package.json"))("puppeteer-core");
@@ -39,24 +41,29 @@ export async function inAppErrors(page, hostCheck) {
   return hits.map((hit) => hostCheck.describeInAppError(hit, page.url()));
 }
 
-const idle = (page) => page.waitForNetworkIdle({ idleTime: 800, concurrency: 2, timeout: SETTLE_TIMEOUT }).catch(() => undefined);
+const idle = (page, timeout) => page.waitForNetworkIdle({ idleTime: 800, concurrency: 2, timeout }).catch(() => undefined);
 
 /** Navigate to a surface and wait for a ready condition (declared selector, or settled network). */
-export async function openSurface(page, surface, pluginId) {
-  const res = await page.goto(surface.url, { waitUntil: "domcontentloaded", timeout: NAV_TIMEOUT });
-  await idle(page);
+export async function openSurface(page, surface, pluginId, settle = SETTLE_TIMEOUT) {
+  const res = await page.goto(surface.url, { waitUntil: "domcontentloaded", timeout: Math.max(NAV_TIMEOUT, settle) });
+  await idle(page, settle);
   if (surface.kind === "settings") {
     // The host's listener mounts after hydration: re-dispatch until the dialog is there.
     await page.waitForFunction((id) => {
       if (document.querySelector('[role="dialog"]')) return true;
       window.dispatchEvent(new CustomEvent("lh:open-plugin-settings", { detail: id }));
       return false;
-    }, { polling: 500, timeout: SETTLE_TIMEOUT }, pluginId);
-    await idle(page);
+    }, { polling: 500, timeout: settle }, pluginId);
+    await idle(page, settle);
   }
-  if (surface.ready) await page.waitForSelector(surface.ready, { visible: true, timeout: SETTLE_TIMEOUT });
+  if (surface.ready) await page.waitForSelector(surface.ready, { visible: true, timeout: settle });
   await page.evaluate(() => document.fonts?.ready);
   return res;
+}
+
+/** Visit a surface once with the cold-compile budget so the measured visits see a warm host. Failures are left to the real checks. */
+export async function warmUpSurface(page, surface, pluginId) {
+  await openSurface(page, surface, pluginId, COLD_TIMEOUT).catch(() => undefined);
 }
 
 export async function screenshot(page, dir, name) {
