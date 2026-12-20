@@ -6,7 +6,6 @@ import type {
 } from "learnharness-plugin-api";
 import { parseProjectedAgentSnapshot, visibleMessages, type ProjectedAgentSnapshot, type ProjectedToolCall } from "../../core/agent-messages.ts";
 import { shouldShowTyping } from "../../core/assistant-typing.ts";
-import { filterModels } from "../../core/model-search.ts";
 import { assistantContextChipLabel, buildAssistantPrompt, describeAssistantContext, formatContextSource, pickAttachedEpisodes, type TerminalContext } from "../../core/assistant-context.ts";
 import {
   ASSISTANT_PEDAGOGICAL_MODES,
@@ -31,7 +30,13 @@ import { mountLabCheckCards } from "../learning/lab-check-cards.ts";
 import { copyText } from "./clipboard.ts";
 import { mountMessageBody, type MessageBody, type TerminalCommandTarget } from "./message-body.ts";
 import { mountChatHistory } from "./chat-history.ts";
+import { createDictationBar } from "./dictation-bar.ts";
+import { mountModelPicker } from "./model-picker.ts";
+import { mountPendingCommands } from "./pending-commands.ts";
+import { hintUnavailableReason } from "./hint-availability.ts";
+import { createLearningSummary } from "./learning-summary.ts";
 import { mountFailureBlock } from "./failure-block.ts";
+import { createChatActions, errorText } from "./chat-actions.ts";
 import { mountToolStepList, type ToolStepList } from "./tool-steps.ts";
 import { createUserMessage, type UserMessage } from "./user-message.ts";
 
@@ -103,6 +108,7 @@ export interface MountAssistantOptions {
   getActiveDocument: (options?: { light?: boolean }) => ActiveDocumentContext | null;
   getTerminalContext: () => TerminalContext | null;
   getTerminalCommandTarget: () => TerminalCommandTarget | null;
+  openPdfPage: (tabId: string | null, page: number) => boolean;
   initialPreferences?: AssistantPreferences;
   onPreferencesChange?: (preferences: AssistantPreferences) => void;
   onClose?: () => void;
@@ -126,7 +132,7 @@ function createChipChevron(): HTMLSpanElement {
 
 export function mountAssistant(options: MountAssistantOptions): { dispose(): void; getPreferences(): AssistantPreferences; setContextSettings(settings: AssistantContextSettings): void } {
   const {
-    container, ctx, signal, getActiveDocument, getTerminalContext, getTerminalCommandTarget,
+    container, ctx, signal, getActiveDocument, getTerminalContext, getTerminalCommandTarget, openPdfPage,
     initialPreferences, onPreferencesChange, onClose, workspaceId, getTargetContainerId,
     defaultPedagogicalMode, subscribeContextEvents, onHintChange,
   } = options;
@@ -372,6 +378,21 @@ export function mountAssistant(options: MountAssistantOptions): { dispose(): voi
   srAnnouncer.className = "slp-assistant-sr-only";
   srAnnouncer.setAttribute("role", "status");
   root.append(messages, composerHost, srAnnouncer);
+
+  // Messages raised in one pass are read as one, so a later one never replaces an earlier one.
+  let queuedAnnouncements: string[] = [];
+  let announcerToggle = false;
+  function announce(text: string): void {
+    if (queuedAnnouncements.length === 0) queueMicrotask(flushAnnouncements);
+    queuedAnnouncements.push(text);
+  }
+  function flushAnnouncements(): void {
+    const text = `${queuedAnnouncements.join(". ")}.`;
+    queuedAnnouncements = [];
+    // A repeated message needs a changed text to be read again.
+    announcerToggle = !announcerToggle;
+    srAnnouncer.textContent = announcerToggle ? text : `${text}\u00a0`;
+  }
   const historyHost = document.createElement("div");
   historyHost.className = "slp-chat-history-host";
   root.insertBefore(historyHost, messages);
@@ -404,7 +425,6 @@ export function mountAssistant(options: MountAssistantOptions): { dispose(): voi
   let stickToBottom = true;
   let clearArmTimer: ReturnType<typeof setTimeout> | undefined;
   let awaitingToolIds: ReadonlySet<string> = new Set();
-  let lastPendingKey = "";
   let retryDeadEnd = false;
   /** Episodes attached to the last send, so a resend of a stuck-hint prompt keeps them. */
   let lastSentEpisodes: readonly TerminalEpisode[] | undefined;
@@ -418,7 +438,6 @@ export function mountAssistant(options: MountAssistantOptions): { dispose(): voi
   let sessionFailure: ClassifiedFailure | null = null;
   const feedbackTimers = new Set<ReturnType<typeof setTimeout>>();
   const renderedEntries: AssistantEntry[] = [];
-  const pendingActionHandles: Array<ReturnType<PluginFrontendContext["ui"]["mountButton"]>> = [];
   const widgetAc = new AbortController();
   const widgetSignal = AbortSignal.any ? AbortSignal.any([signal, widgetAc.signal]) : signal;
 
@@ -436,6 +455,42 @@ export function mountAssistant(options: MountAssistantOptions): { dispose(): voi
   messages.addEventListener("scroll", () => {
     stickToBottom = messages.scrollHeight - messages.scrollTop - messages.clientHeight < STICK_TO_BOTTOM_PX;
   }, { signal: widgetSignal });
+
+  const { answerTool, resetChat, handleClearChat, startNewChat, editFrom, removeFrom, branchFrom, openSavedChat } = createChatActions({
+    ctx,
+    workspaceId,
+    getTargetContainerId,
+    isBusy: () => busy,
+    isDisposed: () => disposed,
+    getSessionId: () => agentSessionId,
+    hasModel: () => Boolean(modelValue),
+    blockingFailure,
+    rejectSend,
+    hideSendError: () => failureBlock.hideSendError(),
+    applySnapshot,
+    showSession,
+    clearSentEpisodes: () => {
+      lastSentEpisodes = undefined;
+    },
+    send,
+    restoreUnsentDraft,
+    announce: (text) => {
+      srAnnouncer.textContent = text;
+    },
+    focusComposer: () => composerInput.focus(),
+  });
+
+  const pendingCommands = mountPendingCommands({
+    ctx,
+    signal: widgetSignal,
+    container: pendingContainer,
+    hasSession: () => Boolean(agentSessionId),
+    isDisposed: () => disposed,
+    announce: (text) => {
+      srAnnouncer.textContent = text;
+    },
+    answerTool,
+  });
 
   const CLEAR_ARMED_ANNOUNCEMENT = "Conferma con «Cancella chat?» oppure premi Esc per annullare.";
   function setClearArmed(armed: boolean): void {
@@ -472,118 +527,17 @@ export function mountAssistant(options: MountAssistantOptions): { dispose(): voi
     clearButton.focus();
   }, { signal: widgetSignal });
 
-  modelHost.addEventListener("click", () => {
-    if (!catalog || busy || modelHost.getAttribute("aria-disabled") === "true") return;
-    if (modelPopover.hidden) openModelPopover(); else closeModelPopover(true);
-  }, { signal: widgetSignal });
-
-  let modelActive = 0;
-  let modelVisible: ModelCatalogResponse["models"] = [];
-
-  function openModelPopover(): void {
-    modelSearch.value = "";
-    if (modelPopover.parentElement !== document.body) document.body.appendChild(modelPopover);
-    placeModelPopover();
-    modelPopover.hidden = false;
-    modelHost.setAttribute("aria-expanded", "true");
-    renderModelList();
-    modelSearch.focus();
-  }
-
-  function placeModelPopover(): void {
-    const anchor = modelHost.getBoundingClientRect();
-    const margin = 8;
-    const width = Math.min(360, window.innerWidth - margin * 2);
-    const left = Math.min(Math.max(anchor.left, margin), window.innerWidth - width - margin);
-    modelPopover.style.width = `${width}px`;
-    modelPopover.style.left = `${left}px`;
-    modelPopover.style.bottom = `${Math.max(window.innerHeight - anchor.top + 8, margin)}px`;
-    modelPopover.style.maxHeight = `${Math.min(320, Math.max(anchor.top - 16, 160))}px`;
-  }
-
-  function closeModelPopover(restoreFocus = false): void {
-    if (modelPopover.hidden) return;
-    modelPopover.hidden = true;
-    modelHost.setAttribute("aria-expanded", "false");
-    if (restoreFocus) modelHost.focus();
-  }
-
-  function renderModelList(): void {
-    modelVisible = filterModels(catalog?.models ?? [], modelSearch.value);
-    const selectedIndex = modelVisible.findIndex((m) => m.provider === modelValue?.provider && m.id === modelValue?.id);
-    modelActive = modelSearch.value.trim() || selectedIndex < 0 ? 0 : selectedIndex;
-    modelList.replaceChildren();
-    if (modelVisible.length === 0) {
-      const none = document.createElement("div");
-      none.className = "slp-model-empty";
-      none.textContent = "Nessun modello trovato";
-      modelList.appendChild(none);
-      return;
-    }
-    modelVisible.forEach((model, index) => {
-      const option = document.createElement("button");
-      option.type = "button";
-      option.className = "slp-model-option";
-      option.setAttribute("role", "option");
-      option.dataset.index = String(index);
-      const selected = model.provider === modelValue?.provider && model.id === modelValue?.id;
-      option.setAttribute("aria-selected", String(selected));
-      option.dataset.active = String(index === modelActive);
-      const name = document.createElement("span");
-      name.className = "slp-model-option-name";
-      name.textContent = model.name || model.id;
-      const provider = document.createElement("span");
-      provider.className = "slp-model-option-provider";
-      provider.textContent = model.provider;
-      option.append(name, provider);
-      option.addEventListener("pointermove", () => setModelActive(index, false), { signal: widgetSignal });
-      option.addEventListener("click", () => chooseModel(index), { signal: widgetSignal });
-      modelList.appendChild(option);
-    });
-    modelList.querySelector<HTMLElement>('[data-active="true"]')?.scrollIntoView({ block: "nearest" });
-  }
-
-  function setModelActive(index: number, scroll: boolean): void {
-    if (index === modelActive || modelVisible.length === 0) return;
-    modelActive = index;
-    modelList.querySelectorAll<HTMLElement>(".slp-model-option").forEach((el, i) => {
-      el.dataset.active = String(i === index);
-      if (scroll && i === index) el.scrollIntoView({ block: "nearest" });
-    });
-  }
-
-  function chooseModel(index: number): void {
-    const model = modelVisible[index];
-    if (!model) return;
-    closeModelPopover(true);
-    selectModel(model);
-  }
-
-  modelSearch.addEventListener("input", renderModelList, { signal: widgetSignal });
-  modelSearch.addEventListener("keydown", (event) => {
-    const count = modelVisible.length;
-    if (event.key === "ArrowDown" && count) {
-      event.preventDefault();
-      setModelActive((modelActive + 1) % count, true);
-    } else if (event.key === "ArrowUp" && count) {
-      event.preventDefault();
-      setModelActive((modelActive - 1 + count) % count, true);
-    } else if (event.key === "Enter") {
-      event.preventDefault();
-      chooseModel(modelActive);
-    } else if (event.key === "Escape") {
-      event.preventDefault();
-      event.stopPropagation();
-      closeModelPopover(true);
-    }
-  }, { signal: widgetSignal });
-  window.addEventListener("resize", () => { if (!modelPopover.hidden) placeModelPopover(); }, { signal: widgetSignal });
-  document.addEventListener("pointerdown", (event) => {
-    if (modelPopover.hidden) return;
-    const target = event.target as Node | null;
-    if (target && (modelPopover.contains(target) || modelHost.contains(target))) return;
-    closeModelPopover();
-  }, { capture: true, signal: widgetSignal });
+  const modelPicker = mountModelPicker({
+    host: modelHost,
+    popover: modelPopover,
+    search: modelSearch,
+    list: modelList,
+    signal: widgetSignal,
+    getCatalog: () => catalog,
+    getSelected: () => modelValue,
+    isBusy: () => busy,
+    onChoose: selectModel,
+  });
 
   thinkingHost.addEventListener("click", () => {
     if (!catalog || busy || !isReasoningModel()) return;
@@ -603,11 +557,6 @@ export function mountAssistant(options: MountAssistantOptions): { dispose(): voi
       })),
     }, { signal: widgetSignal });
   }, { signal: widgetSignal });
-
-  function openModelPicker(): void {
-    if (modelHost.getAttribute("aria-disabled") === "true") return;
-    modelHost.click();
-  }
 
   modeHost.addEventListener("click", () => {
     if (busy || modeHost.getAttribute("aria-disabled") === "true") return;
@@ -681,7 +630,7 @@ export function mountAssistant(options: MountAssistantOptions): { dispose(): voi
       historyButton.classList.toggle("is-open", open);
       if (open) {
         setContextOpen(false);
-        closeModelPopover(false);
+        modelPicker.close();
       } else {
         composerInput.focus();
       }
@@ -722,7 +671,7 @@ export function mountAssistant(options: MountAssistantOptions): { dispose(): voi
     sendErrorHost: sendErrorLine,
     bannerHost: blockingBanner,
     onRetryTurn: retryLast,
-    onChangeModel: openModelPicker,
+    onChangeModel: modelPicker.open,
     onRetryBlocking: (failure) => {
       if (failure.kind === "catalog-unavailable" || failure.kind === "no-model") loadCatalog();
       else initSession();
@@ -732,83 +681,18 @@ export function mountAssistant(options: MountAssistantOptions): { dispose(): voi
   let dictationActive = false;
   let dictationStopping = false;
   let lastDictationError: string | null = null;
-  const METER_CELLS = 48;
-  const METER_TICK_MS = 60;
-  let meterLevels: number[] = new Array(METER_CELLS).fill(0);
-  let meterCells: HTMLSpanElement[] = [];
-  let meterTimer: ReturnType<typeof setInterval> | undefined;
-  let meterResize: ResizeObserver | undefined;
-  const fitMeter = () => {
-    const count = Math.max(8, Math.min(METER_CELLS, Math.floor(dictationMeter.clientWidth / 4)));
-    if (count === meterCells.length) return;
-    meterCells = Array.from({ length: count }, (_, i) => {
-      const cell = document.createElement("span");
-      cell.style.setProperty("--i", String(i));
-      return cell;
-    });
-    dictationMeter.replaceChildren(...meterCells);
-    paintMeter();
-  };
-  const paintMeter = () => {
-    const visible = meterLevels.slice(-meterCells.length);
-    meterCells.forEach((cell, i) => { cell.style.height = `${2 + Math.round((visible[i] ?? 0) * 14)}px`; });
-  };
-  const rmsToMeter = (rms: number) => {
-    if (!(rms > 0)) return 0;
-    return Math.max(0, Math.min(1, (20 * Math.log10(rms) + 50) / 40));
-  };
-  const startMicMeter = () => {
-    if (meterTimer) return;
-    meterLevels = new Array(METER_CELLS).fill(0);
-    meterResize = new ResizeObserver(fitMeter);
-    meterResize.observe(dictationMeter);
-    fitMeter();
-    meterTimer = setInterval(() => {
-      meterLevels = [...meterLevels.slice(1), rmsToMeter(dictationHandle.getLevel?.() ?? 0)];
-      paintMeter();
-    }, METER_TICK_MS);
-  };
-  const stopMicMeter = () => {
-    clearInterval(meterTimer);
-    meterTimer = undefined;
-    meterResize?.disconnect();
-    meterResize = undefined;
-  };
-  const DICTATION_BAR_EXIT_MS = 160;
   const composerPlaceholder = composerInput.placeholder;
-  let dictationBarShown = false;
-  let dictationBarExitTimer: ReturnType<typeof setTimeout> | undefined;
-  const setDictationBar = (show: boolean) => {
-    if (show === dictationBarShown) return;
-    dictationBarShown = show;
-    clearTimeout(dictationBarExitTimer);
-    if (show) {
-      dictationBar.classList.remove("is-leaving");
-      dictationBar.hidden = false;
-      composerHost.classList.add("is-dictating");
-      startMicMeter();
-      return;
-    }
-    stopMicMeter();
-    dictationBar.classList.add("is-leaving");
-    const reduceMotion = window.matchMedia("(prefers-reduced-motion: reduce)").matches;
-    dictationBarExitTimer = setTimeout(() => {
-      dictationBar.hidden = true;
-      dictationBar.classList.remove("is-leaving");
-      composerHost.classList.remove("is-dictating");
-      meterCells = [];
-      dictationMeter.replaceChildren();
-    }, reduceMotion ? 0 : DICTATION_BAR_EXIT_MS);
-  };
+  const dictationBarView = createDictationBar(
+    { bar: dictationBar, meter: dictationMeter, composerHost },
+    () => dictationHandle.getLevel?.() ?? 0,
+  );
+  const setDictationBar = dictationBarView.setShown;
   const stopDictation = () => {
     if (!dictationActive || dictationStopping) return;
     setDictationBar(false);
     dictationHandle.toggle();
   };
-  widgetSignal.addEventListener("abort", () => {
-    stopMicMeter();
-    clearTimeout(dictationBarExitTimer);
-  }, { once: true });
+  widgetSignal.addEventListener("abort", dictationBarView.dispose, { once: true });
   const dictationHandle = ctx.ui.mountDictation(dictationHost, {
     onTranscript(text) {
       draft = `${draft}${draft && !draft.endsWith(" ") ? " " : ""}${text}`;
@@ -948,10 +832,6 @@ export function mountAssistant(options: MountAssistantOptions): { dispose(): voi
     });
   }
 
-  function errorText(error: unknown): string {
-    return error instanceof Error ? error.message : String(error);
-  }
-
   function blockingFailure(): ClassifiedFailure | null {
     return catalogFailure ?? sessionFailure;
   }
@@ -1044,6 +924,12 @@ export function mountAssistant(options: MountAssistantOptions): { dispose(): voi
         ctx,
         signal: widgetSignal,
         revealLabCheck: (toolCallId) => labChecks?.reveal(toolCallId),
+        openPdfPage: (tabId, page) => {
+          const opened = openPdfPage(tabId, page);
+          if (opened && fullscreenPortal?.isFullscreen()) fullscreenPortal.setFullscreen(false);
+          return opened;
+        },
+        announce,
       }),
       copyButton,
       branchButton,
@@ -1098,7 +984,7 @@ export function mountAssistant(options: MountAssistantOptions): { dispose(): voi
     waitingForInput = snapshot.status === "waiting" && snapshot.pendingCommands.length > 0;
     awaitingToolIds = new Set(snapshot.pendingCommands.map((item) => item.toolCallId));
     if (snapshot.status === "idle") {
-      scheduleLearningRefresh();
+      learning.refresh(5_000);
       refreshContextPreview();
     }
     dictationButton.setAttribute("aria-disabled", String(busy));
@@ -1170,7 +1056,7 @@ export function mountAssistant(options: MountAssistantOptions): { dispose(): voi
       }
     }
 
-    renderPendingCommands(snapshot.pendingCommands);
+    pendingCommands.render(snapshot.pendingCommands);
     syncFailure(snapshot, previousStatus);
 
     const hasContent = nextMessages.length > 0 || snapshot.pendingCommands.length > 0;
@@ -1185,7 +1071,7 @@ export function mountAssistant(options: MountAssistantOptions): { dispose(): voi
     labChecks?.sync();
     syncTyping();
     if (stickToBottom) messages.scrollTop = messages.scrollHeight;
-    if (wasBusy && !busy && snapshot.status === "idle") srAnnouncer.textContent = "Risposta completata.";
+    if (wasBusy && !busy && snapshot.status === "idle") announce("Risposta completata");
   }
 
   function syncTyping(): void {
@@ -1209,235 +1095,15 @@ export function mountAssistant(options: MountAssistantOptions): { dispose(): voi
     srAnnouncer.textContent = "Esito inserito nel messaggio: premi Invio per inviarlo all’assistente.";
   }
 
-  function renderPendingCommands(pending: ProjectedAgentSnapshot["pendingCommands"]): void {
-    const key = JSON.stringify(pending);
-    if (key === lastPendingKey) return;
-    lastPendingKey = key;
-    for (const handle of pendingActionHandles.splice(0)) handle.dispose();
-    pendingContainer.innerHTML = "";
-
-    for (const item of pending) {
-      const card = document.createElement("div");
-      card.className = "slp-assistant-pending-card";
-
-      const title = document.createElement("div");
-      title.className = "slp-assistant-pending-title";
-      title.textContent = "Conferma esecuzione comando";
-
-      const code = document.createElement("code");
-      code.className = "slp-assistant-pending-code";
-      code.textContent = item.command || "(comando vuoto)";
-
-      card.append(title, code);
-      if (item.reason) {
-        const reason = document.createElement("p");
-        reason.className = "slp-assistant-pending-reason";
-        reason.textContent = item.reason;
-        card.appendChild(reason);
-      }
-
-      const actions = document.createElement("div");
-      actions.className = "slp-assistant-pending-actions lh-no-drag";
-      card.appendChild(actions);
-      pendingContainer.appendChild(card);
-
-      let settled = false;
-      let approveHandle: ReturnType<PluginFrontendContext["ui"]["mountButton"]>;
-      let rejectHandle: ReturnType<PluginFrontendContext["ui"]["mountButton"]>;
-
-      const submitDecision = async (approved: boolean) => {
-        if (settled || !agentSessionId) return;
-        settled = true;
-        approveHandle.update({ disabled: true });
-        rejectHandle.update({ disabled: true });
-        srAnnouncer.textContent = approved ? "Esecuzione comando in corso…" : "Comando rifiutato.";
-        const ok = await answerTool(item.toolCallId, approved);
-        if (!ok && !disposed) {
-          settled = false;
-          approveHandle.update({ disabled: false });
-          rejectHandle.update({ disabled: false });
-        }
-      };
-
-      approveHandle = ctx.ui.mountButton(actions, {
-        label: "Esegui",
-        variant: "default",
-        size: "xs",
-        onClick: () => void submitDecision(true),
-      }, { signal: widgetSignal });
-
-      rejectHandle = ctx.ui.mountButton(actions, {
-        label: "Rifiuta",
-        variant: "outline",
-        size: "xs",
-        onClick: () => void submitDecision(false),
-      }, { signal: widgetSignal });
-
-      pendingActionHandles.push(approveHandle, rejectHandle);
-    }
-  }
-
-  /** Resolves true when the answer went through; false leaves the confirmation buttons to come back. */
-  async function answerTool(toolCallId: string, approved: boolean): Promise<boolean> {
-    if (!agentSessionId) {
-      rejectSend("Sessione assistente non disponibile.");
-      return false;
-    }
-    try {
-      const result = await ctx.call<{ ok: boolean; error?: string; snapshot?: ProjectedAgentSnapshot }>(
-        "ai-agent-answer",
-        {
-          sessionId: agentSessionId,
-          toolCallId,
-          approved,
-          requestId: crypto.randomUUID(),
-          containerId: getTargetContainerId?.(),
-          workspaceId,
-        },
-      );
-      if (disposed) return false;
-      if (result.ok && result.snapshot) {
-        failureBlock.hideSendError();
-        applySnapshot(result.snapshot);
-        return true;
-      }
-      rejectSend(result.ok ? "Risposta dell’assistente non valida." : result.error || "Impossibile inviare la risposta.");
-      return false;
-    } catch (error) {
-      if (!disposed) rejectSend(errorText(error));
-      return false;
-    }
-  }
-
   function showSession(snapshot: ProjectedAgentSnapshot): void {
     agentSessionId = snapshot.sessionId;
     publishPreferences();
     for (const entry of renderedEntries.splice(0)) disposeEntry(entry);
-    lastPendingKey = "";
+    pendingCommands.reset();
     lastSentEpisodes = undefined;
     stickToBottom = true;
     failureBlock.hideSendError();
     applySnapshot(snapshot);
-  }
-
-  /** Start an empty chat; with discard the current one is deleted instead of kept in the history. */
-  async function resetChat(discard: boolean): Promise<string | null> {
-    if (busy) return "Attendi la fine della risposta.";
-    const fallback = discard ? "Impossibile cancellare la chat." : "Impossibile creare una nuova chat.";
-    try {
-      const result = await ctx.call<{ ok: boolean; error?: string; snapshot?: ProjectedAgentSnapshot }>("ai-agent-reset", {
-        sessionId: agentSessionId,
-        discard,
-      });
-      if (disposed) return null;
-      if (result.ok && result.snapshot) {
-        showSession(result.snapshot);
-        return null;
-      }
-      return result.error || fallback;
-    } catch (error) {
-      return errorText(error) || fallback;
-    }
-  }
-
-  async function handleClearChat(): Promise<void> {
-    const error = await resetChat(true);
-    if (error && !disposed) rejectSend(error);
-  }
-
-  async function startNewChat(): Promise<void> {
-    const error = await resetChat(false);
-    if (disposed) return;
-    if (error) {
-      rejectSend(error);
-      return;
-    }
-    srAnnouncer.textContent = "Nuova chat.";
-    composerInput.focus();
-  }
-
-  type CutResult = { ok: boolean; error?: string; snapshot?: ProjectedAgentSnapshot };
-
-  /** Cut the history right before a user message; the view follows the shorter chat. */
-  async function rewindTo(entry: AssistantEntry): Promise<string | null> {
-    if (busy) return "Attendi la fine della risposta.";
-    if (!agentSessionId || entry.historyStart === undefined) return "Questo messaggio non si può più modificare.";
-    try {
-      const result = await ctx.call<CutResult>("ai-agent-rewind", { sessionId: agentSessionId, messageCount: entry.historyStart });
-      if (disposed) return null;
-      if (!result.ok || !result.snapshot) return result.error || "Impossibile modificare la chat.";
-      lastSentEpisodes = undefined;
-      failureBlock.hideSendError();
-      applySnapshot(result.snapshot);
-      return null;
-    } catch (error) {
-      return errorText(error) || "Impossibile modificare la chat.";
-    }
-  }
-
-  async function editFrom(entry: AssistantEntry, text: string): Promise<string | null> {
-    if (!modelValue) return "Seleziona prima un modello AI.";
-    const blocked = blockingFailure();
-    if (blocked) return blocked.title;
-    const error = await rewindTo(entry);
-    if (error || disposed) return error;
-    const sent = await send({ override: text });
-    // The message was already cut from the chat: whatever the agent did not take goes back to the composer.
-    if (!sent && !disposed) {
-      restoreUnsentDraft(text);
-      composerInput.focus();
-    }
-    return null;
-  }
-
-  async function removeFrom(entry: AssistantEntry): Promise<string | null> {
-    const error = await rewindTo(entry);
-    if (disposed) return null;
-    if (error) {
-      rejectSend(error, "Messaggio non eliminato");
-      return error;
-    }
-    srAnnouncer.textContent = "Messaggio eliminato.";
-    composerInput.focus();
-    return null;
-  }
-
-  async function branchFrom(entry: AssistantEntry): Promise<void> {
-    const button = entry.branchButton;
-    if (!button || button.getAttribute("aria-disabled") === "true" || !agentSessionId || entry.historyEnd === undefined) return;
-    button.setAttribute("aria-disabled", "true");
-    try {
-      const result = await ctx.call<CutResult>("ai-agent-branch", { sessionId: agentSessionId, messageCount: entry.historyEnd });
-      if (disposed) return;
-      if (!result.ok || !result.snapshot) {
-        button.setAttribute("aria-disabled", "false");
-        rejectSend(result.error || "Impossibile diramare la chat.");
-        return;
-      }
-      showSession(result.snapshot);
-      srAnnouncer.textContent = "Chat diramata: stai scrivendo nella nuova chat.";
-      composerInput.focus();
-    } catch (error) {
-      if (disposed) return;
-      button.setAttribute("aria-disabled", "false");
-      rejectSend(errorText(error) || "Impossibile diramare la chat.");
-    }
-  }
-
-  async function openSavedChat(id: string): Promise<string | null> {
-    if (busy) return "Attendi la fine della risposta.";
-    try {
-      const result = await ctx.call<{ ok: boolean; error?: string; snapshot?: ProjectedAgentSnapshot }>("ai-agent-open", {
-        sessionId: id,
-        previousSessionId: agentSessionId,
-      });
-      if (disposed) return null;
-      if (!result.ok || !result.snapshot) return result.error || "Impossibile aprire la chat.";
-      showSession(result.snapshot);
-      return null;
-    } catch (error) {
-      return errorText(error) || "Impossibile aprire la chat.";
-    }
   }
 
   function getPreferences(): AssistantPreferences {
@@ -1453,43 +1119,21 @@ export function mountAssistant(options: MountAssistantOptions): { dispose(): voi
   function setContextSettings(settings: AssistantContextSettings): void {
     contextSettings = { ...settings, pedagogicalMode: resolvePedagogicalMode(workspaceMode, settings.pedagogicalMode) };
     syncModelControls();
-    refreshLearning(0);
+    learning.refresh(0);
     refreshContextPreview();
     refreshHint();
   }
 
-  let learningSummary: { text: string; sourceLabel: string; items: string[] } | undefined;
-  let learningFetchedAt = 0;
-  let learningFetching = false;
-  /** Bumped on a profile reset so a fetch that started before it cannot write its stale summary back. */
-  let learningEpoch = 0;
-  function refreshLearning(minAgeMs: number): void {
-    if (workspaceId === undefined || contextSettings.includeLearning === false || learningFetching) return;
-    if (Date.now() - learningFetchedAt < minAgeMs) return;
-    learningFetching = true;
-    const epoch = learningEpoch;
-    void ctx.call<Reply<{ text: string; sourceLabel: string; items: string[] }>>("learning-get-summary", { workspaceId })
-      .then((result) => {
-        if (epoch !== learningEpoch) return;
-        learningSummary = result.ok ? { text: result.text, sourceLabel: result.sourceLabel, items: result.items } : undefined;
-      })
-      .catch(() => { if (epoch === learningEpoch) learningSummary = undefined; })
-      .finally(() => {
-        learningFetching = false;
-        learningFetchedAt = Date.now();
-        if (disposed) return;
-        if (epoch !== learningEpoch) refreshLearning(0);
-        refreshContextPreview();
-      });
-  }
-  function scheduleLearningRefresh(): void {
-    refreshLearning(5_000);
-  }
+  const learning = createLearningSummary({
+    ctx,
+    workspaceId,
+    isEnabled: () => contextSettings.includeLearning !== false,
+    isDisposed: () => disposed,
+    onSettled: () => refreshContextPreview(),
+  });
   const unsubscribeLearningReset = ctx.onNotification((event) => {
     if (event.topic !== "learning-profile-reset" || disposed) return;
-    learningEpoch += 1;
-    learningSummary = undefined;
-    refreshLearning(0);
+    learning.reset();
     refreshContextPreview();
   });
 
@@ -1544,7 +1188,7 @@ export function mountAssistant(options: MountAssistantOptions): { dispose(): voi
       includePdf: contextSettings.includePdf,
       includeTerminal: contextSettings.includeTerminal,
       ...(contextSettings.includeLearning === undefined ? {} : { includeLearning: contextSettings.includeLearning }),
-      ...(learningSummary ? { learning: learningSummary } : {}),
+      ...(learning.current() ? { learning: learning.current() } : {}),
       document: active?.kind === "text" ? { name: active.name, content: active.content, dirty: active.dirty } : undefined,
       pdf: pdfContext ? {
         name: pdfContext.name,
@@ -1629,7 +1273,7 @@ export function mountAssistant(options: MountAssistantOptions): { dispose(): voi
 
   async function dispatch(request: {
     userMessage: string;
-    pdfContext: { tabId?: string; name?: string } | null;
+    pdfContext: { tabId?: string; name?: string; totalPages?: number } | null;
     unsentDraft: string | undefined;
     resume: boolean;
   }): Promise<boolean> {
@@ -1669,6 +1313,7 @@ export function mountAssistant(options: MountAssistantOptions): { dispose(): voi
         workspaceId,
         activePdfTabId: pdfContext?.tabId,
         activePdfName: pdfContext?.name,
+        activePdfTotalPages: pdfContext?.totalPages,
         containerId: getTargetContainerId?.(),
         pedagogicalMode: contextSettings.pedagogicalMode,
       });
@@ -1830,24 +1475,23 @@ export function mountAssistant(options: MountAssistantOptions): { dispose(): voi
       entry.body?.dispose();
       entry.toolList?.dispose();
     }
-    for (const handle of pendingActionHandles) handle.dispose();
+    pendingCommands.dispose();
     root.remove();
   }
 
   const observer = createTerminalObserver();
   let activeSignal: StuckSignal | null = null;
 
-  function hintUnavailableReason(): string | null {
-    if (busy || waitingForInput) return "Disponibile quando l’assistente ha finito";
-    const blocked = blockingFailure();
-    if (blocked) return blocked.title;
-    if (!modelValue) return "Seleziona un modello per chiedere un indizio";
-    if (!agentSessionId) return "Assistente non ancora pronto";
-    return null;
-  }
+  const hintUnavailableNow = (): string | null => hintUnavailableReason({
+    busy,
+    waitingForInput,
+    blockingFailure: blockingFailure(),
+    hasModel: Boolean(modelValue),
+    hasSession: Boolean(agentSessionId),
+  });
 
   function syncHintAvailability(): void {
-    const unavailable = hintUnavailableReason();
+    const unavailable = hintUnavailableNow();
     hintSend.setAttribute("aria-disabled", String(unavailable !== null));
     hintSend.title = unavailable ?? hintReason.textContent;
   }
@@ -1879,7 +1523,7 @@ export function mountAssistant(options: MountAssistantOptions): { dispose(): voi
   }
 
   hintSend.addEventListener("click", () => {
-    if (!activeSignal || hintUnavailableReason() !== null) return;
+    if (!activeSignal || hintUnavailableNow() !== null) return;
     const { key, episodeId } = activeSignal;
     const { prompt } = formatStuckHint(activeSignal);
     const attachedEpisodes = pickAttachedEpisodes(getTerminalContext()?.episodes ?? [], episodeId);
@@ -1895,7 +1539,7 @@ export function mountAssistant(options: MountAssistantOptions): { dispose(): voi
   }, { signal });
 
   const refreshPanel = () => {
-    refreshLearning(15_000);
+    learning.refresh(15_000);
     refreshContextPreview();
     refreshHint();
   };
