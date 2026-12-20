@@ -156,6 +156,8 @@ await main(async () => {
     const visualOn = Boolean(report.visual);
     // First viewport = primary: both themes, a11y, keyboard, dialog focus. Others: dark only, layout and screenshot.
     const runs = testable.length ? viewports.flatMap((vp, i) => (i === 0 ? ["dark", "light"] : ["dark"]).map((theme) => ({ vp, theme, primary: i === 0 }))) : [];
+    // Warm-up mounts each surface once before any measured visit, so first-run plugin state is consumed here;
+    // a surface that never renders costs up to the warm-up budget extra, and still fails in its measured visits.
     for (const surface of testable) {
       const page = await browser.newPage();
       await warmUpSurface(page, surface, plugin.id);
