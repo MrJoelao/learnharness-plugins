@@ -20,7 +20,7 @@ import {
   type AssistantContextSettings,
 } from "../core/assistant-settings.ts";
 import { redactSensitiveText } from "../core/redact.ts";
-import { clampPageSpec } from "../core/tool-artifacts.ts";
+import { clampPageSpec, type PageSpecResult } from "../core/tool-artifacts.ts";
 import {
   createEnvironmentCache,
   ENV_PROBE_COMMAND,
@@ -186,6 +186,19 @@ async function activePdfFileProblem(pdfPath: string): Promise<AssistantToolResul
   }
 }
 
+function pageSpecProblem(
+  spec: Exclude<PageSpecResult, { kind: "ok" }>,
+  requested: string,
+  totalPages: number | undefined,
+): AssistantToolResult {
+  return textResult(
+    spec.kind === "invalid"
+      ? `Unrecognised page spec '${spec.part}'; use e.g. 3, 5-7.`
+      : `Pages ${requested} are outside this PDF (${totalPages ?? "?"} pages).`,
+    true,
+  );
+}
+
 async function readPdfPages(
   ctx: PluginBackendContext,
   pdfPath: string,
@@ -194,8 +207,9 @@ async function readPdfPages(
   totalPages: number | undefined,
   signal: AbortSignal | undefined,
 ): Promise<AssistantToolResult> {
-  const pages = clampPageSpec(requestedPages, totalPages);
-  if (!pages) return textResult(`Pages ${requestedPages} are outside this PDF (${totalPages ?? "?"} pages).`);
+  const spec = clampPageSpec(requestedPages, totalPages);
+  if (spec.kind !== "ok") return pageSpecProblem(spec, requestedPages, totalPages);
+  const pages = spec.pages;
   try {
     const clipped = clipPdfText(await ctx.documents.extractPdfText(pdfPath, { pages, signal }));
     return textResult(clipped ? `${pdfHeader(pages, tabId)}${clipped}` : `No extractable text found on pages ${pages}.`);
@@ -221,8 +235,10 @@ async function askPdfQuestion(
   } catch (error) {
     // Fallback to text extraction if vision subagent is unavailable
     try {
-      const fallbackPages = clampPageSpec(pages ?? "1-5", totalPages);
-      if (!fallbackPages) return textResult(`Pages ${pages} are outside this PDF (${totalPages ?? "?"} pages).`, true);
+      const requested = pages ?? "1-5";
+      const spec = clampPageSpec(requested, totalPages);
+      if (spec.kind !== "ok") return pageSpecProblem(spec, requested, totalPages);
+      const fallbackPages = spec.pages;
       const clipped = clipPdfText(await ctx.documents.extractPdfText(pdfPath, { pages: fallbackPages, signal }));
       return textResult(
         `${pdfHeader(fallbackPages, tabId)}[Fallback text extraction — vision PDF reader unavailable: ${errorMessage(error)}]\n\n${clipped}`,

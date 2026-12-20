@@ -30,19 +30,24 @@ export function parsePageList(pages: string): { numbers: number[]; more: number 
   return { numbers: all.slice(0, MAX_PAGE_CHIPS), more: Math.max(0, all.length - MAX_PAGE_CHIPS) };
 }
 
-/** Keeps only the part of a page spec («18-22», «2, 9») that exists in a PDF of `total` pages; "" when none does. Without a known total the spec is returned as is. */
-export function clampPageSpec(spec: string, total: number | undefined): string {
-  if (total === undefined) return spec.trim();
+export type PageSpecResult =
+  | { kind: "ok"; pages: string }
+  | { kind: "outside" }
+  | { kind: "invalid"; part: string };
+
+/** Keeps only the part of a page spec («18-22», «2, 9») that exists in a PDF of `total` pages. Any part that is not a page or range (or is reversed or zero) makes the whole spec `invalid`, so nothing is read silently. Syntax is checked the same way whether or not `total` is known. */
+export function clampPageSpec(spec: string, total: number | undefined): PageSpecResult {
   const kept: string[] = [];
   for (const part of spec.split(",")) {
     const match = /^\s*(\d+)\s*(?:[-–]\s*(\d+))?\s*$/.exec(part);
-    if (!match) continue;
-    const from = Number(match[1]);
-    const to = Math.min(match[2] === undefined ? from : Number(match[2]), total);
-    if (from < 1 || from > to) continue;
+    const from = match ? Number(match[1]) : 0;
+    const rawTo = match ? (match[2] === undefined ? from : Number(match[2])) : 0;
+    if (!match || from < 1 || from > rawTo) return { kind: "invalid", part: part.trim() };
+    const to = Math.min(rawTo, total ?? rawTo);
+    if (from > to) continue;
     kept.push(from === to ? String(from) : `${from}-${to}`);
   }
-  return kept.join(", ");
+  return kept.length ? { kind: "ok", pages: kept.join(", ") } : { kind: "outside" };
 }
 
 /** http(s) only, no embedded credentials, nothing the redactor would alter. */

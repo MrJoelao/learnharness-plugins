@@ -205,8 +205,18 @@ test("parsePageList property: terminates, sorted unique positive safe integers w
 });
 
 test("a page spec is cut to the pages the PDF has", () => {
-  assert.equal(clampPageSpec("18-22", 20), "18-20");
-  assert.equal(clampPageSpec("2, 9, 25, 30-40", 20), "2, 9");
-  assert.equal(clampPageSpec("21", 20), "");
-  assert.equal(clampPageSpec("18-22", undefined), "18-22");
+  assert.deepEqual(clampPageSpec("18-22", 20), { kind: "ok", pages: "18-20" });
+  assert.deepEqual(clampPageSpec("2, 9, 25, 30-40", 20), { kind: "ok", pages: "2, 9" });
+  assert.deepEqual(clampPageSpec("21", 20), { kind: "outside" });
+  assert.deepEqual(clampPageSpec("18-22", undefined), { kind: "ok", pages: "18-22" });
+});
+
+test("an unparsable page spec is reported, never silently narrowed", () => {
+  for (const total of [12, undefined]) {
+    assert.deepEqual(clampPageSpec("all", total), { kind: "invalid", part: "all" });
+    assert.deepEqual(clampPageSpec("5-", total), { kind: "invalid", part: "5-" });
+    assert.deepEqual(clampPageSpec("9-5", total), { kind: "invalid", part: "9-5" });
+    assert.deepEqual(clampPageSpec("p. 3", total), { kind: "invalid", part: "p. 3" });
+    assert.deepEqual(clampPageSpec("2, 7-", total), { kind: "invalid", part: "7-" });
+  }
 });
