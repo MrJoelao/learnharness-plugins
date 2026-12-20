@@ -1,0 +1,10 @@
+{
+  "apiVersion": 1,
+  "id": "fixture-hidden-view",
+  "name": "Fixture Hidden View",
+  "version": "0.0.0",
+  "minAppVersion": "0.7.0",
+  "description": "Framework fixture for the plugin dev harness: a view whose mount renders only hidden content; test:ui must fail.",
+  "main": "main.js",
+  "styles": "styles.css"
+}

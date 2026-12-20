@@ -16,13 +16,13 @@ import fs from "node:fs";
 import os from "node:os";
 import path from "node:path";
 import { parseArgs } from "node:util";
-import { spawn } from "node:child_process";
 import { inAppErrors, launchBrowser, openSurface, pluginContent, screenshot, setTheme, watchPage } from "./lib/browser.mjs";
 import { hostModule, repoRoot } from "./lib/host.mjs";
 import { HostError, requireHost, restartInstance, startInstance, stopInstance } from "./lib/launcher.mjs";
 import { ensureFree } from "./lib/lifecycle.mjs";
 import { devPath, ExitError, main, preparePlugin } from "./lib/plugin.mjs";
 import { childEnv, EXIT, sanitizeEvidence } from "./lib/preview-pure.mjs";
+import { parseTestSummary, spawnOwned } from "./lib/test-process.mjs";
 import { loadScenario, prepareSession, runHook, runTeardown } from "./lib/scenario.mjs";
 import { checkAccessibility, checkLayout, escapeCloses, focusInDialog, keyboardInPlugin, visualCompare } from "./lib/ui-checks.mjs";
 import { describeFinding, resolveViewports } from "./lib/uicheck-pure.mjs";
@@ -88,7 +88,7 @@ await main(async () => {
   let browser = null;
   let previewDir = null;
   let starting = null;
-  const testRun = { child: null, exited: null, timedOut: false };
+  const testRun = { run: null, timedOut: false };
   let finalizing = null;
   const finalize = () => (finalizing ??= (async () => {
     try {
@@ -240,14 +240,9 @@ function testsTimeoutMs() {
   return Number(process.env.LH_HARNESS_TESTS_TIMEOUT_MS) > 0 ? Number(process.env.LH_HARNESS_TESTS_TIMEOUT_MS) : 600_000;
 }
 
-/** Kill the plugin-test process group we spawned and wait for it. */
-async function stopTestChild({ child, exited }) {
-  if (!child || child.exitCode !== null || child.signalCode) return;
-  const kill = (sig) => { try { process.kill(-child.pid, sig); } catch { /* already gone */ } };
-  kill("SIGTERM");
-  const timer = setTimeout(() => kill("SIGKILL"), 5000);
-  await exited;
-  clearTimeout(timer);
+/** Stop the plugin-test process group we spawned (signalled even when the leader already exited) and wait for it. */
+async function stopTestChild({ run }) {
+  await run?.stop();
 }
 
 async function runPluginTests({ harness, plugin, host, launch, previewJson, evidenceDir, report, check, clean, testRun, scenario }) {
@@ -275,16 +270,14 @@ async function runPluginTests({ harness, plugin, host, launch, previewJson, evid
     LH_TESTKIT: path.join(repoRoot, "harness", "testkit.mjs"),
   };
   let out = "";
-  const child = spawn(process.execPath, ["--test", "--test-concurrency=1", ...files], { cwd: plugin.dir, env, stdio: ["ignore", "pipe", "pipe"], detached: true });
-  for (const stream of [child.stdout, child.stderr]) stream.on("data", (c) => { out += c; process.stderr.write(c); });
-  testRun.child = child;
-  testRun.exited = new Promise((resolve) => child.on("close", (c) => resolve(c ?? 1)));
+  testRun.run = spawnOwned(process.execPath, ["--test", "--test-concurrency=1", ...files], { cwd: plugin.dir, env, onData: (c) => { out += c; process.stderr.write(c); } });
   const limit = testsTimeoutMs();
   const timer = setTimeout(() => { testRun.timedOut = true; stopTestChild(testRun); }, limit);
-  const code = await testRun.exited;
+  const code = await testRun.run.result;
   clearTimeout(timer);
   fs.writeFileSync(path.join(evidenceDir, "tests.log"), clean(out));
   report.tests.exitCode = code;
-  const executed = Number(/^ℹ tests (\d+)/m.exec(out)?.[1] ?? 0);
-  check("plugin-tests", null, null, code === 0 && executed > 0 && !testRun.timedOut, testRun.timedOut ? `plugin tests timed out after ${limit / 1000}s and were killed (LH_HARNESS_TESTS_TIMEOUT_MS)` : `node --test exited ${code}, ${executed} test(s) executed; see tests.log`);
+  const { pass, skipped: skippedCount, todo, tests } = parseTestSummary(out);
+  const counts = `${tests} test(s): ${pass} passed, ${skippedCount} skipped, ${todo} todo`;
+  check("plugin-tests", null, null, code === 0 && pass > 0 && !testRun.timedOut, testRun.timedOut ? `plugin tests timed out after ${limit / 1000}s and were killed (LH_HARNESS_TESTS_TIMEOUT_MS)` : `node --test exited ${code}, ${counts}${code === 0 && pass === 0 ? " (at least one test must pass)" : ""}; see tests.log`);
 }

@@ -54,7 +54,7 @@ export async function openSurface(page, surface, pluginId) {
     }, { polling: 500, timeout: SETTLE_TIMEOUT }, pluginId);
     await idle(page);
   }
-  if (surface.ready) await page.waitForSelector(surface.ready, { timeout: SETTLE_TIMEOUT });
+  if (surface.ready) await page.waitForSelector(surface.ready, { visible: true, timeout: SETTLE_TIMEOUT });
   await page.evaluate(() => document.fonts?.ready);
   return res;
 }
@@ -78,22 +78,32 @@ export async function screenshot(page, dir, name) {
  * without `ready` cannot be proven.
  */
 export async function pluginContent(page, surface, pluginName) {
-  if (surface.ready) return { status: "PASS", detail: `declared ready selector present: ${surface.ready}` };
+  if (surface.ready) return { status: "PASS", detail: `declared ready selector visible: ${surface.ready}` };
   const probe = {
     mode: () => {
       const el = document.querySelector('[data-testid="workspace-container"]');
-      const filled = (slot) => slot.children.length > 0 || (slot.textContent ?? "").trim() !== "";
+      const filled = (slot) => {
+        const shown = (n) => n.checkVisibility({ checkOpacity: true, checkVisibilityCSS: true }) && n.getClientRects().length > 0;
+        return shown(slot) && ((slot.innerText ?? "").trim() !== "" || [...slot.querySelectorAll("*")].some((n) => shown(n) && n.getBoundingClientRect().width > 0 && n.getBoundingClientRect().height > 0));
+      };
       return el && [...el.children].some(filled) ? "" : "the mode workspace container has no plugin content (the mode renderer rendered nothing, or it threw)";
     },
     view: () => {
       const mount = document.querySelector("[data-plugin-view-scroll] > div[aria-label]");
-      const filled = (slot) => slot.children.length > 0 || (slot.textContent ?? "").trim() !== "";
+      const filled = (slot) => {
+        const shown = (n) => n.checkVisibility({ checkOpacity: true, checkVisibilityCSS: true }) && n.getClientRects().length > 0;
+        return shown(slot) && ((slot.innerText ?? "").trim() !== "" || [...slot.querySelectorAll("*")].some((n) => shown(n) && n.getBoundingClientRect().width > 0 && n.getBoundingClientRect().height > 0));
+      };
       return mount && [...mount.children].some(filled) ? "" : "the plugin view mount point is empty (the view did not render anything, or it threw)";
     },
     settings: (name) => {
-      if (document.querySelector('[role="dialog"] [data-plugin-setting]')) return "";
+      const row = document.querySelector('[role="dialog"] [data-plugin-setting]');
+      if (row?.checkVisibility({ checkOpacity: true, checkVisibilityCSS: true })) return "";
       const mount = [...document.querySelectorAll('[role="dialog"] div[aria-label]')].find((n) => n.getAttribute("aria-label") === `${name} settings`);
-      const filled = (slot) => slot.children.length > 0 || (slot.textContent ?? "").trim() !== "";
+      const filled = (slot) => {
+        const shown = (n) => n.checkVisibility({ checkOpacity: true, checkVisibilityCSS: true }) && n.getClientRects().length > 0;
+        return shown(slot) && ((slot.innerText ?? "").trim() !== "" || [...slot.querySelectorAll("*")].some((n) => shown(n) && n.getBoundingClientRect().width > 0 && n.getBoundingClientRect().height > 0));
+      };
       return mount && [...mount.children].some(filled) ? "" : "the plugin settings page is empty (no schema rows and nothing rendered by the callback, or it threw)";
     },
   }[surface.kind];
