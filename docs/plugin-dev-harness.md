@@ -120,7 +120,7 @@ Plugins are trusted local code. The scratch is an isolation of data (separate pr
 
 ## CI
 
-`.github/workflows/plugin-harness.yml` runs on push (main, dev) and pull requests: job `plugins` (build, typecheck, test, validate:all, `test:harness`) and job `harness-e2e` (pinned host, Chrome on ubuntu-24.04, `test:harness:e2e`). Locally: `npm run test:harness` (fast), `npm run test:harness:e2e` (real host and Chrome, several minutes, includes the scaffolder case). `t3.json` "Verify" is `typecheck`, `test`, `validate:all`, `test:harness`.
+`.github/workflows/plugin-harness.yml` runs on push (main, dev) and pull requests: job `plugins` (build, typecheck, test, validate:all, `test:harness`) and job `harness-e2e` (pinned host, Chrome on ubuntu-24.04, `test:harness:e2e`). Job `host-verify` (the pinned host's own `verify`) runs only on `workflow_dispatch`, on push to main, or when the change touches `harness/**`, `harness/host.json`, the root `package.json` or `package-lock.json`, or the workflow, or when the changed files cannot be listed (renames are not collapsed, so a moved file counts at both paths); otherwise the job summary says it was skipped because host CI already verified that pin. Locally: `npm run test:harness` (fast), `npm run test:harness:e2e` (real host and Chrome, several minutes, includes the scaffolder case). `t3.json` "Verify" is `typecheck`, `test`, `validate:all`, `test:harness`.
 
 ## Exit codes
 
