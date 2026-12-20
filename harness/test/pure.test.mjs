@@ -1,6 +1,6 @@
 import test from "node:test";
 import assert from "node:assert/strict";
-import { classifyHost, compareVersions, describeHost, isOwnedWorktreeName, isStrictlyInside, parsePin, parseSetupArgs, satisfies, sdkStampVerdict, staleReasons, summarizeSdkDiff } from "../lib/pure.mjs";
+import { classifyHost, compareVersions, describeHost, isOwnedWorktreeName, isStrictlyInside, nativeAddonWarning, parsePin, parseSetupArgs, satisfies, sdkStampVerdict, staleReasons, summarizeSdkDiff } from "../lib/pure.mjs";
 
 const pin = { repository: "https://x/y.git", ref: "main", commit: "a".repeat(40), node: ">=26" };
 
@@ -84,4 +84,13 @@ test("sdkStampVerdict and describeHost", () => {
   assert.equal(sdkStampVerdict({ commit: pin.commit }, pin.commit).level, "ok");
   assert.equal(sdkStampVerdict({ commit: other }, pin.commit).level, "warn");
   assert.equal(describeHost({ source: "local", commit: other, dir: "/d" }), `local ${"b".repeat(12)} (/d)`);
+});
+
+test("nativeAddonWarning ignores intentionally shipped prebuilds and flags compiled addons", () => {
+  const ctx = { here: "linux-x64", abi: "147" };
+  assert.equal(nativeAddonWarning(["vendor/node-pty/prebuilds/darwin-arm64/pty.node", "vendor/node-pty/prebuilds/win32-x64/conpty.node"], ctx), null);
+  const w = nativeAddonWarning(["vendor/node-pty/build/Release/pty.node", "vendor/node-pty/prebuilds/darwin-x64/pty.node"], ctx);
+  assert.match(w.detail, /1 compiled/);
+  assert.match(w.detail, /build\/Release\/pty\.node/);
+  assert.doesNotMatch(w.detail, /darwin/);
 });

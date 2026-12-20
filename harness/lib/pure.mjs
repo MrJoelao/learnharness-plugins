@@ -132,3 +132,14 @@ export function sdkStampVerdict(stamp, hostCommit) {
     ? { level: "ok", message: `synced from host ${hostCommit.slice(0, 12)}` }
     : { level: "warn", message: `shared/sdk was synced from ${stamp.commit.slice(0, 12)}, host is ${hostCommit.slice(0, 12)}` };
 }
+
+/**
+ * Doctor verdict for the `.node` files of a built plugin (paths relative to dist/). Files under a `prebuilds/` directory are
+ * shipped for every platform on purpose (the addon loader picks the right one at runtime); only the others (e.g. build/Release)
+ * are compiled for the machine that built the plugin. Returns null when there is nothing to warn about.
+ */
+export function nativeAddonWarning(files, { here, abi }) {
+  const compiled = files.filter((f) => !f.split(/[\\/]/).includes("prebuilds"));
+  if (!compiled.length) return null;
+  return { detail: `${compiled.length} compiled .node file(s) in dist (this machine: ${here}, ABI ${abi}); they only load on the OS/ABI that built them: ${compiled.join(", ")}`, hint: "rebuild on the target OS/Node with: npm run build" };
+}

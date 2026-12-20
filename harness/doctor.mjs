@@ -5,7 +5,7 @@ import fs from "node:fs";
 import os from "node:os";
 import path from "node:path";
 import { findChrome, isPrepared, readPin, repoRoot, resolveHost, run } from "./lib/host.mjs";
-import { compareVersions, describeHost, satisfies, sdkStampVerdict, summarizeSdkDiff } from "./lib/pure.mjs";
+import { compareVersions, describeHost, nativeAddonWarning, satisfies, sdkStampVerdict, summarizeSdkDiff } from "./lib/pure.mjs";
 
 const json = process.argv.includes("--json");
 const checks = [];
@@ -98,9 +98,8 @@ for (const ws of readJson(path.join(repoRoot, "package.json")).workspaces ?? [])
   const dist = path.join(repoRoot, ws, "dist");
   const native = listNative(dist);
   if (!native.length) continue;
-  const here = `${process.platform}-${process.arch}`;
-  const foreign = native.filter((f) => /(linux|darwin|win32)-(x64|arm64|ia32)/.test(f) && !f.includes(here));
-  add("warn", `${ws}: native addons`, `${native.length} .node file(s) in dist (this machine: ${here}, ABI ${process.versions.modules}); binaries must be built on this OS/ABI${foreign.length ? `; foreign-platform files: ${foreign.join(", ")}` : ""}`, `npm run build -w ${ws}`);
+  const warning = nativeAddonWarning(native, { here: `${process.platform}-${process.arch}`, abi: process.versions.modules });
+  if (warning) add("warn", `${ws}: native addons`, warning.detail, warning.hint);
 }
 
 const failed = checks.some((c) => c.level === "error");
