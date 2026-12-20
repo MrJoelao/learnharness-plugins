@@ -177,11 +177,11 @@ const inEditableField = (page) => page.evaluate(() => {
  * Which control holds focus depends on how fast the settings rows mounted, so a slow machine can leave the first
  * Escape with a field. Press the second only when the first was consumed that way; a dialog that ignores Escape still fails.
  */
-export async function escapeCloses(page) {
-  const closed = () => page.waitForSelector('[role="dialog"]', { hidden: true, timeout: 5000 }).then(() => true, () => false);
+export async function escapeCloses(page, dialog = '[role="dialog"]', timeout = 5000) {
+  const closed = () => page.waitForSelector(dialog, { hidden: true, timeout }).then(() => true, () => false);
   const inField = await inEditableField(page);
   await page.keyboard.press("Escape");
-  if (inField && !(await inEditableField(page)) && (await page.$('[role="dialog"]'))) await page.keyboard.press("Escape");
+  if (inField && !(await inEditableField(page)) && (await page.$(dialog))) await page.keyboard.press("Escape");
   return closed();
 }
 

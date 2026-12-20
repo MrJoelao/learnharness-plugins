@@ -23,7 +23,7 @@ import fs from "node:fs";
 import { launchBrowser, openSurface, screenshot, setTheme } from "./lib/browser.mjs";
 import { restartInstance } from "./lib/launcher.mjs";
 import { createApi, withPluginApi } from "./lib/scenario.mjs";
-import { checkAccessibility, checkLayout } from "./lib/ui-checks.mjs";
+import { checkAccessibility, checkLayout, escapeCloses } from "./lib/ui-checks.mjs";
 import { BUILTIN_VIEWPORTS } from "./lib/uicheck-pure.mjs";
 
 const TIMEOUT = 10_000;
@@ -118,8 +118,7 @@ export async function connect() {
       await page.keyboard.press("Enter");
       await page.waitForSelector(dialog, { visible: true, timeout: TIMEOUT });
       assert.ok(await page.evaluate((sel) => Boolean(document.activeElement?.closest(sel)), dialog), "focus did not move into the dialog");
-      await page.keyboard.press("Escape");
-      await page.waitForSelector(dialog, { hidden: true, timeout: TIMEOUT });
+      assert.ok(await escapeCloses(page, dialog, TIMEOUT), "Escape did not close the dialog");
       // The host restores focus in a task after the dialog unmounts, so the element can be gone a moment before focus is back.
       const returned = await page.waitForFunction((sel) => Boolean(document.querySelector(sel)?.contains(document.activeElement)), { timeout: TIMEOUT }, returnTo).then(() => true, () => false);
       assert.ok(returned, `focus did not return into ${returnTo} after the dialog closed`);
