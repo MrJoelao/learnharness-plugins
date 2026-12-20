@@ -167,9 +167,22 @@ export async function keyboardInPlugin(page, surface) {
 /** Settings is a host dialog: focus must be inside it once open (call right after opening), and Escape must close it. */
 export const focusInDialog = (page) => page.evaluate(() => Boolean(document.activeElement?.closest('[role="dialog"]')));
 
+const inEditableField = (page) => page.evaluate(() => {
+  const a = document.activeElement;
+  return a instanceof HTMLElement && (a.isContentEditable || a.matches("input:not([type=checkbox]):not([type=radio]):not([type=button]),textarea,select"));
+});
+
+/**
+ * The host's one-Escape law: a focused text field claims the first Escape (it blurs), and the dialog closes on the next.
+ * Which control holds focus depends on how fast the settings rows mounted, so a slow machine can leave the first
+ * Escape with a field. Press the second only when the first was consumed that way; a dialog that ignores Escape still fails.
+ */
 export async function escapeCloses(page) {
+  const closed = () => page.waitForSelector('[role="dialog"]', { hidden: true, timeout: 5000 }).then(() => true, () => false);
+  const inField = await inEditableField(page);
   await page.keyboard.press("Escape");
-  return page.waitForSelector('[role="dialog"]', { hidden: true, timeout: 5000 }).then(() => true, () => false);
+  if (inField && !(await inEditableField(page)) && (await page.$('[role="dialog"]'))) await page.keyboard.press("Escape");
+  return closed();
 }
 
 // ---- visual regression -----------------------------------------------------

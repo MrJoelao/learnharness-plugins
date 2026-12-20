@@ -120,7 +120,9 @@ export async function connect() {
       assert.ok(await page.evaluate((sel) => Boolean(document.activeElement?.closest(sel)), dialog), "focus did not move into the dialog");
       await page.keyboard.press("Escape");
       await page.waitForSelector(dialog, { hidden: true, timeout: TIMEOUT });
-      assert.ok(await page.evaluate((sel) => Boolean(document.querySelector(sel)?.contains(document.activeElement)), returnTo), `focus did not return into ${returnTo} after the dialog closed`);
+      // The host restores focus in a task after the dialog unmounts, so the element can be gone a moment before focus is back.
+      const returned = await page.waitForFunction((sel) => Boolean(document.querySelector(sel)?.contains(document.activeElement)), { timeout: TIMEOUT }, returnTo).then(() => true, () => false);
+      assert.ok(returned, `focus did not return into ${returnTo} after the dialog closed`);
     },
     /** Built-in viewport name (desktop, small, mobile) or {width,height}. */
     setViewport: (viewport) => page.setViewport(typeof viewport === "string" ? BUILTIN_VIEWPORTS[viewport] : viewport),
