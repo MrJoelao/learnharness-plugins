@@ -14,13 +14,15 @@ concurrency:
 
 env:
   NEXT_TELEMETRY_DISABLED: "1"
-  # Preinstalled on ubuntu-24.04 runners; the same Chrome the host CI uses.
-  CHROME_PATH: /usr/bin/google-chrome
 
 jobs:
   plugins:
-    name: Plugins (build, typecheck, test, validate)
-    runs-on: ubuntu-24.04
+    name: Plugins (build, typecheck, test, validate) (${{ matrix.os }})
+    runs-on: ${{ matrix.os }}
+    strategy:
+      fail-fast: false
+      matrix:
+        os: [ubuntu-24.04, macos-latest]
     timeout-minutes: 20
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7
@@ -38,10 +40,21 @@ jobs:
       - run: npm run test:harness
 
   harness-e2e:
-    name: Harness e2e (pinned host)
+    name: Harness e2e (pinned host) (${{ matrix.os }})
     needs: plugins
-    runs-on: ubuntu-24.04
+    runs-on: ${{ matrix.os }}
     timeout-minutes: 45
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          # Chrome is preinstalled on both runner images; the Linux one is the same Chrome the host CI uses.
+          - os: ubuntu-24.04
+            chrome: /usr/bin/google-chrome
+          - os: macos-latest
+            chrome: /Applications/Google Chrome.app/Contents/MacOS/Google Chrome
+    env:
+      CHROME_PATH: ${{ matrix.chrome }}
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7
         with:
@@ -74,8 +87,11 @@ jobs:
     # Heaviest job: runs the pinned host's own verify and e2e suites. It duplicates
     # host CI by design, so drop it from this workflow if it becomes too slow.
     name: Host verify (pinned host)
+    # Linux only: it re-runs the host's own verify and e2e suites, which the host CI already runs on Linux.
     needs: plugins
     runs-on: ubuntu-24.04
+    env:
+      CHROME_PATH: /usr/bin/google-chrome
     timeout-minutes: 45
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7
