@@ -16,7 +16,7 @@ import fs from "node:fs";
 import os from "node:os";
 import path from "node:path";
 import { parseArgs } from "node:util";
-import { inAppErrors, launchBrowser, openSurface, pluginContent, screenshot, setTheme, watchPage } from "./lib/browser.mjs";
+import { inAppErrors, launchBrowser, openSurface, pluginContent, screenshot, setTheme, warmUpSurface, watchPage } from "./lib/browser.mjs";
 import { hostModule, repoRoot } from "./lib/host.mjs";
 import { HostError, requireHost, restartInstance, startInstance, stopInstance } from "./lib/launcher.mjs";
 import { ensureFree } from "./lib/lifecycle.mjs";
@@ -156,6 +156,11 @@ await main(async () => {
     const visualOn = Boolean(report.visual);
     // First viewport = primary: both themes, a11y, keyboard, dialog focus. Others: dark only, layout and screenshot.
     const runs = testable.length ? viewports.flatMap((vp, i) => (i === 0 ? ["dark", "light"] : ["dark"]).map((theme) => ({ vp, theme, primary: i === 0 }))) : [];
+    for (const surface of testable) {
+      const page = await browser.newPage();
+      await warmUpSurface(page, surface, plugin.id);
+      await page.close();
+    }
     for (const theme of ["dark", "light"]) {
       if (!runs.some((r) => r.theme === theme)) continue;
       const themeId = await setTheme(session.ctx.api, theme);
