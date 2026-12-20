@@ -6,3 +6,4 @@ dist/
 .cache/
 artifacts/
 !harness/fixtures/**/dist/
+.alone/
