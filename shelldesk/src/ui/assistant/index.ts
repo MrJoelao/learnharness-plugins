@@ -924,7 +924,11 @@ export function mountAssistant(options: MountAssistantOptions): { dispose(): voi
         ctx,
         signal: widgetSignal,
         revealLabCheck: (toolCallId) => labChecks?.reveal(toolCallId),
-        openPdfPage,
+        openPdfPage: (tabId, page) => {
+          const opened = openPdfPage(tabId, page);
+          if (opened && fullscreenPortal?.isFullscreen()) fullscreenPortal.setFullscreen(false);
+          return opened;
+        },
         announce,
       }),
       copyButton,
@@ -1269,7 +1273,7 @@ export function mountAssistant(options: MountAssistantOptions): { dispose(): voi
 
   async function dispatch(request: {
     userMessage: string;
-    pdfContext: { tabId?: string; name?: string } | null;
+    pdfContext: { tabId?: string; name?: string; totalPages?: number } | null;
     unsentDraft: string | undefined;
     resume: boolean;
   }): Promise<boolean> {
@@ -1309,6 +1313,7 @@ export function mountAssistant(options: MountAssistantOptions): { dispose(): voi
         workspaceId,
         activePdfTabId: pdfContext?.tabId,
         activePdfName: pdfContext?.name,
+        activePdfTotalPages: pdfContext?.totalPages,
         containerId: getTargetContainerId?.(),
         pedagogicalMode: contextSettings.pedagogicalMode,
       });

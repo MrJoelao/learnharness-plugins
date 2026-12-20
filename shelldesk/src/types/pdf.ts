@@ -76,7 +76,7 @@ export type PdfWorkspaceEvent =
 export interface PdfWorkspaceHandle {
   /** Open a File object as a new tab (or switch to it if already open). */
   openFile(file: File): Promise<void>;
-  /** Switch to a PDF tab (the active one when null) and scroll to a page (clamped); false when that PDF is not open. */
+  /** Switch to a PDF tab (the active one when null) and scroll to a page; false when the tab is unknown (null) or no longer open, or the page is out of range. */
   goToPage(tabId: string | null, page: number): boolean;
   /** Close a tab by ID. */
   closeTab(id: PdfTabId): void;

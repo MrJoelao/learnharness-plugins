@@ -20,6 +20,7 @@ import {
   type AssistantContextSettings,
 } from "../core/assistant-settings.ts";
 import { redactSensitiveText } from "../core/redact.ts";
+import { clampPageSpec } from "../core/tool-artifacts.ts";
 import {
   createEnvironmentCache,
   ENV_PROBE_COMMAND,
@@ -50,6 +51,7 @@ interface SessionRuntimeContext {
   workspaceId?: string;
   activePdfTabId?: string;
   activePdfName?: string;
+  activePdfTotalPages?: number;
   containerId?: string;
 }
 
@@ -66,6 +68,7 @@ interface AgentSendInput {
   workspaceId?: unknown;
   activePdfTabId?: unknown;
   activePdfName?: unknown;
+  activePdfTotalPages?: unknown;
   containerId?: unknown;
   pedagogicalMode?: unknown;
   /** Re-run the persisted last user message instead of appending the text again. */
@@ -187,9 +190,12 @@ async function readPdfPages(
   ctx: PluginBackendContext,
   pdfPath: string,
   tabId: string,
-  pages: string,
+  requestedPages: string,
+  totalPages: number | undefined,
   signal: AbortSignal | undefined,
 ): Promise<AssistantToolResult> {
+  const pages = clampPageSpec(requestedPages, totalPages);
+  if (!pages) return textResult(`Pages ${requestedPages} are outside this PDF (${totalPages ?? "?"} pages).`);
   try {
     const clipped = clipPdfText(await ctx.documents.extractPdfText(pdfPath, { pages, signal }));
     return textResult(clipped ? `${pdfHeader(pages, tabId)}${clipped}` : `No extractable text found on pages ${pages}.`);
@@ -204,6 +210,7 @@ async function askPdfQuestion(
   tabId: string,
   question: string | undefined,
   pages: string | undefined,
+  totalPages: number | undefined,
   signal: AbortSignal | undefined,
 ): Promise<AssistantToolResult> {
   const query = question ?? `Read and summarize pages ${pages ?? "1-5"} of this PDF.`;
@@ -214,9 +221,11 @@ async function askPdfQuestion(
   } catch (error) {
     // Fallback to text extraction if vision subagent is unavailable
     try {
-      const clipped = clipPdfText(await ctx.documents.extractPdfText(pdfPath, { pages: pages ?? "1-5", signal }));
+      const fallbackPages = clampPageSpec(pages ?? "1-5", totalPages);
+      if (!fallbackPages) return textResult(`Pages ${pages} are outside this PDF (${totalPages ?? "?"} pages).`, true);
+      const clipped = clipPdfText(await ctx.documents.extractPdfText(pdfPath, { pages: fallbackPages, signal }));
       return textResult(
-        `[Fallback text extraction — vision PDF reader unavailable: ${errorMessage(error)}]\n\n${clipped}`,
+        `${pdfHeader(fallbackPages, tabId)}[Fallback text extraction — vision PDF reader unavailable: ${errorMessage(error)}]\n\n${clipped}`,
       );
     } catch (fallbackError) {
       return textResult(`PDF reading failed: ${errorMessage(fallbackError)}`, true);
@@ -252,8 +261,8 @@ function buildReadPdfTool(ctx: PluginBackendContext, getRuntimeContext: RuntimeG
       const pages = trimmedString(args.pages);
       const question = trimmedString(args.question);
       return pages && !question
-        ? readPdfPages(ctx, pdfPath, tabId, pages, signal)
-        : askPdfQuestion(ctx, pdfPath, tabId, question, pages, signal);
+        ? readPdfPages(ctx, pdfPath, tabId, pages, runtime.activePdfTotalPages, signal)
+        : askPdfQuestion(ctx, pdfPath, tabId, question, pages, runtime.activePdfTotalPages, signal);
     },
   };
 }
@@ -882,6 +891,7 @@ export function registerAssistantHandlers(ctx: PluginBackendContext, { workers }
         workspaceId: isSafeId(input.workspaceId) ? input.workspaceId : undefined,
         activePdfTabId: isSafeId(input.activePdfTabId) ? input.activePdfTabId : undefined,
         activePdfName: typeof input.activePdfName === "string" ? input.activePdfName : undefined,
+        activePdfTotalPages: Number.isSafeInteger(input.activePdfTotalPages) && (input.activePdfTotalPages as number) > 0 ? (input.activePdfTotalPages as number) : undefined,
         containerId: typeof input.containerId === "string" && input.containerId.trim() ? input.containerId.trim() : undefined,
       });
 

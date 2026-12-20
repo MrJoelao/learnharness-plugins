@@ -30,6 +30,21 @@ export function parsePageList(pages: string): { numbers: number[]; more: number 
   return { numbers: all.slice(0, MAX_PAGE_CHIPS), more: Math.max(0, all.length - MAX_PAGE_CHIPS) };
 }
 
+/** Keeps only the part of a page spec («18-22», «2, 9») that exists in a PDF of `total` pages; "" when none does. Without a known total the spec is returned as is. */
+export function clampPageSpec(spec: string, total: number | undefined): string {
+  if (total === undefined) return spec.trim();
+  const kept: string[] = [];
+  for (const part of spec.split(",")) {
+    const match = /^\s*(\d+)\s*(?:[-–]\s*(\d+))?\s*$/.exec(part);
+    if (!match) continue;
+    const from = Number(match[1]);
+    const to = Math.min(match[2] === undefined ? from : Number(match[2]), total);
+    if (from < 1 || from > to) continue;
+    kept.push(from === to ? String(from) : `${from}-${to}`);
+  }
+  return kept.join(", ");
+}
+
 /** http(s) only, no embedded credentials, nothing the redactor would alter. */
 export function safeHttpUrl(value: string): string | null {
   let url: URL;

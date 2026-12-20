@@ -2,7 +2,7 @@ import assert from "node:assert/strict";
 import { test } from "node:test";
 import * as fc from "fast-check";
 import { COMMAND_REJECTED_ANSWER, projectAgentSnapshot, type ProjectedToolCall } from "../src/core/agent-messages.ts";
-import { extractExitCode, extractToolArtifacts, parsePageList, safeHttpUrl } from "../src/core/tool-artifacts.ts";
+import { clampPageSpec, extractExitCode, extractToolArtifacts, parsePageList, safeHttpUrl } from "../src/core/tool-artifacts.ts";
 import { describeToolStep, failedToolsNote } from "../src/core/tool-steps.ts";
 
 const SEARCH_OUTPUT = [
@@ -202,4 +202,11 @@ test("parsePageList property: terminates, sorted unique positive safe integers w
     }),
     { numRuns: 500 },
   );
+});
+
+test("a page spec is cut to the pages the PDF has", () => {
+  assert.equal(clampPageSpec("18-22", 20), "18-20");
+  assert.equal(clampPageSpec("2, 9, 25, 30-40", 20), "2, 9");
+  assert.equal(clampPageSpec("21", 20), "");
+  assert.equal(clampPageSpec("18-22", undefined), "18-22");
 });

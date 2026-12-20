@@ -7,7 +7,7 @@ export interface ToolStepListOptions {
   signal: AbortSignal;
   /** Scrolls to the lab check card that a propose_lab_check call produced. */
   revealLabCheck(toolCallId: string): void;
-  /** Opens the PDF tab a read_pdf call read (the active one when null) at a page; false when that PDF is no longer open. */
+  /** Opens the PDF tab a read_pdf call read at a page; false when the tab is unknown (null) or no longer open, or the page is out of range. */
   openPdfPage(tabId: string | null, page: number): boolean;
   /** Polite screen-reader message, sent once per state change of a step. No final period: messages are joined. */
   announce(text: string): void;
@@ -171,7 +171,7 @@ export function mountToolStepList(host: HTMLElement, options: ToolStepListOption
         variant: "outline",
         size: "xs",
         onClick: () => {
-          if (!options.openPdfPage(view.pdfTabId, page)) options.announce("Il PDF non è più aperto");
+          if (!options.openPdfPage(view.pdfTabId, page)) options.announce("Pagina non disponibile: il PDF non è più aperto o è più corto");
         },
       }, { signal }));
     }
@@ -223,7 +223,8 @@ export function mountToolStepList(host: HTMLElement, options: ToolStepListOption
       step.stateKey = view.state;
       step.state.innerHTML = STATE_ICONS[view.state];
       step.stateText.textContent = ` · ${view.stateLabel}`;
-      if (previous !== null && (view.state === "ok" || view.state === "error" || view.state === "declined")) {
+      const settled = view.state === "ok" || view.state === "error" || view.state === "declined";
+      if (view.state === "waiting" || (previous !== null && settled)) {
         options.announce(`${view.label}: ${view.stateLabel}`);
       }
     }

@@ -1481,8 +1481,9 @@ export function mountPdfWorkspace(
       if (tabId === null) return false;
       const tab = [...tabs.values()].find((candidate) => candidate.state.id === tabId);
       if (!tab || !tab.state.totalPages) return false;
+      if (!Number.isInteger(page) || page < 1 || page > tab.state.totalPages) return false;
       activateTab(tab.state.id);
-      tab.state.currentPage = clampPage(page, tab.state.totalPages);
+      tab.state.currentPage = page;
       syncToolbar(tab);
       void scrollToPage(tab, tab.state.currentPage);
       emit({ type: "page-changed", tabId: tab.state.id, page: tab.state.currentPage });

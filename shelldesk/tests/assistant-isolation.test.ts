@@ -373,3 +373,16 @@ test("ai-agent-rewind cuts before a user message and drops the lab checks after 
   s.sessions.get(id)!.status = "running";
   assert.deepEqual(await s.call("ai-agent-rewind", { sessionId: id, messageCount: 0 }), { ok: false, error: "Attendi che l’assistente finisca di rispondere." });
 });
+
+test("read_pdf names only the pages the PDF has, for direct and fallback reads", async () => {
+  const s = await setup();
+  await mkdir(join(s.dataDirectory, "pdf-cache", "wsA"), { recursive: true });
+  await writeFile(join(s.dataDirectory, "pdf-cache", "wsA", "tabA.pdf"), "x");
+  const id = await initSession(s);
+  await s.send(id, { workspaceId: "wsA", activePdfTabId: "tabA", activePdfTotalPages: 20 });
+  const def = s.definitions.get(s.sessions.get(id)!.definitionId)!;
+  assert.match(await runTool(def, "read_pdf", { pages: "18-22" }), /^\[PDF pages read: 18-20\] \[PDF tab: tabA\]/);
+  assert.match(await runTool(def, "read_pdf", { pages: "25" }), /outside this PDF/);
+  assert.match(await runTool(def, "read_pdf", { question: "q", pages: "19-30" }), /^\[PDF pages read: 19-20\] \[PDF tab: tabA\]/);
+  assert.match(await runTool(def, "read_pdf", { question: "q" }), /^\[PDF pages read: 1-5\] \[PDF tab: tabA\]/);
+});
