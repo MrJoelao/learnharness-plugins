@@ -5,7 +5,7 @@ import fs from "node:fs";
 import os from "node:os";
 import path from "node:path";
 import test, { after } from "node:test";
-import { pinPath, repoRoot, resolveHost } from "../lib/host.mjs";
+import { cacheDir, currentEnv, pinPath, repoRoot, resolveHost } from "../lib/host.mjs";
 import { decodePng, encodePng } from "../lib/png.mjs";
 import { readLock } from "../lib/launcher.mjs";
 
@@ -391,6 +391,31 @@ test("plugin:stop still stops a recorded instance after harness/host.json change
   }
   assert.deepEqual(marks(), ["setup", "teardown"]);
   assert.ok(!fs.existsSync(scratch));
+  await noInstance();
+});
+
+test("re-pinning while a detached preview runs elsewhere does not allow a second instance", async () => {
+  const { env } = lifecycleEnv();
+  assert.equal(detach(env).status, 0);
+  const currentFile = path.join(cacheDir, "current.json");
+  const previous = fs.existsSync(currentFile) ? fs.readFileSync(currentFile) : null;
+  const second = path.join(cacheDir, "local-aaaaaaaaaaaa");
+  const gitDir = path.join(cacheDir, "git");
+  try {
+    const add = spawnSync("git", ["--git-dir", gitDir, "worktree", "add", "--detach", "--force", second, host.commit], { encoding: "utf8" });
+    assert.equal(add.status, 0, add.stderr);
+    fs.symlinkSync(path.join(host.dir, "node_modules"), path.join(second, "node_modules"));
+    fs.writeFileSync(path.join(second, ".lh-harness-ready.json"), JSON.stringify(currentEnv(second, host.commit)));
+    fs.writeFileSync(currentFile, JSON.stringify({ dir: second, commit: host.commit, source: "local", pinCommit: host.commit }));
+    const again = detach(env);
+    assert.equal(again.status, 8, again.stderr.slice(-2000));
+  } finally {
+    if (previous) fs.writeFileSync(currentFile, previous);
+    else fs.rmSync(currentFile, { force: true });
+    spawnSync("git", ["--git-dir", gitDir, "worktree", "remove", "--force", second]);
+    fs.rmSync(second, { recursive: true, force: true });
+  }
+  assert.equal(run("stop.mjs", [], env).status, 0);
   await noInstance();
 });
 

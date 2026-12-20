@@ -37,20 +37,25 @@ export async function stopOwned(host, c, log) {
 
 /**
  * Make the checkout free for a new instance, or throw an ExitError(CONFLICT) saying why not.
+ * Looks at `host` and at every other harness-owned host worktree: a re-pin keeps the old worktree while a preview runs from it,
+ * and a second instance next to it would break the one-instance-per-checkout rule.
  * Returns the failure of a replaced instance's scenario teardown (or null): the caller must surface it.
  */
 export async function ensureFree(host, { replace = false, log }) {
-  const c = await inspectInstance(host);
-  const decision = decideStart(c, { replace });
-  if (decision.message) log(decision.message);
-  if (decision.action === "refuse") throw new ExitError(decision.message, EXIT.CONFLICT);
-  if (decision.action === "reap") await reapStale(host, c);
-  if (decision.action === "stop") {
-    const { code, teardownError } = await stopOwned(host, c, log);
-    if (code !== 0) throw new ExitError(`could not stop the running instance (exit ${code})`, EXIT.CONFLICT);
-    return teardownError;
+  let teardownError = null;
+  for (const h of [host, ...candidateHosts().filter((o) => o.dir !== host.dir)]) {
+    const c = await inspectInstance(h);
+    const decision = decideStart(c, { replace });
+    if (decision.message) log(decision.message);
+    if (decision.action === "refuse") throw new ExitError(decision.message, EXIT.CONFLICT);
+    if (decision.action === "reap") await reapStale(h, c);
+    if (decision.action === "stop") {
+      const stopped = await stopOwned(h, c, log);
+      if (stopped.code !== 0) throw new ExitError(`could not stop the running instance (exit ${stopped.code})`, EXIT.CONFLICT);
+      teardownError ??= stopped.teardownError;
+    }
   }
-  return null;
+  return teardownError;
 }
 
 /** The host a recorded instance runs from: the current one first, then every other harness-owned worktree (the pin may have moved since). */
