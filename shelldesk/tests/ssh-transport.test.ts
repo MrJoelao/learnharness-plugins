@@ -1,6 +1,6 @@
 import assert from "node:assert/strict";
 import { execFileSync, spawnSync } from "node:child_process";
-import { access, mkdir, mkdtemp, rm } from "node:fs/promises";
+import { access, mkdir, mkdtemp, realpath, rm } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { test } from "node:test";
@@ -32,7 +32,8 @@ test("a remote command that looks like an ssh option does not run locally", { sk
 });
 
 test("the initial directory reaches the remote shell literally", { skip }, async (t) => {
-  const root = await mkdtemp(join(tmpdir(), "shelldesk-cd-"));
+  // realpath: `pwd` prints the physical path and macOS temp dirs sit behind /var -> /private/var.
+  const root = await realpath(await mkdtemp(join(tmpdir(), "shelldesk-cd-")));
   t.after(() => rm(root, { recursive: true, force: true }));
   for (const name of ["plain dir", "it's", "$(touch pwned)", "`id`", "$HOME", 'a"b\\c', "~"]) {
     await mkdir(join(root, name));

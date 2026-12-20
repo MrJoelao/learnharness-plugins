@@ -1,0 +1,4 @@
+{
+  "$schema": "../../../schema/plugin-harness.schema.json",
+  "surfaces": [{ "id": "broken", "kind": "view", "viewId": "broken", "ready": "[data-testid=\"bad-root\"]" }]
+}

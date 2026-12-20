@@ -18,6 +18,7 @@
  */
 import { Type, type Static } from "typebox";
 import type { PluginSubmissionImages } from "./plugin-submissions.ts";
+import { type WidgetAnswer } from "./widget-answer.ts";
 export interface QuizOption {
     label: string;
     value: string;
@@ -91,6 +92,7 @@ export declare const quizInputObject: Type.TObject<{
     details: Type.TOptional<Type.TString>;
     type: Type.TUnion<[Type.TLiteral<"predict">, Type.TLiteral<"check">]>;
     nodeId: Type.TString;
+    lesson: Type.TOptional<Type.TString>;
 }>;
 /** The PROBE-side quiz declaration: the shared authoring contract, no
  *  nodeId and no `type` field at all — the session's map doesn't exist
@@ -146,6 +148,7 @@ export declare const explainInputObject: Type.TObject<{
     details: Type.TOptional<Type.TString>;
     type: Type.TUnion<[Type.TLiteral<"predict">, Type.TLiteral<"check">]>;
     nodeId: Type.TString;
+    lesson: Type.TOptional<Type.TString>;
 }>;
 /** The DISPLAY parse for persisted explain calls (tool-parts.ts): the
  *  base + `type` as an OPTIONAL plain string — exactly the quiz display
@@ -167,6 +170,45 @@ export declare function explainInputProblems(input: {
  *  (phases), the plan-position fold, and the pending gate all recognize
  *  whichever is armed. */
 export declare const QUIZ_TOOL_NAMES: readonly ["quiz", "explain"];
+export declare const widgetInputSchema: Type.TObject<{
+    title: Type.TString;
+    description: Type.TString;
+    type: Type.TOptional<Type.TString>;
+    steps: Type.TOptional<Type.TArray<Type.TObject<{
+        title: Type.TString;
+        state: Type.TOptional<Type.TUnknown>;
+    }>>>;
+    controls: Type.TOptional<Type.TArray<Type.TString>>;
+    interactions: Type.TOptional<Type.TArray<Type.TString>>;
+}>;
+export declare const widgetCheckInputObject: Type.TObject<{
+    type: Type.TUnion<[Type.TLiteral<"predict">, Type.TLiteral<"check">]>;
+    nodeId: Type.TString;
+    lesson: Type.TOptional<Type.TString>;
+    question: Type.TString;
+    widget: Type.TObject<{
+        title: Type.TString;
+        description: Type.TString;
+        type: Type.TOptional<Type.TString>;
+        steps: Type.TOptional<Type.TArray<Type.TObject<{
+            title: Type.TString;
+            state: Type.TOptional<Type.TUnknown>;
+        }>>>;
+        controls: Type.TOptional<Type.TArray<Type.TString>>;
+        interactions: Type.TOptional<Type.TArray<Type.TString>>;
+    }>;
+    answerFormat: Type.TString;
+    correctAnswer: Type.TOptional<Type.TUnknown>;
+    explanation: Type.TString;
+}>;
+/** The widget_check authoring contract, enforced at the call boundary. */
+export declare function widgetCheckInputProblems(input: WidgetCheckToolInput): string[];
+/** The learner's submission as a stored answer. Graded only when the call carries a correctAnswer.
+ *  `submitted` null is "I don't know": no widget value, and a graded exercise counts it as wrong, like quiz. */
+export declare function buildWidgetAnswer(input: WidgetCheckToolInput, submitted: WidgetAnswer | null, extra?: {
+    thinking?: string;
+    readingThinking?: string;
+}): QuestionAnswerData;
 /** The TEACHER's quiz declaration (base + the position field). */
 export declare const quizInputSchema: Type.TObject<{
     question: Type.TString;
@@ -180,6 +222,7 @@ export declare const quizInputSchema: Type.TObject<{
     details: Type.TOptional<Type.TString>;
     type: Type.TUnion<[Type.TLiteral<"predict">, Type.TLiteral<"check">]>;
     nodeId: Type.TString;
+    lesson: Type.TOptional<Type.TString>;
 }>;
 export declare const askInputSchema: Type.TObject<{
     question: Type.TString;
@@ -194,6 +237,7 @@ export declare const askInputSchema: Type.TObject<{
 export type QuizToolInput = Static<typeof quizInputObject>;
 export type AskToolInput = Static<typeof askInputSchema>;
 export type ExplainToolInput = Static<typeof explainInputObject>;
+export type WidgetCheckToolInput = Static<typeof widgetCheckInputObject>;
 export type ProbeExplainToolInput = Static<typeof explainInputBase>;
 /** A real selected answer, in the order the options were displayed. */
 export interface OptionAnswer {
@@ -201,7 +245,7 @@ export interface OptionAnswer {
     value: string;
     index: number;
 }
-export type QuestionKind = "quiz" | "ask" | "explain";
+export type QuestionKind = "quiz" | "ask" | "explain" | "widget";
 export type SelectMode = "single-select" | "multi-select";
 export type QuestionMode = SelectMode | "text";
 /** Displayed letter → one-based position in the authored options array. */
@@ -250,6 +294,8 @@ export interface QuestionAnswerData {
     answers: OptionAnswer[];
     other?: string;
     text?: string;
+    /** widget_check only: what the learner submitted from the widget. */
+    widget?: WidgetAnswer;
     /** The learner's reasoning on the QUESTION (renamed from `note`, owner
      *  2026-10-03 — "that's what it is"). */
     thinking?: string;

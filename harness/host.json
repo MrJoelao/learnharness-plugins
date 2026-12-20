@@ -1,0 +1,6 @@
+{
+  "repository": "https://github.com/MrJoelao/learnharness.git",
+  "ref": "dev",
+  "commit": "36105075020bd7501cf731d94304922cb55eb9d3",
+  "node": ">=26"
+}

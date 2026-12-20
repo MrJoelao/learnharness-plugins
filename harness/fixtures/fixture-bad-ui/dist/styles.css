@@ -1,0 +1,23 @@
+.lh-root .bad-card {
+  display: flex;
+  flex-direction: column;
+  gap: 12px;
+  margin: 24px;
+  padding: 16px;
+  border: 1px solid var(--border);
+  border-radius: var(--radius-lg, 12px);
+  background: var(--card);
+  color: var(--foreground);
+}
+
+.lh-root .bad-wide {
+  width: 2400px;
+  background: var(--accent);
+}
+
+.lh-root .bad-icon {
+  width: 32px;
+  height: 32px;
+  border: 1px solid var(--border);
+  border-radius: var(--radius-md, 8px);
+}
