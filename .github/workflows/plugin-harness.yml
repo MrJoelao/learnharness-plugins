@@ -4,6 +4,7 @@ on:
   push:
     branches: [main, dev]
   pull_request:
+  workflow_dispatch:
 
 permissions:
   contents: read
@@ -16,6 +17,53 @@ env:
   NEXT_TELEMETRY_DISABLED: "1"
 
 jobs:
+  changes:
+    name: Detect host-verify triggers
+    runs-on: ubuntu-24.04
+    timeout-minutes: 5
+    outputs:
+      host_verify: ${{ steps.detect.outputs.host_verify }}
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7
+        with:
+          fetch-depth: 0
+          persist-credentials: false
+      - id: detect
+        env:
+          EVENT: ${{ github.event_name }}
+          REF: ${{ github.ref }}
+          PR_BASE_SHA: ${{ github.event.pull_request.base.sha }}
+          PR_HEAD_SHA: ${{ github.event.pull_request.head.sha }}
+          PUSH_BEFORE: ${{ github.event.before }}
+          PUSH_AFTER: ${{ github.sha }}
+        run: |
+          set -uo pipefail
+          pin="$(sed -n 's/.*"commit": *"\([0-9a-f]\{40\}\)".*/\1/p' harness/host.json)"
+          reason=""
+          changed=""
+          if [ "$EVENT" = "workflow_dispatch" ]; then
+            reason="manual dispatch"
+          elif [ "$EVENT" = "push" ] && [ "$REF" = "refs/heads/main" ]; then
+            reason="push to main"
+          elif [ "$EVENT" = "pull_request" ]; then
+            changed="$(git diff --name-only "$PR_BASE_SHA...$PR_HEAD_SHA")" || reason="could not diff the pull request range"
+          elif [[ "$PUSH_BEFORE" =~ ^0*$ ]] || ! git cat-file -e "$PUSH_BEFORE^{commit}" 2>/dev/null; then
+            reason="no comparable base commit for this push"
+          else
+            changed="$(git diff --name-only "$PUSH_BEFORE" "$PUSH_AFTER")" || reason="could not diff the push range"
+          fi
+          if [ -z "$reason" ]; then
+            match="$(printf '%s\n' "$changed" | grep -E '^(harness/|\.github/workflows/plugin-harness\.yml$)' | head -n 1 || true)"
+            if [ -n "$match" ]; then reason="harness or pin changed: $match"; fi
+          fi
+          if [ -n "$reason" ]; then
+            echo "host_verify=true" >> "$GITHUB_OUTPUT"
+            echo "host-verify: RUN — $reason" >> "$GITHUB_STEP_SUMMARY"
+          else
+            echo "host_verify=false" >> "$GITHUB_OUTPUT"
+            echo "host-verify: SKIPPED — host pin unchanged, already verified by host CI at $pin" >> "$GITHUB_STEP_SUMMARY"
+          fi
+
   plugins:
     name: Plugins (build, typecheck, test, validate) (${{ matrix.os }})
     runs-on: ${{ matrix.os }}
@@ -88,7 +136,9 @@ jobs:
     # are host-owned and run in host CI: their axe-selector baseline varies with DOM state, so gating plugin PRs on them is flaky.
     name: Host verify (pinned host)
     # Linux only: the host CI already runs verify on Linux.
-    needs: plugins
+    # Only when the pin or the harness changed (see `changes`), on dispatch, or on push to main.
+    needs: [changes, plugins]
+    if: needs.changes.outputs.host_verify == 'true'
     runs-on: ubuntu-24.04
     env:
       CHROME_PATH: /usr/bin/google-chrome
