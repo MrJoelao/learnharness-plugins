@@ -9,8 +9,13 @@ const MAX_LINKS = 10;
 const MAX_TITLE_CHARS = 120;
 export const MAX_PAGE_CHIPS = 30;
 const MAX_PARSED_PAGES = 5000;
+const MAX_PAGE_NUMBER = 1_000_000;
 
-/** «2, 3» or «1-4, 7» as the first page numbers; `more` counts the ones past the cap. Ranges expand, junk is ignored. */
+function isPageNumber(n: number): boolean {
+  return Number.isSafeInteger(n) && n >= 1 && n <= MAX_PAGE_NUMBER;
+}
+
+/** «2, 3» or «1-4, 7» as the first page numbers; `more` counts the ones past the cap. Ranges expand; malformed, reversed, zero or out-of-bounds entries are ignored. Result is sorted and unique. */
 export function parsePageList(pages: string): { numbers: number[]; more: number } {
   const seen = new Set<number>();
   for (const part of pages.split(",")) {
@@ -18,9 +23,10 @@ export function parsePageList(pages: string): { numbers: number[]; more: number 
     if (!match) continue;
     const from = Number(match[1]);
     const to = match[2] === undefined ? from : Number(match[2]);
-    for (let page = Math.max(from, 1); page <= to && seen.size < MAX_PARSED_PAGES; page++) seen.add(page);
+    if (!isPageNumber(from) || !isPageNumber(to) || from > to) continue;
+    for (let page = from, steps = 0; page <= to && steps < MAX_PARSED_PAGES; page++, steps++) seen.add(page);
   }
-  const all = [...seen];
+  const all = [...seen].sort((x, y) => x - y);
   return { numbers: all.slice(0, MAX_PAGE_CHIPS), more: Math.max(0, all.length - MAX_PAGE_CHIPS) };
 }
 

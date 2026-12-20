@@ -1,5 +1,6 @@
 import assert from "node:assert/strict";
 import { test } from "node:test";
+import * as fc from "fast-check";
 import { COMMAND_REJECTED_ANSWER, projectAgentSnapshot, type ProjectedToolCall } from "../src/core/agent-messages.ts";
 import { extractExitCode, extractToolArtifacts, parsePageList, safeHttpUrl } from "../src/core/tool-artifacts.ts";
 import { describeToolStep, failedToolsNote } from "../src/core/tool-steps.ts";
@@ -158,4 +159,47 @@ test("a page list past the cap or the clipped display keeps every page counted",
   assert.equal(artifact?.kind === "pages" && artifact.more, 20);
   assert.equal(artifact?.kind === "pages" && artifact.numbers.at(-1), 30);
   assert.deepEqual(parsePageList("1-100000").more, 5000 - 30);
+});
+
+test("pages whose source PDF is unknown stay plain text, never a link to another document", () => {
+  const [artifact] = extractToolArtifacts("read_pdf", {}, "[PDF pages read: 5]\n\nbrief");
+  assert.equal(artifact?.kind === "pages" && artifact.tabId, null);
+  const view = describe({ id: "a", name: "read_pdf", args: "q", outcome: { status: "ok", output: "brief" }, artifacts: [artifact!] });
+  assert.equal(view.pages, "5");
+  assert.deepEqual(view.pageNumbers, []);
+  assert.equal(view.pdfTabId, null);
+});
+
+test("parsePageList rejects extreme and malformed input without hanging", () => {
+  const huge = "9".repeat(400);
+  for (const input of [
+    `1-${huge}`, `${huge}-${huge}`, "9007199254740993-9007199254740999", "9007199254740991-9007199254740991",
+    "1-9007199254740991", "1000001", "1-1000001", "5-3", "0-3", "-3", "3-", "1--2", "1e3", "1.5", "+4", "", ",,,", "a-b", "١٢",
+  ]) {
+    const { numbers } = parsePageList(input);
+    assert.ok(numbers.every((n) => Number.isSafeInteger(n) && n >= 1 && n <= 1_000_000), input);
+  }
+  assert.deepEqual(parsePageList("1-9007199254740991"), { numbers: [], more: 0 });
+  assert.deepEqual(parsePageList("0-3"), { numbers: [], more: 0 });
+  assert.deepEqual(parsePageList("5-3, 7, 2"), { numbers: [2, 7], more: 0 });
+});
+
+test("parsePageList property: terminates, sorted unique positive safe integers within the cap, never throws", () => {
+  const token = fc.oneof(
+    fc.string(),
+    fc.bigInt({ min: 0n, max: 10n ** 30n }).map(String),
+    fc.tuple(fc.bigInt({ min: 0n, max: 10n ** 20n }), fc.bigInt({ min: 0n, max: 10n ** 20n })).map(([a, b]) => `${a}-${b}`),
+    fc.tuple(fc.nat(2_000_000), fc.nat(2_000_000)).map(([a, b]) => `${a}–${b}`),
+  );
+  fc.assert(
+    fc.property(fc.array(token, { maxLength: 20 }).map((t) => t.join(",")), (input) => {
+      const { numbers, more } = parsePageList(input);
+      assert.ok(numbers.length <= 30 && more >= 0 && Number.isSafeInteger(more));
+      for (let i = 0; i < numbers.length; i++) {
+        assert.ok(Number.isSafeInteger(numbers[i]!) && numbers[i]! >= 1 && numbers[i]! <= 1_000_000);
+        if (i > 0) assert.ok(numbers[i]! > numbers[i - 1]!);
+      }
+    }),
+    { numRuns: 500 },
+  );
 });
