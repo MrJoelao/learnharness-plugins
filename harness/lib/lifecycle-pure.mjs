@@ -46,6 +46,16 @@ export function decideStart(c, { replace = false } = {}) {
 }
 
 /**
+ * Decide for every inspected host before anything is touched: one refusal anywhere refuses the whole start.
+ * Returns {refusal: message|null, steps: [{host, c, action, message}]} where steps are only the reap/stop actions.
+ */
+export function planFree(inspected, { replace = false } = {}) {
+  const decided = inspected.map(({ host, c }) => ({ host, c, ...decideStart(c, { replace }) }));
+  const refused = decided.find((d) => d.action === "refuse");
+  return { refusal: refused?.message ?? null, steps: decided.filter((d) => d.action === "reap" || d.action === "stop") };
+}
+
+/**
  * `plugin:stop` on a live instance whose owner process (test:ui, foreground preview) still runs in another terminal
  * needs --force. Returns an error message or null.
  */

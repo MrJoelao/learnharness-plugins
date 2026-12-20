@@ -1,6 +1,6 @@
 import test from "node:test";
 import assert from "node:assert/strict";
-import { classifyInstance, decideStart, hookTimeoutMs, restartBlocker, stopBlocker, withTimeout } from "../lib/lifecycle-pure.mjs";
+import { classifyInstance, decideStart, hookTimeoutMs, planFree, restartBlocker, stopBlocker, withTimeout } from "../lib/lifecycle-pure.mjs";
 
 const lock = { pid: 100, scratch: "/tmp/lh-run.a" };
 const session = (mode, pid = 7) => ({ owner: { pid, mode }, plugin: "p", url: "http://localhost:3200" });
@@ -77,4 +77,15 @@ test("stopBlocker: a live non-detached instance with a running owner needs --for
   assert.equal(stopBlocker(classify({ session: session("test-ui", 7) }, { alive: [100] })), null, "owner gone: nothing to protect");
   assert.equal(stopBlocker(classify({})), null, "detached");
   assert.equal(stopBlocker({ state: "none" }), null);
+});
+
+test("planFree: a refusal on any host wins and no reap/stop step is returned to run before it", () => {
+  const stale = { host: { dir: "a" }, c: classify({}, { alive: [] }) };
+  const live = { host: { dir: "b" }, c: classify({}) };
+  const foreign = { host: { dir: "c" }, c: classify({ session: null }) };
+  const refused = planFree([stale, live, foreign], { replace: true });
+  assert.match(refused.refusal, /did not start/);
+  const ok = planFree([stale, live], { replace: true });
+  assert.equal(ok.refusal, null);
+  assert.deepEqual(ok.steps.map((s) => [s.host.dir, s.action]), [["a", "reap"], ["b", "stop"]]);
 });

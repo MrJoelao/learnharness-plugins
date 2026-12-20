@@ -73,7 +73,7 @@ test("a plugin that overflows and has accessibility violations fails (plugin fin
   await noInstance();
 });
 
-for (const [name, surface] of [["fixture-empty-view", "view-empty"], ["fixture-hidden-view", "view-hidden"], ["fixture-throw-view", "view-boom"], ["fixture-empty-settings", "settings"], ["fixture-empty-mode", "mode-empty"]]) {
+for (const [name, surface] of [["fixture-empty-view", "view-empty"], ["fixture-hidden-view", "view-hidden"], ["fixture-transparent-view", "view-transparent"], ["fixture-throw-view", "view-boom"], ["fixture-empty-settings", "settings"], ["fixture-empty-mode", "mode-empty"]]) {
   test(`${name}: a plugin UI that renders nothing fails test:ui and is not verified`, async () => {
     const r = run("test-ui.mjs", ["--path", fixture(name), "--no-build", "--viewport", "desktop"]);
     assert.equal(r.status, 1, r.stderr.slice(-3000));

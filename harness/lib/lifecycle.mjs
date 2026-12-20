@@ -2,7 +2,7 @@
 import fs from "node:fs";
 import { closeBrowserSession, readLock, readSession, stopInstance } from "./launcher.mjs";
 import { candidateHosts, hostModule } from "./host.mjs";
-import { classifyInstance, decideStart } from "./lifecycle-pure.mjs";
+import { classifyInstance, planFree } from "./lifecycle-pure.mjs";
 import { EXIT } from "./preview-pure.mjs";
 import { runStoredTeardown } from "./scenario.mjs";
 import { ExitError } from "./plugin.mjs";
@@ -42,14 +42,15 @@ export async function stopOwned(host, c, log) {
  * Returns the failure of a replaced instance's scenario teardown (or null): the caller must surface it.
  */
 export async function ensureFree(host, { replace = false, log }) {
+  const hosts = [host, ...candidateHosts().filter((o) => o.dir !== host.dir)];
+  const inspected = await Promise.all(hosts.map(async (h) => ({ host: h, c: await inspectInstance(h) })));
+  const { refusal, steps } = planFree(inspected, { replace });
+  if (refusal) throw new ExitError(refusal, EXIT.CONFLICT);
   let teardownError = null;
-  for (const h of [host, ...candidateHosts().filter((o) => o.dir !== host.dir)]) {
-    const c = await inspectInstance(h);
-    const decision = decideStart(c, { replace });
-    if (decision.message) log(decision.message);
-    if (decision.action === "refuse") throw new ExitError(decision.message, EXIT.CONFLICT);
-    if (decision.action === "reap") await reapStale(h, c);
-    if (decision.action === "stop") {
+  for (const { host: h, c, action, message } of steps) {
+    log(message);
+    if (action === "reap") await reapStale(h, c);
+    else {
       const stopped = await stopOwned(h, c, log);
       if (stopped.code !== 0) throw new ExitError(`could not stop the running instance (exit ${stopped.code})`, EXIT.CONFLICT);
       teardownError ??= stopped.teardownError;

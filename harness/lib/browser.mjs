@@ -67,6 +67,21 @@ export async function screenshot(page, dir, name) {
 }
 
 /**
+ * Runs in the page. True when `el` is really on screen (not display/visibility hidden, not opacity 0 itself or via an ancestor,
+ * non-zero size) and, unless `self`, holds content: its own text, or a shown non-empty-size descendant. Text only counts from shown elements.
+ */
+function filledIn(el, self = false) {
+  const shown = (n) => {
+    const r = n.getBoundingClientRect();
+    return n.checkVisibility({ checkOpacity: true, checkVisibilityCSS: true }) && n.getClientRects().length > 0 && r.width > 0 && r.height > 0;
+  };
+  if (!shown(el)) return false;
+  if (self) return true;
+  const ownText = (n) => [...n.childNodes].some((c) => c.nodeType === 3 && c.textContent.trim() !== "");
+  return ownText(el) || [...el.querySelectorAll("*")].some((n) => shown(n));
+}
+
+/**
  * Proof that the page shows the PLUGIN's content, not just a healthy host page. Returns {status: "PASS"|"FAIL"|"SKIPPED", detail}.
  * Every host mount (PluginManager.mount) appends ONE private empty <div> slot to the plugin's container before calling the
  * plugin, and the plugin renders inside that slot: the slot itself never counts, its content does.
@@ -78,38 +93,32 @@ export async function screenshot(page, dir, name) {
  * without `ready` cannot be proven.
  */
 export async function pluginContent(page, surface, pluginName) {
-  if (surface.ready) return { status: "PASS", detail: `declared ready selector visible: ${surface.ready}` };
+  const run = (fn, ...args) => page.evaluate((src, filledSrc, ...a) => new Function(`return (${src})`)()(...a, new Function(`return (${filledSrc})`)()), fn.toString(), filledIn.toString(), ...args);
+  if (surface.ready) {
+    const shown = await run((sel, filled) => [...document.querySelectorAll(sel)].some((n) => filled(n, true)), surface.ready);
+    return shown
+      ? { status: "PASS", detail: `declared ready selector visible: ${surface.ready}` }
+      : { status: "FAIL", detail: `declared ready selector matches nothing visible (hidden, transparent or zero-size): ${surface.ready}` };
+  }
   const probe = {
-    mode: () => {
+    mode: (_name, filled) => {
       const el = document.querySelector('[data-testid="workspace-container"]');
-      const filled = (slot) => {
-        const shown = (n) => n.checkVisibility({ checkOpacity: true, checkVisibilityCSS: true }) && n.getClientRects().length > 0;
-        return shown(slot) && ((slot.innerText ?? "").trim() !== "" || [...slot.querySelectorAll("*")].some((n) => shown(n) && n.getBoundingClientRect().width > 0 && n.getBoundingClientRect().height > 0));
-      };
-      return el && [...el.children].some(filled) ? "" : "the mode workspace container has no plugin content (the mode renderer rendered nothing, or it threw)";
+      return el && [...el.children].some((s) => filled(s)) ? "" : "the mode workspace container has no plugin content (the mode renderer rendered nothing, or it threw)";
     },
-    view: () => {
+    view: (_name, filled) => {
       const mount = document.querySelector("[data-plugin-view-scroll] > div[aria-label]");
-      const filled = (slot) => {
-        const shown = (n) => n.checkVisibility({ checkOpacity: true, checkVisibilityCSS: true }) && n.getClientRects().length > 0;
-        return shown(slot) && ((slot.innerText ?? "").trim() !== "" || [...slot.querySelectorAll("*")].some((n) => shown(n) && n.getBoundingClientRect().width > 0 && n.getBoundingClientRect().height > 0));
-      };
-      return mount && [...mount.children].some(filled) ? "" : "the plugin view mount point is empty (the view did not render anything, or it threw)";
+      return mount && [...mount.children].some((s) => filled(s)) ? "" : "the plugin view mount point is empty (the view did not render anything, or it threw)";
     },
-    settings: (name) => {
+    settings: (name, filled) => {
       const row = document.querySelector('[role="dialog"] [data-plugin-setting]');
       if (row?.checkVisibility({ checkOpacity: true, checkVisibilityCSS: true })) return "";
       const mount = [...document.querySelectorAll('[role="dialog"] div[aria-label]')].find((n) => n.getAttribute("aria-label") === `${name} settings`);
-      const filled = (slot) => {
-        const shown = (n) => n.checkVisibility({ checkOpacity: true, checkVisibilityCSS: true }) && n.getClientRects().length > 0;
-        return shown(slot) && ((slot.innerText ?? "").trim() !== "" || [...slot.querySelectorAll("*")].some((n) => shown(n) && n.getBoundingClientRect().width > 0 && n.getBoundingClientRect().height > 0));
-      };
-      return mount && [...mount.children].some(filled) ? "" : "the plugin settings page is empty (no schema rows and nothing rendered by the callback, or it threw)";
+      return mount && [...mount.children].some((s) => filled(s)) ? "" : "the plugin settings page is empty (no schema rows and nothing rendered by the callback, or it threw)";
     },
   }[surface.kind];
   if (!probe) return { status: "SKIPPED", detail: `${surface.kind} surface has no "ready" selector: plugin content cannot be told apart from host UI` };
   // Hosts mount plugin content after hydration ("Loading workspace..."): poll, then report the last problem.
-  await page.waitForFunction((fn, name) => !new Function(`return (${fn})`)()(name), { polling: 250, timeout: CONTENT_TIMEOUT }, probe.toString(), pluginName).catch(() => undefined);
-  const problem = await page.evaluate(probe, pluginName);
+  await page.waitForFunction((fn, filledSrc, name) => !new Function(`return (${fn})`)()(name, new Function(`return (${filledSrc})`)()), { polling: 250, timeout: CONTENT_TIMEOUT }, probe.toString(), filledIn.toString(), pluginName).catch(() => undefined);
+  const problem = await run(probe, pluginName);
   return problem ? { status: "FAIL", detail: problem } : { status: "PASS", detail: `${surface.kind} content rendered` };
 }
