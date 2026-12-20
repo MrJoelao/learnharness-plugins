@@ -66,7 +66,9 @@ await main(async () => {
   const clean = (text) => sanitizeEvidence(text, { scratch: launch?.scratch, hostDir: host.dir, pluginDir: plugin.dir, home: os.homedir() });
   const record = (id, surface, theme, status, detail = "", viewport) => {
     report.checks.push({ id, surface, theme, ...(viewport && { viewport }), status, detail: clean(detail) });
-    log(`${status} ${surface ?? "-"}${theme ? `/${theme}` : ""}${viewport ? `@${viewport}` : ""} ${id}${detail && status !== "PASS" ? `: ${clean(detail).split("\n")[0]}` : ""}`);
+    const lines = clean(detail).split("\n").filter(Boolean);
+    const shown = status === "PASS" ? (id === "axe" ? lines.slice(0, 1) : []) : lines.slice(0, 4);
+    log(`${status} ${surface ?? "-"}${theme ? `/${theme}` : ""}${viewport ? `@${viewport}` : ""} ${id}${shown.length ? `: ${shown[0]}` : ""}${shown.slice(1).map((l) => `\n    ${l}`).join("")}${lines.length > shown.length && shown.length > 1 ? `\n    ... ${lines.length - shown.length} more (report.json)` : ""}`);
   };
   const check = (id, surface, theme, ok, detail = "") => record(id, surface, theme, ok ? "PASS" : "FAIL", detail);
   const writeReport = () => {
@@ -171,8 +173,8 @@ await main(async () => {
             const errors = await inAppErrors(page, hostCheck);
             at("no-plugin-error", !errors.length, errors.join("\n"));
             const content = await pluginContent(page, surface, bundle.name);
-            if (theme === "dark" && primary) report.checks.push({ id: "plugin-content", surface: surface.id, theme, status: content.status, detail: clean(content.detail) });
-            if (content.status === "FAIL") at("plugin-content", false, content.detail);
+            if (theme === "dark" && primary) rec("plugin-content", content.status, content.detail);
+            else if (content.status === "FAIL") at("plugin-content", false, content.detail);
             const isDark = await page.evaluate(() => document.documentElement.classList.contains("dark"));
             at("theme-applied", isDark === (theme === "dark"), `theme ${themeId}, html.dark=${isDark}`);
             await screenshot(page, evidenceDir, primary ? `${surface.id}-${theme}` : `${surface.id}-${vp.name}-${theme}`);
@@ -219,7 +221,7 @@ await main(async () => {
     previewDir = fs.mkdtempSync(path.join(os.tmpdir(), "lh-preview-"));
     const previewJson = path.join(previewDir, "preview.json");
     fs.writeFileSync(previewJson, JSON.stringify({ url: launch.url, scratch: launch.scratch, pid: launch.pid, plugin, hostDir: host.dir, scenario: scenario?.def.id ?? null, surfaces: session.all.filter((s) => s.url).map(({ id, kind, url, workspaceId, ready }) => ({ id, kind, url, workspaceId, ready })), evidenceDir }));
-    await runPluginTests({ harness, plugin, host, launch, previewJson, evidenceDir, report, check, clean, testRun, scenario });
+    await runPluginTests({ harness, plugin, host, launch, previewJson, evidenceDir, report, check, record, clean, testRun, scenario });
   } catch (error) {
     if (!report.checks.some((c) => c.status === "FAIL")) check("run", null, null, false, error.stack ?? error.message);
     log(`aborted: ${clean(error.message)}`);
@@ -232,7 +234,7 @@ await main(async () => {
     fs.cpSync(evidenceDir, latest, { recursive: true });
   }
   console.error(`\n${formatSurfaceReport({ surfaces: report.surfaces, verdict: report.pluginUi ?? "not reached" })}`);
-  console.error(`\nevidence: ${evidenceDir}\nresult: ${report.ok ? "PASS" : "FAIL"} (${report.checks.filter((c) => c.status === "FAIL").length} failed of ${report.checks.length}${report.pluginUi === "unverified" && !report.ok ? "; plugin UI unverified, pass --allow-unverified to accept" : ""})`);
+  console.error(`\nevidence: ${evidenceDir}\nresult: ${report.ok ? "PASS" : "FAIL"} (${report.checks.filter((c) => c.status === "FAIL").length} failed, ${report.checks.filter((c) => c.status === "SKIPPED").length} skipped, of ${report.checks.length} checks${report.pluginUi === "unverified" && !report.ok ? "; plugin UI unverified, pass --allow-unverified to accept" : ""})`);
   process.exit(bootCode || (report.ok ? 0 : 1));
 });
 
@@ -245,7 +247,7 @@ async function stopTestChild({ run }) {
   await run?.stop();
 }
 
-async function runPluginTests({ harness, plugin, host, launch, previewJson, evidenceDir, report, check, clean, testRun, scenario }) {
+async function runPluginTests({ harness, plugin, host, launch, previewJson, evidenceDir, report, check, record, clean, testRun, scenario }) {
   const files = [];
   const skipped = [];
   for (const entry of harness.tests) {
@@ -253,7 +255,7 @@ async function runPluginTests({ harness, plugin, host, launch, previewJson, evid
     if (!matched.length) check("tests-glob", null, null, false, `"${entry.path}" matches no files in dev/`);
     else if (entry.requires.includes("network") && process.env.LH_HARNESS_ALLOW_EXTERNAL !== "1") {
       skipped.push(...matched);
-      report.checks.push({ id: "plugin-tests-network", surface: null, theme: null, status: "SKIPPED", detail: `${entry.path}: set LH_HARNESS_ALLOW_EXTERNAL=1 to run` });
+      record("plugin-tests-network", null, null, "SKIPPED", `${entry.path}: set LH_HARNESS_ALLOW_EXTERNAL=1 to run`);
     } else files.push(...matched);
   }
   report.tests = { files: files.map((f) => path.relative(plugin.dir, f)), skipped: skipped.map((f) => path.relative(plugin.dir, f)), exitCode: null };

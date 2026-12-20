@@ -41,6 +41,10 @@ test("test:ui passes on fixture-view and leaves nothing behind", async () => {
   assert.deepEqual(["desktop", "small"].map((v) => report.layout.panel[v].plugin.length), [0, 0]);
   assert.equal(report.checks.find((c) => c.id === "dialog-focus" && c.surface === "prefs")?.status, "PASS");
   assert.equal(report.visual, null);
+  const printed = r.stderr.split("\n").filter((l) => /^\[test:ui\] (PASS|FAIL|SKIPPED) /.test(l)).length;
+  assert.match(r.stderr, new RegExp(`of ${printed} checks`), "the printed check lines must add up to the reported total");
+  assert.match(r.stderr, /PASS panel\/dark axe: plugin: \d+ violation/, "axe prints its violation count next to PASS");
+  assert.match(r.stderr, /PASS panel\/dark plugin-content/);
   assert.equal(report.pluginUi, "partial", "an undetectable surface keeps fixture-view from being fully verified");
   assert.deepEqual([report.coverage.verified, report.coverage.total, report.coverage.unverified.map((u) => u.id)], [3, 4, ["ui-dialog"]]);
   await noInstance();
@@ -54,6 +58,8 @@ test("a plugin that overflows and has accessibility violations fails (plugin fin
   assert.equal(report.surfaces.find((s) => s.id === "broken")?.status, "failed");
   const failed = report.checks.filter((c) => c.status === "FAIL").map((c) => c.id);
   assert.deepEqual([...new Set(failed)].sort(), ["axe", "layout"]);
+  assert.match(r.stderr, /FAIL broken\/dark axe: .*\n    (button-name|image-alt) \[/, "a failing check prints its findings");
+  assert.match(r.stderr, /FAIL broken\/dark layout: .*\n    \S/);
   assert.ok(report.layout.broken.desktop.plugin.some((f) => f.kind === "overflow-container" && f.excess > 1000));
   assert.deepEqual(report.axe.broken.dark.plugin.map((v) => v.id).sort(), ["button-name", "image-alt"]);
   assert.ok(report.hostIssues.length > 0 && report.hostIssues.every((h) => !["button-name", "image-alt"].includes(h.id)), "plugin violations leaked into hostIssues");
