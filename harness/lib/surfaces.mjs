@@ -187,23 +187,33 @@ export function classifySurface({ surface, selected, checks }) {
 /**
  * Overall verdict. Never green on host-only evidence:
  *   failed      any surface failed
- *   verified    at least one plugin surface verified
+ *   verified    every plugin surface verified
+ *   partial     some verified, others skipped or undetectable (see `coverageOf` for which)
  *   no-ui       the plugin contributes no UI at all (clean pass)
  *   unverified  the plugin has UI but nothing could be verified (all skipped or undetectable)
  */
 export function verdictOf(surfaces) {
   if (surfaces.some((s) => s.status === STATUS.FAILED)) return "failed";
-  if (surfaces.some((s) => s.status === STATUS.VERIFIED)) return "verified";
   if (!surfaces.length) return "no-ui";
-  return "unverified";
+  const verified = surfaces.filter((s) => s.status === STATUS.VERIFIED).length;
+  if (!verified) return "unverified";
+  return verified === surfaces.length ? "verified" : "partial";
 }
 
-export const verdictPasses = (verdict, { allowUnverified = false } = {}) => verdict === "verified" || verdict === "no-ui" || (verdict === "unverified" && allowUnverified);
+/** { verified, total, unverified: [{id, status, reason}] }: what `verdict` hides when it is `partial`. */
+export function coverageOf(surfaces) {
+  const unverified = surfaces.filter((s) => s.status !== STATUS.VERIFIED).map(({ id, status, reason }) => ({ id, status, reason }));
+  return { verified: surfaces.length - unverified.length, total: surfaces.length, unverified };
+}
+
+export const verdictPasses = (verdict, { allowUnverified = false } = {}) => verdict === "verified" || verdict === "partial" || verdict === "no-ui" || (verdict === "unverified" && allowUnverified);
 
 /** Console block for the surface table. */
 export function formatSurfaceReport({ surfaces, verdict }) {
+  const { verified, total, unverified } = coverageOf(surfaces);
+  const coverage = verdict === "partial" ? ` (${verified} of ${total} surfaces verified; NOT verified: ${unverified.map((u) => u.id).join(", ")})` : "";
   const lines = surfaces.length
     ? surfaces.map((s) => `  ${s.status.padEnd(12)} ${s.id.padEnd(24)} ${s.kind.padEnd(14)} ${s.reason ?? ""}`.trimEnd())
     : [verdict === "no-ui" ? "  no UI surfaces: the plugin contributes no modes, views, settings or declared surfaces" : "  not evaluated"];
-  return ["surfaces:", ...lines, `plugin UI: ${verdict}`].join("\n");
+  return ["surfaces:", ...lines, `plugin UI: ${verdict}${coverage}`].join("\n");
 }

@@ -26,7 +26,7 @@ import { childEnv, EXIT, sanitizeEvidence } from "./lib/preview-pure.mjs";
 import { loadScenario, prepareSession, runHook, runTeardown } from "./lib/scenario.mjs";
 import { checkAccessibility, checkLayout, escapeCloses, focusInDialog, keyboardInPlugin, visualCompare } from "./lib/ui-checks.mjs";
 import { describeFinding, resolveViewports } from "./lib/uicheck-pure.mjs";
-import { SurfaceError, classifySurface, formatSurfaceReport, verdictOf, verdictPasses } from "./lib/surfaces.mjs";
+import { SurfaceError, classifySurface, coverageOf, formatSurfaceReport, verdictOf, verdictPasses } from "./lib/surfaces.mjs";
 
 const { values, positionals } = parseArgs({
   allowPositionals: true,
@@ -61,7 +61,7 @@ await main(async () => {
   } catch (error) {
     throw new ExitError(error.message, EXIT.USAGE);
   }
-  const report = { plugin: plugin.id, runId, scenario: scenario?.def.id ?? null, host: { commit: host.commit, version: JSON.parse(fs.readFileSync(path.join(host.dir, "package.json"), "utf8")).version }, startedAt: new Date().toISOString(), pluginUi: null, surfaces: [], checks: [], axe: {}, layout: {}, hostIssues: [], viewports: viewports.map((v) => v.name), visual: values.visual || values["update-baseline"] ? { mode: values["update-baseline"] ? "update-baseline" : "compare", ...harness.visual } : null, tests: null, stop: null, ok: false };
+  const report = { plugin: plugin.id, runId, scenario: scenario?.def.id ?? null, host: { commit: host.commit, version: JSON.parse(fs.readFileSync(path.join(host.dir, "package.json"), "utf8")).version }, startedAt: new Date().toISOString(), pluginUi: null, coverage: null, surfaces: [], checks: [], axe: {}, layout: {}, hostIssues: [], viewports: viewports.map((v) => v.name), visual: values.visual || values["update-baseline"] ? { mode: values["update-baseline"] ? "update-baseline" : "compare", ...harness.visual } : null, tests: null, stop: null, ok: false };
   let launch = null;
   const clean = (text) => sanitizeEvidence(text, { scratch: launch?.scratch, hostDir: host.dir, pluginDir: plugin.dir, home: os.homedir() });
   const record = (id, surface, theme, status, detail = "", viewport) => {
@@ -73,6 +73,7 @@ await main(async () => {
     if (session) {
       report.surfaces = session.all.map((s) => ({ id: s.id, kind: s.kind, source: s.source, ...classifySurface({ surface: s, selected: session.surfaces.some((x) => x.id === s.id), checks: report.checks }) }));
       report.pluginUi = verdictOf(report.surfaces);
+      report.coverage = coverageOf(report.surfaces);
     }
     report.ok = report.checks.every((c) => c.status !== "FAIL") && (report.stop ?? 0) === 0 && (report.pluginUi === null ? false : verdictPasses(report.pluginUi, { allowUnverified: values["allow-unverified"] }));
     const safeReport = sanitizeEvidence(report, { scratch: launch?.scratch, hostDir: host.dir, pluginDir: plugin.dir, home: os.homedir() });

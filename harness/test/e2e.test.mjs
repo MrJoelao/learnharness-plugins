@@ -41,6 +41,8 @@ test("test:ui passes on fixture-view and leaves nothing behind", async () => {
   assert.deepEqual(["desktop", "small"].map((v) => report.layout.panel[v].plugin.length), [0, 0]);
   assert.equal(report.checks.find((c) => c.id === "dialog-focus" && c.surface === "prefs")?.status, "PASS");
   assert.equal(report.visual, null);
+  assert.equal(report.pluginUi, "partial", "an undetectable surface keeps fixture-view from being fully verified");
+  assert.deepEqual([report.coverage.verified, report.coverage.total, report.coverage.unverified.map((u) => u.id)], [3, 4, ["ui-dialog"]]);
   await noInstance();
 });
 
@@ -84,6 +86,7 @@ test("fixture-declarative-settings: settings declared as a host-rendered row sch
   const report = JSON.parse(fs.readFileSync(path.join(evidenceOf(r), "report.json"), "utf8"));
   assert.equal(report.ok, true);
   assert.equal(report.pluginUi, "verified");
+  assert.deepEqual(report.coverage, { verified: 1, total: 1, unverified: [] });
   assert.equal(report.surfaces.find((s) => s.id === "settings")?.status, "verified");
   assert.equal(report.checks.find((c) => c.id === "plugin-content" && c.surface === "settings")?.status, "PASS");
   await noInstance();

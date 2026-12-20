@@ -1,7 +1,7 @@
 import test from "node:test";
 import assert from "node:assert/strict";
 import { parseHarnessJson } from "../lib/preview-pure.mjs";
-import { classifySurface, defaultSurfaceOf, discoverSurfaces, formatSurfaceReport, modesNeedingWorkspace, resolveUrls, scanFrontendSource, selectSurfaces, SurfaceError, verdictOf, verdictPasses } from "../lib/surfaces.mjs";
+import { classifySurface, coverageOf, defaultSurfaceOf, discoverSurfaces, formatSurfaceReport, modesNeedingWorkspace, resolveUrls, scanFrontendSource, selectSurfaces, SurfaceError, verdictOf, verdictPasses } from "../lib/surfaces.mjs";
 
 const none = parseHarnessJson({});
 const ids = (list) => list.map((s) => s.id);
@@ -119,21 +119,30 @@ test("classifySurface: failures win, problems fail, unselected skip, context-onl
   assert.equal(classifySurface({ surface: view, selected: true, checks: [check("load", "other", "FAIL")] }).status, "skipped");
 });
 
-test("verdict: failed > verified > no-ui > unverified, and only verified/no-ui pass by default", () => {
+test("verdict: failed > verified (all) > partial (some) > no-ui > unverified, and only verified/partial/no-ui pass by default", () => {
   const s = (status) => ({ status });
   assert.equal(verdictOf([s("verified"), s("failed")]), "failed");
-  assert.equal(verdictOf([s("verified"), s("undetectable"), s("skipped")]), "verified");
+  assert.equal(verdictOf([s("verified"), s("verified")]), "verified");
+  assert.equal(verdictOf([s("verified"), s("undetectable"), s("skipped")]), "partial");
   assert.equal(verdictOf([]), "no-ui");
   assert.equal(verdictOf([s("skipped"), s("undetectable")]), "unverified");
-  assert.deepEqual(["verified", "no-ui", "unverified", "failed"].map((v) => verdictPasses(v)), [true, true, false, false]);
+  assert.deepEqual(["verified", "partial", "no-ui", "unverified", "failed"].map((v) => verdictPasses(v)), [true, true, true, false, false]);
   assert.equal(verdictPasses("unverified", { allowUnverified: true }), true);
   assert.equal(verdictPasses("failed", { allowUnverified: true }), false);
+});
+
+test("coverage names the surfaces a partial verdict leaves unverified", () => {
+  const surfaces = [{ id: "v", status: "verified", reason: "ok" }, { id: "a", status: "undetectable", reason: "needs a placement" }, { id: "b", status: "skipped", reason: "not selected" }];
+  assert.deepEqual(coverageOf(surfaces), { verified: 1, total: 3, unverified: [{ id: "a", status: "undetectable", reason: "needs a placement" }, { id: "b", status: "skipped", reason: "not selected" }] });
+  assert.deepEqual(coverageOf([]), { verified: 0, total: 0, unverified: [] });
 });
 
 test("formatSurfaceReport lists every surface with status and reason; the empty plugin says so", () => {
   const text = formatSurfaceReport({ surfaces: [{ id: "v", kind: "view", status: "verified", reason: "ok" }, { id: "a", kind: "action", status: "undetectable", reason: "needs a placement" }], verdict: "verified" });
   assert.match(text, /verified\s+v\s+view\s+ok/);
   assert.match(text, /undetectable\s+a\s+action\s+needs a placement/);
+  const partial = formatSurfaceReport({ surfaces: [{ id: "v", kind: "view", status: "verified" }, { id: "a", kind: "action", status: "undetectable" }], verdict: "partial" });
+  assert.match(partial, /plugin UI: partial \(1 of 2 surfaces verified; NOT verified: a\)/);
   assert.match(formatSurfaceReport({ surfaces: [], verdict: "no-ui" }), /no UI surfaces/);
   assert.doesNotMatch(formatSurfaceReport({ surfaces: [], verdict: "not reached" }), /no UI surfaces/);
 });
