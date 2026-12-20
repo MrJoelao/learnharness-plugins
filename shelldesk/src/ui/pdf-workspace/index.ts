@@ -1478,9 +1478,8 @@ export function mountPdfWorkspace(
       await loadFile(file);
     },
     goToPage(tabId: string | null, page: number) {
-      const tab = tabId === null
-        ? activeTabId ? tabs.get(activeTabId) : null
-        : [...tabs.values()].find((candidate) => candidate.state.id === tabId);
+      if (tabId === null) return false;
+      const tab = [...tabs.values()].find((candidate) => candidate.state.id === tabId);
       if (!tab || !tab.state.totalPages) return false;
       activateTab(tab.state.id);
       tab.state.currentPage = clampPage(page, tab.state.totalPages);

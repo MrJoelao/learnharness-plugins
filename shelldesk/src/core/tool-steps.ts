@@ -24,7 +24,7 @@ export interface ToolStepView {
   output: { title: string; text: string; truncated: boolean } | null;
   links: ToolStepLink[];
   pages: string | null;
-  /** The pages read as numbers, each one can be opened in the PDF `pdfTabId`. */
+  /** The pages read as numbers, each one can be opened in the PDF `pdfTabId`; empty when that document is unknown, so the pages stay plain text. */
   pageNumbers: number[];
   /** Pages read beyond `pageNumbers`. */
   morePages: number;
@@ -142,7 +142,7 @@ export function describeToolStep(call: ProjectedToolCall, awaiting: ReadonlySet<
       : null,
     links,
     pages,
-    pageNumbers,
+    pageNumbers: pdfTabId === null ? [] : pageNumbers,
     morePages,
     pdfTabId,
     hasLabCheckCard: call.name === "propose_lab_check" && state === "ok",
