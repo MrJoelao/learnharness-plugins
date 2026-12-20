@@ -6,7 +6,7 @@
 import assert from "node:assert/strict";
 import { execFileSync, spawn, spawnSync, type ChildProcess } from "node:child_process";
 import { existsSync } from "node:fs";
-import { chmod, mkdir, mkdtemp, readFile, readdir, rm, writeFile } from "node:fs/promises";
+import { chmod, mkdtemp, readFile, readdir, rm, writeFile } from "node:fs/promises";
 import { createConnection, createServer, type AddressInfo } from "node:net";
 import { tmpdir, userInfo } from "node:os";
 import { delimiter, join } from "node:path";
@@ -137,8 +137,8 @@ describe("ssh_config destinations", { skip }, () => {
 
   before(async () => {
     root = await mkdtemp(join(tmpdir(), "shelldesk-sshd-"));
-    tmp = join(root, "tmp");
-    await mkdir(tmp);
+    // Short on purpose: macOS temp roots under /var/folders leave no room for a unix socket path.
+    tmp = await mkdtemp("/tmp/shdt-");
     identity = join(root, "id");
     execFileSync("ssh-keygen", ["-q", "-t", "ed25519", "-N", "", "-f", identity]);
     await writeFile(join(root, "authorized_keys"), await readFile(`${identity}.pub`));
@@ -206,6 +206,7 @@ describe("ssh_config destinations", { skip }, () => {
     await call("cm-disconnect", { workspaceId: "ws" });
     await Promise.all([jump.stop(), middle.stop(), dest.stop()]);
     await rm(root, { recursive: true, force: true });
+    await rm(tmp, { recursive: true, force: true });
   });
 
   const target = (host: string, port = 22) => ({ host, port, username });
