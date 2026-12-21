@@ -188,7 +188,7 @@ npm run install:plugin <id>
 
 ## Code search for refactors
 
-Use `rg -l` to find candidate files, then `rg -n` within those files to locate relevant lines. Read the definition, callers, and tests in focused ranges, expanding only when the change needs more context. Prefer TypeScript Find All References for symbol moves or renames when a language server is available. If the shell has no `rg`, use `npm run --silent rg --` followed by the same arguments after `npm ci`.
+Use `rg -l` to find candidate files, then `rg -n` within those files to locate relevant lines. Read the definition, callers, and tests in focused ranges, expanding only when the change needs more context. Prefer TypeScript Find All References for symbol moves or renames when a language server is available. If the shell has no `rg`, run `npm run --silent rg -- ...` from the repository root with repository-relative paths after `npm ci`.
 
 ## Plugin dev harness
 
