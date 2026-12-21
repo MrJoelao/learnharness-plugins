@@ -25,7 +25,7 @@
     "plugin:restart": "node harness/restart.mjs",
     "test:ui": "node harness/test-ui.mjs",
     "test:harness:e2e": "node --test --test-concurrency=1 harness/test/e2e.test.mjs",
-    "rg": "node scripts/rg.cjs"
+    "rg": "node scripts/rg.mjs"
   },
   "devDependencies": {
     "@types/node": "24.13.3",
