@@ -186,6 +186,10 @@ npm run install:plugin <id>
 
 ---
 
+## Code search for refactors
+
+Use `rg -l` to find candidate files, then `rg -n` within those files to locate relevant lines. Read the definition, callers, and tests in focused ranges, expanding only when the change needs more context. Prefer TypeScript Find All References for symbol moves or renames when a language server is available. If the shell has no `rg`, use `npm run --silent rg --` followed by the same arguments after `npm ci`.
+
 ## Plugin dev harness
 
 Preview, UI-test and review plugins in an isolated host instance: `npm run plugin:setup`, `plugin:doctor`, `plugin:preview`, `plugin:browser`, `plugin:stop`, `test:ui`. Single reference: [`docs/plugin-dev-harness.md`](docs/plugin-dev-harness.md). Agent skill: `plugin-ui-review` (`.claude/skills/`, `.agents/skills/`). T3 actions: `t3.json`. Never run `install:plugin` without an explicit scratch target, never kill processes by name or port, stop every instance you start.
