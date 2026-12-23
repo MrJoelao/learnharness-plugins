@@ -455,7 +455,7 @@ export function mountAssistant(options: MountAssistantOptions): { dispose(): voi
   }
   clearButton.addEventListener("click", () => {
     if (clearButton.getAttribute("aria-disabled") === "true") return;
-    setClearArmed(clearConfirm.hidden);
+    setClearArmed(Boolean(clearConfirm.hidden));
   }, { signal: widgetSignal });
   clearConfirm.addEventListener("click", () => {
     setClearArmed(false);
@@ -703,7 +703,7 @@ export function mountAssistant(options: MountAssistantOptions): { dispose(): voi
     contextHost.setAttribute("aria-expanded", String(open));
     contextHost.classList.toggle("is-open", open);
   }
-  contextHost.addEventListener("click", () => setContextOpen(contextPanel.hidden), { signal: widgetSignal });
+  contextHost.addEventListener("click", () => setContextOpen(Boolean(contextPanel.hidden)), { signal: widgetSignal });
   document.addEventListener("pointerdown", (event) => {
     const target = event.target instanceof Node ? event.target : null;
     if (!contextPanel.hidden && !contextPanel.contains(target) && !contextHost.contains(target)) setContextOpen(false);
