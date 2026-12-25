@@ -24,10 +24,12 @@
     "plugin:stop": "node harness/stop.mjs",
     "plugin:restart": "node harness/restart.mjs",
     "test:ui": "node harness/test-ui.mjs",
-    "test:harness:e2e": "node --test --test-concurrency=1 harness/test/e2e.test.mjs"
+    "test:harness:e2e": "node --test --test-concurrency=1 harness/test/e2e.test.mjs",
+    "rg": "node scripts/rg.mjs"
   },
   "devDependencies": {
     "@types/node": "24.13.3",
+    "@vscode/ripgrep": "1.18.0",
     "axe-core": "4.14.1",
     "esbuild": "0.28.2",
     "tsx": "4.23.12",
