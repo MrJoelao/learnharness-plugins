@@ -24,6 +24,12 @@ export interface ToolStepView {
   output: { title: string; text: string; truncated: boolean } | null;
   links: ToolStepLink[];
   pages: string | null;
+  /** The pages read as numbers, each one can be opened in the PDF `pdfTabId`; empty when that document is unknown, so the pages stay plain text. */
+  pageNumbers: number[];
+  /** Pages read beyond `pageNumbers`. */
+  morePages: number;
+  /** The PDF tab the pages were read from; null when unknown. */
+  pdfTabId: string | null;
   /** The call proposed a lab check whose card is in the conversation. */
   hasLabCheckCard: boolean;
 }
@@ -103,9 +109,12 @@ export function describeToolStep(call: ProjectedToolCall, awaiting: ReadonlySet<
 
   const links: ToolStepLink[] = [];
   let pages: string | null = null;
+  let pageNumbers: number[] = [];
+  let morePages = 0;
+  let pdfTabId: string | null = null;
   for (const artifact of call.artifacts ?? []) {
     if (artifact.kind === "link") links.push({ title: artifact.title, url: artifact.url, host: hostOf(artifact.url) });
-    else pages = artifact.pages;
+    else ({ pages, numbers: pageNumbers, more: morePages, tabId: pdfTabId } = artifact);
   }
 
   const { outcome } = call;
@@ -133,6 +142,9 @@ export function describeToolStep(call: ProjectedToolCall, awaiting: ReadonlySet<
       : null,
     links,
     pages,
+    pageNumbers: pdfTabId === null ? [] : pageNumbers,
+    morePages,
+    pdfTabId,
     hasLabCheckCard: call.name === "propose_lab_check" && state === "ok",
   };
 }

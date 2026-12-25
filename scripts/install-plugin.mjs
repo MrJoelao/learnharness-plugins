@@ -4,7 +4,8 @@
  * Usage:
  *   node scripts/install-plugin.mjs <plugin-folder-or-id> [target-plugins-directory]
  *
- * Without a target it installs into ~/.config/LearnHarness-forked/data/plugins, creating it if missing.
+ * Without a target it installs into the REAL desktop profile (~/.config/LearnHarness-forked/data/plugins),
+ * creating it if missing. To try a plugin without touching it use `npm run plugin:preview`.
  *
  * Example:
  *   node scripts/install-plugin.mjs shelldesk

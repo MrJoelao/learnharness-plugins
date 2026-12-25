@@ -33,6 +33,19 @@ npm run create:plugin <id> "Nome" -- --template=lab
 npm run install:plugin <id> [/percorso/a/data/plugins]   # predefinito: ~/.config/LearnHarness-forked/data/plugins
 ```
 
+Attenzione: senza percorso, `install:plugin` scrive nel profilo desktop reale.
+
+Per vedere e testare un plugin in una istanza isolata (host agganciato, nessun profilo reale):
+
+```bash
+npm ci && npm run plugin:setup && npm run plugin:doctor
+npm run plugin:preview -- <id> --detach
+npm run test:ui -- <id>
+npm run plugin:stop
+```
+
+Dettagli, skill e sicurezza: [`docs/plugin-dev-harness.md`](docs/plugin-dev-harness.md).
+
 Il template può essere `lab`, `library` o `tool`. Prima di scrivere codice conviene leggere `docs/plugin-authoring.md`.
 
 ## Licenza

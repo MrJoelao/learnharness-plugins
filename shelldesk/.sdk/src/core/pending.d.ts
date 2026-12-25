@@ -45,11 +45,11 @@ export interface PendingQuestion extends PendingToolCall {
 }
 /** Tools that render in the question dock and gate the composer. The
  * probe-phase names join their teach twins; old records keep teach names. */
-export declare const QUESTION_TOOLS: readonly ["quiz", "probe", "ask_user_question", "explain", "recall"];
+export declare const QUESTION_TOOLS: readonly ["quiz", "probe", "ask_user_question", "explain", "recall", "widget_check"];
 /** The tool→kind map (the dock's own fold, named once — the dismissal
  *  path and the dock must never disagree on what a tool is). The probe
  *  names fold onto their teach kinds — the dock is kind-driven. */
-export declare function toolQuestionKind(tool: string): "quiz" | "ask" | "explain";
+export declare function toolQuestionKind(tool: string): "quiz" | "ask" | "explain" | "widget";
 /** The tools a user may toggle off in settings — THE DEFINITIVE LIST
  *  (adjudicated 2026-09-19, P2 reconciliation: the sub-agent JOB tools
  *  only — research/visual/pdf). Deliberately NOT toggleable, ever:

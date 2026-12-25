@@ -5,6 +5,11 @@ LearnHarness's Node server with filesystem/network access; frontends run in the 
 page. Install only code you trust. The API does not expose provider credentials or
 relax Electron renderer isolation.
 
+> **Warning:** `npm run install:plugin` (`scripts/install-plugin.mjs`) installs into the
+> REAL desktop profile (`~/.config/LearnHarness-forked/data/plugins`) unless you pass an
+> explicit target directory. To try a plugin safely use the isolated preview instead:
+> [`plugin-dev-harness.md`](plugin-dev-harness.md).
+
 This guide describes the matching source/build's API v1. API v1 can gain capabilities
 without changing its API number. Use documentation/types matching the target app, and
 set `minAppVersion` to a version that actually supplies every capability you use.

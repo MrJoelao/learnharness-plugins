@@ -447,6 +447,7 @@ export function activate(ctx: PluginFrontendContext): () => void {
                 return { target, output: terminalPanel.getRecentOutput(), episodes: terminalPanel.getRecentEpisodes(), cwd: terminalPanel.getCwd() };
               },
               getTerminalCommandTarget: () => terminalPanel,
+              openPdfPage: (tabId, page) => pdfWorkspace?.goToPage(tabId, page) ?? false,
               initialPreferences: assistantPreferences,
               onPreferencesChange: (preferences) => {
                 assistantPreferences = preferences;

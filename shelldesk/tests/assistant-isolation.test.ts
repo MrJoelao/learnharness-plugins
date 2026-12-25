@@ -12,7 +12,7 @@ import type { ActiveConnection } from "../src/types/connection.ts";
 type Handler = (input: unknown) => Promise<unknown> | unknown;
 interface InitResult { snapshot: { sessionId: string } }
 interface AnswerResult { ok: boolean; error?: string }
-interface ToolResult { content: Array<{ text: string }> }
+interface ToolResult { content: Array<{ text: string }>; isError?: boolean }
 interface ExecutableTool { name: string; execute(id: string, args: unknown, signal: AbortSignal): Promise<ToolResult> }
 
 const localConn = (name: string): ActiveConnection => ({
@@ -97,10 +97,14 @@ async function setup() {
   return { dataDirectory, definitions, unregistered, sessions, answers, fail, call, send };
 }
 
-async function runTool(def: PluginAgentDefinition, name: string, args: unknown): Promise<string> {
+async function runToolResult(def: PluginAgentDefinition, name: string, args: unknown) {
   const tool = def.tools?.find((t) => t.name === name) as ExecutableTool | undefined;
   assert.ok(tool, `${name} is registered`);
-  return (await tool.execute("c", args, new AbortController().signal)).content[0]!.text;
+  return tool.execute("c", args, new AbortController().signal);
+}
+
+async function runTool(def: PluginAgentDefinition, name: string, args: unknown): Promise<string> {
+  return (await runToolResult(def, name, args)).content[0]!.text;
 }
 
 const readPdf = (def: PluginAgentDefinition) => runTool(def, "read_pdf", { pages: "1" });
@@ -372,4 +376,22 @@ test("ai-agent-rewind cuts before a user message and drops the lab checks after 
   assert.equal(((await s.call("ai-agent-rewind", { sessionId: id, messageCount: 1 })) as CutResult).ok, false, "only before a user message");
   s.sessions.get(id)!.status = "running";
   assert.deepEqual(await s.call("ai-agent-rewind", { sessionId: id, messageCount: 0 }), { ok: false, error: "Attendi che l’assistente finisca di rispondere." });
+});
+
+test("read_pdf names only the pages the PDF has, for direct and fallback reads", async () => {
+  const s = await setup();
+  await mkdir(join(s.dataDirectory, "pdf-cache", "wsA"), { recursive: true });
+  await writeFile(join(s.dataDirectory, "pdf-cache", "wsA", "tabA.pdf"), "x");
+  const id = await initSession(s);
+  await s.send(id, { workspaceId: "wsA", activePdfTabId: "tabA", activePdfTotalPages: 20 });
+  const def = s.definitions.get(s.sessions.get(id)!.definitionId)!;
+  assert.match(await runTool(def, "read_pdf", { pages: "18-22" }), /^\[PDF pages read: 18-20\] \[PDF tab: tabA\]/);
+  assert.match(await runTool(def, "read_pdf", { pages: "25" }), /outside this PDF/);
+  for (const pages of ["25", "all", "2, 7-"]) {
+    const result = await runToolResult(def, "read_pdf", { pages });
+    assert.equal(result.isError, true, pages);
+    assert.match(result.content[0]!.text, pages === "25" ? /outside this PDF/ : /Unrecognised page spec/);
+  }
+  assert.match(await runTool(def, "read_pdf", { question: "q", pages: "19-30" }), /^\[PDF pages read: 19-20\] \[PDF tab: tabA\]/);
+  assert.match(await runTool(def, "read_pdf", { question: "q" }), /^\[PDF pages read: 1-5\] \[PDF tab: tabA\]/);
 });
