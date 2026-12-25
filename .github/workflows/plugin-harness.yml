@@ -23,6 +23,7 @@ jobs:
     timeout-minutes: 5
     outputs:
       host_verify: ${{ steps.detect.outputs.host_verify }}
+      e2e_matrix: ${{ steps.detect.outputs.e2e_matrix }}
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7
         with:
@@ -63,6 +64,11 @@ jobs:
             echo "host_verify=false" >> "$GITHUB_OUTPUT"
             echo "host-verify: SKIPPED — host pin unchanged, already verified by host CI at $pin" >> "$GITHUB_STEP_SUMMARY"
           fi
+          if [ "$EVENT" = "workflow_dispatch" ] || { [ "$EVENT" = "push" ] && [ "$REF" = "refs/heads/main" ]; }; then
+            echo 'e2e_matrix=[{"os":"ubuntu-24.04","chrome":"/usr/bin/google-chrome"},{"os":"macos-latest","chrome":"/Applications/Google Chrome.app/Contents/MacOS/Google Chrome"}]' >> "$GITHUB_OUTPUT"
+          else
+            echo 'e2e_matrix=[{"os":"ubuntu-24.04","chrome":"/usr/bin/google-chrome"}]' >> "$GITHUB_OUTPUT"
+          fi
 
   plugins:
     name: Plugins (build, typecheck, test, validate) (${{ matrix.os }})
@@ -89,18 +95,14 @@ jobs:
 
   harness-e2e:
     name: Harness e2e (pinned host) (${{ matrix.os }})
-    needs: plugins
+    needs: changes
     runs-on: ${{ matrix.os }}
     timeout-minutes: 45
     strategy:
       fail-fast: false
       matrix:
-        include:
-          # Chrome is preinstalled on both runner images; the Linux one is the same Chrome the host CI uses.
-          - os: ubuntu-24.04
-            chrome: /usr/bin/google-chrome
-          - os: macos-latest
-            chrome: /Applications/Google Chrome.app/Contents/MacOS/Google Chrome
+        # Chrome is preinstalled on both runner images; macOS runs on main/dispatch while PRs/dev run Ubuntu in parallel with plugins.
+        include: ${{ fromJSON(needs.changes.outputs.e2e_matrix) }}
     env:
       CHROME_PATH: ${{ matrix.chrome }}
     steps:
