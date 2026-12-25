@@ -1,0 +1,12 @@
+{
+  "learnharness-plugins": {
+    "enabled": true,
+    "Stop": [
+      {
+        "type": "command",
+        "command": "sh -c 'd=$(git rev-parse --show-toplevel 2>/dev/null) || exit 0; cd \"$d\" && [ -d node_modules ] || exit 0; git status --porcelain | grep -qE \"\\.(ts|tsx)$\" || exit 0; npm run typecheck'",
+        "timeout": 120
+      }
+    ]
+  }
+}

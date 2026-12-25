@@ -102,7 +102,7 @@ LearnHarness strictly enforces:
 ```css
 *:focus, *:focus-visible { outline: none; }
 ```
-Surfaces communicate focus through subtle border color changes (`border-color: var(--primary)`), never glowing outline rings or box-shadow halos.
+Surfaces communicate focus through subtle border color changes (`color-mix(in srgb, var(--foreground) 25%, var(--border))`), never glowing outline rings, box-shadow halos, or stark pure-white `var(--primary)` borders in dark theme.
 
 ### 7. Thin Native Scrollbar
 Plugins inherit the host's dark thin scrollbar:
@@ -113,7 +113,7 @@ scrollbar-color: var(--border) transparent;
 
 ---
 
-## 🚫 The $unslop Anti-Pattern Checklist (Zero Slop)
+## 🚫 The `unslop` Anti-Pattern Checklist (Zero Slop)
 
 Before committing any UI code, verify:
 - [ ] **No purple/violet AI gradients**: No `linear-gradient(...)` across cards or backgrounds.
@@ -168,7 +168,7 @@ npm test
 
 # 4. Implement UI using ctx.ui (dialogs, menus, pickers) and shared/plugin-base.css (.lh-*).
 
-# 5. Validate against architecture, lifecycle cleanup, and $unslop rules:
+# 5. Validate against architecture, lifecycle cleanup, and unslop rules:
 npm run typecheck
 npm run validate <id>
 
@@ -192,4 +192,4 @@ When the symbol and likely scope are known, start with one targeted `rg -n -w` s
 
 ## Plugin dev harness
 
-Preview, UI-test and review plugins in an isolated host instance: `npm run plugin:setup`, `plugin:doctor`, `plugin:preview`, `plugin:browser`, `plugin:stop`, `test:ui`. Single reference: [`docs/plugin-dev-harness.md`](docs/plugin-dev-harness.md). Agent skill: `plugin-ui-review` (`.claude/skills/`, `.agents/skills/`). T3 actions: `t3.json`. Never run `install:plugin` without an explicit scratch target, never kill processes by name or port, stop every instance you start.
+Preview, UI-test and review plugins in an isolated host instance: `npm run plugin:setup`, `plugin:doctor`, `plugin:preview`, `plugin:browser`, `plugin:stop`, `test:ui`. Single reference: [`docs/plugin-dev-harness.md`](docs/plugin-dev-harness.md). Agent skill: `plugin-ui-review` (`.claude/skills/`, `.agents/skills/`). T3 actions: `t3.json`. Never run `install:plugin` without an explicit scratch target unless the user explicitly asks to install into the real desktop profile; never kill processes by name or port; stop every instance you start.
