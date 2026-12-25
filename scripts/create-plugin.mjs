@@ -3,7 +3,10 @@
  * Scaffold a new LearnHarness plugin with standard archetypes and $unslop design system.
  *
  * Usage:
- *   node scripts/create-plugin.mjs <plugin-id> [Plugin Display Name] [--template=lab|library|tool]
+ *   node scripts/create-plugin.mjs <plugin-id> [Plugin Display Name] [--template=lab|library|tool] [--dir <parentDir>]
+ *
+ * By default the plugin is created in the repo root and registered as an npm workspace. With --dir it is
+ * created under <parentDir> and not registered (preview/test it with `--path`).
  *
  * Templates:
  *   - lab (default): Interactive Study Hub simulator (top toolbar, split workbench/telemetry, copilot AI pill)
@@ -23,7 +26,7 @@ const repoRoot = path.resolve(__dirname, "..");
 
 const rawArgs = process.argv.slice(2);
 if (rawArgs.length === 0 || rawArgs.includes("--help") || rawArgs.includes("-h")) {
-  console.log("Usage: node scripts/create-plugin.mjs <plugin-id> [Plugin Name] [--template=lab|library|tool]");
+  console.log("Usage: node scripts/create-plugin.mjs <plugin-id> [Plugin Name] [--template=lab|library|tool] [--dir <parentDir>]");
   console.log("Templates:");
   console.log("  --template=lab      (default) Interactive Study Hub simulator with toolbar, telemetry, and Copilot AI");
   console.log("  --template=library  Card/resource collection with search bar, grid, and modal dialog");
@@ -32,10 +35,19 @@ if (rawArgs.length === 0 || rawArgs.includes("--help") || rawArgs.includes("-h")
 }
 
 let template = "lab";
+let parentDir = repoRoot;
 const filteredArgs = [];
-for (const arg of rawArgs) {
+for (let i = 0; i < rawArgs.length; i += 1) {
+  const arg = rawArgs[i];
   if (arg.startsWith("--template=")) {
     template = arg.slice("--template=".length).toLowerCase();
+  } else if (arg === "--dir" || arg.startsWith("--dir=")) {
+    const value = arg === "--dir" ? rawArgs[(i += 1)] : arg.slice("--dir=".length);
+    if (!value) {
+      console.error("Error: --dir requires a path argument.");
+      process.exit(1);
+    }
+    parentDir = path.resolve(process.cwd(), value);
   } else {
     filteredArgs.push(arg);
   }
@@ -52,7 +64,8 @@ if (!pluginId || !/^[a-z0-9]+(?:-[a-z0-9]+)*$/.test(pluginId)) {
   process.exit(1);
 }
 
-const targetDir = path.join(repoRoot, pluginId);
+const targetDir = path.join(parentDir, pluginId);
+const inWorkspace = parentDir === repoRoot;
 if (fs.existsSync(targetDir)) {
   console.error(`Error: Plugin directory already exists: ${targetDir}`);
   process.exit(1);
@@ -188,7 +201,8 @@ fs.writeFileSync(path.join(targetDir, "scripts", "build.mjs"), buildScript);
 // 6. Template specific files
 let mainTs = "";
 let backendTs = "";
-let stylesCss = `@import "../../shared/plugin-base.css";\n\n`;
+const baseCssImport = path.relative(path.join(targetDir, "src"), path.join(repoRoot, "shared", "plugin-base.css")).split(path.sep).join("/");
+let stylesCss = `@import "${baseCssImport}";\n\n`;
 let testTs = "";
 
 if (template === "lab") {
@@ -468,6 +482,17 @@ test("${pluginName}: backend initializes cleanly", () => {
 `;
 }
 
+// Optional dev harness config: only views need one (registered modes and settings are discovered).
+if (template !== "lab") {
+  const viewId = template === "library" ? `${pluginId}-library` : `${pluginId}-view`;
+  const harnessConfig = {
+    $schema: path.relative(path.join(targetDir, "dev"), path.join(repoRoot, "harness", "schema", "plugin-harness.schema.json")).split(path.sep).join("/"),
+    surfaces: [{ id: "main", kind: "view", viewId, ready: `.${pluginId}-root` }]
+  };
+  fs.mkdirSync(path.join(targetDir, "dev"), { recursive: true });
+  fs.writeFileSync(path.join(targetDir, "dev", "harness.json"), JSON.stringify(harnessConfig, null, 2) + "\n");
+}
+
 fs.writeFileSync(path.join(targetDir, "src", "styles.css"), stylesCss);
 fs.writeFileSync(path.join(targetDir, "src", "main.ts"), mainTs);
 fs.writeFileSync(path.join(targetDir, "src", "backend.ts"), backendTs);
@@ -491,7 +516,7 @@ fs.writeFileSync(path.join(targetDir, "README.md"), readmeMd);
 
 // Update root package.json workspaces if exists
 const rootPkgPath = path.join(repoRoot, "package.json");
-if (fs.existsSync(rootPkgPath)) {
+if (inWorkspace && fs.existsSync(rootPkgPath)) {
   try {
     const rootPkg = JSON.parse(fs.readFileSync(rootPkgPath, "utf8"));
     if (Array.isArray(rootPkg.workspaces) && !rootPkg.workspaces.includes(pluginId)) {
@@ -508,4 +533,6 @@ if (fs.existsSync(rootPkgPath)) {
 }
 
 console.log(`✔ Plugin '${pluginName}' scaffolded successfully at: ${targetDir}`);
-console.log(`  cd ${pluginId} && npm install && npm test && npm run build`);
+console.log(inWorkspace
+  ? `  cd ${pluginId} && npm test && npm run build, then: npm run plugin:preview -- ${pluginId}`
+  : `  cd ${targetDir} && npm test && npm run build, then: npm run plugin:preview -- --path ${targetDir}`);

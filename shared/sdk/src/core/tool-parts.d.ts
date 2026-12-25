@@ -26,7 +26,8 @@
  * execute acks, the learner's buildAnswer). A parse failure renders the
  * quiet fallback, never a crash.
  */
-import { type AskToolInput, type QuizToolInput, type ExplainToolInput } from "./question-core.ts";
+import { Type, type Static } from "typebox";
+import { type WidgetCheckToolInput, type AskToolInput, type QuizToolInput, type ExplainToolInput } from "./question-core.ts";
 import { type ProbeDoneInput } from "./contracts/probe.ts";
 import { type PluginQuestionSnapshot } from "./plugin-questions.ts";
 /** View metadata, not model arguments, owns plugin question role/position. */
@@ -67,8 +68,28 @@ export declare function parseAskInput(input: unknown): AskToolInput | undefined;
  *  variants share the same fields; the teacher's nodeId is an unknown
  *  key Value.Clean strips, same as the quiz seam. */
 export declare function parseExplainInput(input: unknown): ExplainToolInput | undefined;
+/** widget_check parse for DISPLAY: the call schema plus the boundary's own
+ *  contract, so a call the tool rejected never renders as answerable. */
+export declare function parseWidgetCheckInput(input: unknown): WidgetCheckToolInput | undefined;
+declare const problemWidgetObject: Type.TObject<{
+    widget: Type.TObject<{
+        title: Type.TString;
+        description: Type.TString;
+        type: Type.TOptional<Type.TString>;
+        steps: Type.TOptional<Type.TArray<Type.TObject<{
+            title: Type.TString;
+            state: Type.TOptional<Type.TUnknown>;
+        }>>>;
+        controls: Type.TOptional<Type.TArray<Type.TString>>;
+        interactions: Type.TOptional<Type.TArray<Type.TString>>;
+    }>;
+    answerFormat: Type.TString;
+}>;
+/** The widget a practice `problem` call carries (both `widget` and `answerFormat`), or undefined for a text-only problem. */
+export declare function parseProblemWidget(input: unknown): Static<typeof problemWidgetObject> | undefined;
 /** One display-validity decision for dock authority and recovery. Does not
  * mutate the recorded input or invent missing authoring fields. */
-export declare function parseQuestionInput(tool: string, input: unknown): QuizToolInput | AskToolInput | ExplainToolInput | undefined;
+export declare function parseQuestionInput(tool: string, input: unknown): QuizToolInput | AskToolInput | ExplainToolInput | WidgetCheckToolInput | undefined;
 /** probe_done parse — the core-owned schema the tool itself declares. */
 export declare function parseProbeDoneInput(input: unknown): ProbeDoneInput | undefined;
+export {};

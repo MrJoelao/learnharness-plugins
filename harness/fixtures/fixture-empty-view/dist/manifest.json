@@ -1,0 +1,10 @@
+{
+  "apiVersion": 1,
+  "id": "fixture-empty-view",
+  "name": "Fixture Empty View",
+  "version": "0.0.0",
+  "minAppVersion": "0.7.0",
+  "description": "Framework fixture for the plugin dev harness: a view whose mount renders nothing; test:ui must fail.",
+  "main": "main.js",
+  "styles": "styles.css"
+}

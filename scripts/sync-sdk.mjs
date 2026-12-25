@@ -7,12 +7,14 @@
  *   node scripts/sync-sdk.mjs [--from-learnharness <path>]
  *
  * Environment:
- *   LEARNHARNESS_PATH  Path to the LearnHarness repository (defaults to ../learnharness)
+ *   LEARNHARNESS_PATH  Path to the LearnHarness repository (defaults to ../learnharness,
+ *                      then the host prepared by `npm run plugin:setup`)
  */
 import fs from "node:fs";
 import path from "node:path";
 import { spawnSync } from "node:child_process";
 import { fileURLToPath } from "node:url";
+import { resolveHost } from "../harness/lib/host.mjs";
 
 const __dirname = path.dirname(fileURLToPath(import.meta.url));
 const repoRoot = path.resolve(__dirname, "..");
@@ -40,7 +42,14 @@ function parseLearnHarnessPath(argv) {
   if (process.env.LEARNHARNESS_PATH) {
     return path.resolve(process.cwd(), process.env.LEARNHARNESS_PATH);
   }
-  return path.resolve(repoRoot, "../learnharness");
+  const sibling = path.resolve(repoRoot, "../learnharness");
+  if (fs.existsSync(sibling)) return sibling;
+  const host = resolveHost();
+  if (host?.status.level === "error") {
+    console.error(`Error: the prepared host is unusable: ${host.status.message}. Run: ${host.status.hint}`);
+    process.exit(1);
+  }
+  return host?.dir ?? sibling;
 }
 
 function usesLocalSdk(pkg) {
@@ -90,6 +99,13 @@ if (result.error) {
 if (result.status !== 0) {
   process.exit(result.status ?? 1);
 }
+
+const head = spawnSync("git", ["rev-parse", "HEAD"], { cwd: learnHarnessRoot, encoding: "utf8" });
+const stampPath = path.join(repoRoot, "harness", "sdk-source.json");
+if (head.status === 0) {
+  fs.writeFileSync(stampPath, `${JSON.stringify({ commit: head.stdout.trim() }, null, 2)}\n`);
+  console.log(`Recorded SDK source commit ${head.stdout.trim().slice(0, 12)} in harness/sdk-source.json`);
+} else fs.rmSync(stampPath, { force: true });
 
 const workspaces = discoverSdkWorkspaces();
 for (const ws of workspaces) {

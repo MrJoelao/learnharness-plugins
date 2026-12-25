@@ -8,6 +8,8 @@ export declare const PATHS: {
     /** Chat sessions (AI SDK UIMessage transcripts, one JSON file per chat). */
     readonly chats: string;
     readonly workspaces: string;
+    /** Sidebar plugin page entries (pages.json), one per plugin. */
+    readonly pluginPages: string;
     readonly graph: string;
     readonly materials: string;
     readonly study: string;
@@ -50,6 +52,7 @@ export declare const SOURCES_FILE: string;
 export declare const SOURCE_ORGANIZATION_FILE: string;
 /** Chat folder organization, ordering, and archive metadata. */
 export declare const CHAT_ORGANIZATION_FILE: string;
+export declare const PLUGIN_PAGES_FILE: string;
 export declare const WORKSPACE_INDEX_FILE: string;
 /** The layout ledger (read-modify-write like sources.json): nodeId →
  *  {x,y} resting positions from the incremental settle (core/layout.ts).

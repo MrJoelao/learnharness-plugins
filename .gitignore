@@ -1,5 +1,9 @@
-node_modules/
+node_modules
 dist/
 .DS_Store
 .t3/
 .orch/
+.cache/
+artifacts/
+!harness/fixtures/**/dist/
+.alone/

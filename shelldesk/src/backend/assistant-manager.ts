@@ -20,6 +20,7 @@ import {
   type AssistantContextSettings,
 } from "../core/assistant-settings.ts";
 import { redactSensitiveText } from "../core/redact.ts";
+import { clampPageSpec, type PageSpecResult } from "../core/tool-artifacts.ts";
 import {
   createEnvironmentCache,
   ENV_PROBE_COMMAND,
@@ -50,6 +51,7 @@ interface SessionRuntimeContext {
   workspaceId?: string;
   activePdfTabId?: string;
   activePdfName?: string;
+  activePdfTotalPages?: number;
   containerId?: string;
 }
 
@@ -66,6 +68,7 @@ interface AgentSendInput {
   workspaceId?: unknown;
   activePdfTabId?: unknown;
   activePdfName?: unknown;
+  activePdfTotalPages?: unknown;
   containerId?: unknown;
   pedagogicalMode?: unknown;
   /** Re-run the persisted last user message instead of appending the text again. */
@@ -115,6 +118,11 @@ function isThinkingLevel(value: unknown): value is NonNullable<PluginModelSpec["
   );
 }
 
+/** Names the pages and the PDF tab a read_pdf call used, so the UI can reopen exactly that PDF. */
+function pdfHeader(pages: string, tabId: string): string {
+  return `[PDF pages read: ${pages}] [PDF tab: ${tabId}]\n\n`;
+}
+
 function textResult(text: string, isError = false) {
   return {
     content: [{ type: "text" as const, text }],
@@ -145,6 +153,338 @@ const labAssertionSchema = Type.Union([
   Type.Object({ kind: Type.Literal("stdout-matches"), pattern: Type.String() }),
   Type.Object({ kind: Type.Literal("stderr-empty") }),
 ]);
+
+type AssistantToolResult = ReturnType<typeof textResult>;
+type RuntimeGetter = () => SessionRuntimeContext | undefined;
+
+function errorMessage(error: unknown): string {
+  return error instanceof Error ? error.message : String(error);
+}
+
+function clipPdfText(text: string): string {
+  return text.length > MAX_PDF_EXTRACT_CHARS ? `${text.slice(0, MAX_PDF_EXTRACT_CHARS)}\n... [truncated]` : text;
+}
+
+function activePdfRuntimeProblem(runtime: SessionRuntimeContext | undefined): AssistantToolResult | null {
+  if (!runtime?.workspaceId || !runtime?.activePdfTabId) {
+    return textResult("No active PDF is open in the current workspace.");
+  }
+  if (!isSafeId(runtime.workspaceId) || !isSafeId(runtime.activePdfTabId)) {
+    return textResult("Invalid active PDF identifier.", true);
+  }
+  return null;
+}
+
+async function activePdfFileProblem(pdfPath: string): Promise<AssistantToolResult | null> {
+  try {
+    const info = await stat(pdfPath);
+    return info.isFile() ? null : textResult("Active PDF file is not available on disk.");
+  } catch {
+    return textResult(
+      "The active PDF is not cached on disk (local PDF persistence may be disabled in settings). Rely on the visible page text in context.",
+    );
+  }
+}
+
+function pageSpecProblem(
+  spec: Exclude<PageSpecResult, { kind: "ok" }>,
+  requested: string,
+  totalPages: number | undefined,
+): AssistantToolResult {
+  return textResult(
+    spec.kind === "invalid"
+      ? `Unrecognised page spec '${spec.part}'; use e.g. 3, 5-7.`
+      : `Pages ${requested} are outside this PDF (${totalPages ?? "?"} pages).`,
+    true,
+  );
+}
+
+async function readPdfPages(
+  ctx: PluginBackendContext,
+  pdfPath: string,
+  tabId: string,
+  requestedPages: string,
+  totalPages: number | undefined,
+  signal: AbortSignal | undefined,
+): Promise<AssistantToolResult> {
+  const spec = clampPageSpec(requestedPages, totalPages);
+  if (spec.kind !== "ok") return pageSpecProblem(spec, requestedPages, totalPages);
+  const pages = spec.pages;
+  try {
+    const clipped = clipPdfText(await ctx.documents.extractPdfText(pdfPath, { pages, signal }));
+    return textResult(clipped ? `${pdfHeader(pages, tabId)}${clipped}` : `No extractable text found on pages ${pages}.`);
+  } catch (error) {
+    return textResult(`PDF text extraction failed: ${errorMessage(error)}`, true);
+  }
+}
+
+async function askPdfQuestion(
+  ctx: PluginBackendContext,
+  pdfPath: string,
+  tabId: string,
+  question: string | undefined,
+  pages: string | undefined,
+  totalPages: number | undefined,
+  signal: AbortSignal | undefined,
+): Promise<AssistantToolResult> {
+  const query = question ?? `Read and summarize pages ${pages ?? "1-5"} of this PDF.`;
+  try {
+    const result = await ctx.subagents.readPdf({ path: pdfPath, question: query, signal });
+    const header = result.pagesRead.length ? pdfHeader(result.pagesRead.join(", "), tabId) : "";
+    return textResult(`${header}${result.brief}`);
+  } catch (error) {
+    // Fallback to text extraction if vision subagent is unavailable
+    try {
+      const requested = pages ?? "1-5";
+      const spec = clampPageSpec(requested, totalPages);
+      if (spec.kind !== "ok") return pageSpecProblem(spec, requested, totalPages);
+      const fallbackPages = spec.pages;
+      const clipped = clipPdfText(await ctx.documents.extractPdfText(pdfPath, { pages: fallbackPages, signal }));
+      return textResult(
+        `${pdfHeader(fallbackPages, tabId)}[Fallback text extraction — vision PDF reader unavailable: ${errorMessage(error)}]\n\n${clipped}`,
+      );
+    } catch (fallbackError) {
+      return textResult(`PDF reading failed: ${errorMessage(fallbackError)}`, true);
+    }
+  }
+}
+
+function trimmedString(value: unknown): string | undefined {
+  return typeof value === "string" && value.trim() ? value.trim() : undefined;
+}
+
+function buildReadPdfTool(ctx: PluginBackendContext, getRuntimeContext: RuntimeGetter): PluginAgentTool {
+  return {
+    name: "read_pdf",
+    description:
+      "Read or ask a question about the currently open PDF document beyond the visible page. " +
+      "Provide `question` to use the visual PDF reader subagent (best for diagrams, formulas, or full-document questions), " +
+      "or `pages` (e.g. '1-3' or '5,8') to extract raw text from specific pages.",
+    parameters: Type.Object({
+      question: Type.Optional(Type.String({ description: "Specific question to answer using the PDF." })),
+      pages: Type.Optional(Type.String({ description: "1-based page numbers or ranges, e.g. '1-3' or '5,7'." })),
+    }),
+    execute: async (_toolCallId, rawArgs, signal) => {
+      const args = (rawArgs ?? {}) as { question?: unknown; pages?: unknown };
+      const runtime = getRuntimeContext();
+      const runtimeProblem = activePdfRuntimeProblem(runtime);
+      if (runtimeProblem || !runtime?.workspaceId || !runtime.activePdfTabId) return runtimeProblem ?? textResult("No active PDF is open in the current workspace.");
+      const tabId = runtime.activePdfTabId;
+      const pdfPath = join(ctx.dataDirectory, "pdf-cache", runtime.workspaceId, `${tabId}.pdf`);
+      const fileProblem = await activePdfFileProblem(pdfPath);
+      if (fileProblem) return fileProblem;
+
+      const pages = trimmedString(args.pages);
+      const question = trimmedString(args.question);
+      return pages && !question
+        ? readPdfPages(ctx, pdfPath, tabId, pages, runtime.activePdfTotalPages, signal)
+        : askPdfQuestion(ctx, pdfPath, tabId, question, pages, runtime.activePdfTotalPages, signal);
+    },
+  };
+}
+
+function searchCount(value: unknown): number {
+  return typeof value === "number" && Number.isFinite(value) ? Math.min(10, Math.max(1, Math.round(value))) : 5;
+}
+
+async function runWebSearch(ctx: PluginBackendContext, query: string, count: number, signal: AbortSignal | undefined): Promise<AssistantToolResult> {
+  try {
+    const hits = await ctx.web.search(query, count, { signal });
+    if (hits.length === 0) return textResult("No search results found.");
+    return textResult(
+      hits.map((hit, idx) => `${idx + 1}. ${hit.title}\n   URL: ${hit.url}\n   ${hit.snippet}`).join("\n\n"),
+    );
+  } catch (error) {
+    return textResult(`Web search failed: ${errorMessage(error)}`, true);
+  }
+}
+
+function buildWebSearchTool(ctx: PluginBackendContext): PluginAgentTool {
+  return {
+    name: "web_search",
+    description: "Search the web using the search engine configured in LearnHarness when local PDF/terminal context is insufficient.",
+    parameters: Type.Object({
+      query: Type.String({ description: "Search query." }),
+      count: Type.Optional(Type.Number({ description: "Maximum number of results (1-10)." })),
+    }),
+    execute: async (_toolCallId, rawArgs, signal) => {
+      const args = (rawArgs ?? {}) as { query?: unknown; count?: unknown };
+      const query = typeof args.query === "string" ? args.query.trim() : "";
+      if (!query) return textResult("Search query cannot be empty.", true);
+      if (!ctx.web.status().available) {
+        return textResult("Web search is not available: no search engine is configured in LearnHarness settings.");
+      }
+      return runWebSearch(ctx, query, searchCount(args.count), signal);
+    },
+  };
+}
+
+function buildWebFetchTool(ctx: PluginBackendContext): PluginAgentTool {
+  return {
+    name: "web_fetch",
+    description: "Fetch and extract readable text from a public HTTP/HTTPS URL.",
+    parameters: Type.Object({
+      url: Type.String({ description: "The HTTP/HTTPS URL to fetch." }),
+    }),
+    execute: async (_toolCallId, rawArgs, signal) => {
+      const args = (rawArgs ?? {}) as { url?: unknown };
+      const url = typeof args.url === "string" ? args.url.trim() : "";
+      if (!url) return textResult("URL cannot be empty.", true);
+      try {
+        const content = await ctx.web.fetch(url, { signal });
+        const clipped = content.length > MAX_WEB_FETCH_CHARS
+          ? `${content.slice(0, MAX_WEB_FETCH_CHARS)}\n... [truncated]`
+          : content;
+        return textResult(clipped || "Page returned empty content.");
+      } catch (error) {
+        return textResult(`Web fetch failed: ${errorMessage(error)}`, true);
+      }
+    },
+  };
+}
+
+async function runExecCommand(
+  ctx: PluginBackendContext,
+  getRuntimeContext: RuntimeGetter,
+  condenseExecOutput: (body: string, signal?: AbortSignal) => Promise<string>,
+  rawArgs: unknown,
+  signal: AbortSignal | undefined,
+): Promise<AssistantToolResult> {
+  const args = (rawArgs ?? {}) as { command?: unknown };
+  const command = typeof args.command === "string" ? args.command.trim() : "";
+  if (!command) return textResult("Command cannot be empty.", true);
+  const runtime = getRuntimeContext();
+  if (!runtime?.workspaceId) {
+    return textResult("Workspace non identificato: il comando non è stato eseguito.", true);
+  }
+  const result = await executeTargetCommand(ctx.dataDirectory, command, {
+    containerId: runtime.containerId,
+    workspaceId: runtime.workspaceId,
+    signal,
+  });
+  const output: string[] = [];
+  if (result.stdout) output.push(`STDOUT:\n${result.stdout}`);
+  if (result.stderr) output.push(`STDERR:\n${result.stderr}`);
+  if (result.error && !result.ok) output.push(`Error: ${result.error}`);
+  const parts = [
+    `Target: ${result.target ?? "unknown"}`,
+    `Exit code: ${result.exitCode}`,
+    await condenseExecOutput(output.join("\n\n"), signal),
+  ].filter(Boolean);
+  return textResult(parts.join("\n\n"), !result.ok && result.exitCode === -1);
+}
+
+function buildConfirmedExecCommandTool(): PluginAgentTool {
+  return {
+    name: "exec_command",
+    kind: "input",
+    description:
+      "Propose a shell command to execute on the active Docker container or SSH host. " +
+      "The user will be prompted to approve or reject the command before execution.",
+    parameters: Type.Object({
+      command: Type.String({ description: "The shell command to run inside the active target." }),
+      reason: Type.String({ description: "Brief explanation of why this command is needed." }),
+    }),
+  };
+}
+
+function buildServerExecCommandTool(
+  ctx: PluginBackendContext,
+  getRuntimeContext: RuntimeGetter,
+  condenseExecOutput: (body: string, signal?: AbortSignal) => Promise<string>,
+): PluginAgentTool {
+  return {
+    name: "exec_command",
+    kind: "server",
+    description:
+      "Execute a non-interactive shell command on the active Docker container or SSH host and return stdout, stderr, and exit code.",
+    parameters: Type.Object({
+      command: Type.String({ description: "The shell command to run inside the active target." }),
+      reason: Type.Optional(Type.String({ description: "Brief explanation of why this command is needed." })),
+    }),
+    execute: (_toolCallId, rawArgs, signal) => runExecCommand(ctx, getRuntimeContext, condenseExecOutput, rawArgs, signal),
+  };
+}
+
+interface LabCheckToolDeps {
+  getRuntimeContext: RuntimeGetter;
+  getSessionId: () => string | undefined;
+  environmentKey: (runtime: SessionRuntimeContext | undefined) => string | null;
+  environmentSnapshots: { get(key: string): EnvironmentSnapshot | null | undefined; delete(key: string): unknown };
+  checksOf: (sessionId: string) => Promise<Map<string, StoredLabCheck>>;
+  forgottenSessions: ReadonlySet<string>;
+}
+
+/** Why a proposed check cannot be shown, or null when it can. Drops the cached snapshot when it lists a missing tool. */
+function labCheckProblem(check: NonNullable<ReturnType<typeof parseLabCheck>>, deps: LabCheckToolDeps): AssistantToolResult | null {
+  const verdict = classifyReadOnlyCommand(check.verificationCommand);
+  if (verdict.kind === "rejected") {
+    return textResult(`Lab check rejected: verificationCommand is not read-only (${verdict.reason}). Propose a read-only inspection command instead.`, true);
+  }
+  const key = deps.environmentKey(deps.getRuntimeContext());
+  const snapshot = key ? deps.environmentSnapshots.get(key) : undefined;
+  const unavailable = snapshot ? pipelineCommands(check.verificationCommand).filter((tool) => snapshot.missing.includes(tool)) : [];
+  if (key && snapshot && unavailable.length > 0) {
+    // The tool may be installed later: the next send probes again.
+    deps.environmentSnapshots.delete(key);
+    return textResult(
+      `Lab check rejected: tools missing on the target: ${unavailable.join(", ")} (all known missing: ${snapshot.missing.join(", ")}). ` +
+        "Propose the check again with a tool that is available there.",
+      true,
+    );
+  }
+  return null;
+}
+
+async function storeLabCheck(
+  ctx: PluginBackendContext,
+  deps: LabCheckToolDeps,
+  check: NonNullable<ReturnType<typeof parseLabCheck>>,
+  toolCallId: string,
+): Promise<AssistantToolResult> {
+  const sessionId = deps.getSessionId();
+  if (!sessionId) return textResult("No active assistant session.", true);
+  const checks = await deps.checksOf(sessionId);
+  if (deps.forgottenSessions.has(sessionId)) return textResult("The session was reset; the lab check was not saved.", true);
+  checks.delete(check.id);
+  checks.set(check.id, { check, toolCallId });
+  while (checks.size > MAX_STORED_CHECKS) {
+    const oldest = checks.keys().next();
+    if (oldest.done) break;
+    checks.delete(oldest.value);
+  }
+  await writeSessionChecks(ctx.dataDirectory, sessionId, [...checks.values()]);
+  if (!ctx.signal.aborted) ctx.events.emit("lab-check-proposed", { sessionId, toolCallId, check });
+  return textResult(`Lab check "${check.title}" (id: ${check.id}) is shown to the student as a card. Do not reveal the solution.`);
+}
+
+function buildProposeLabCheckTool(ctx: PluginBackendContext, deps: LabCheckToolDeps): PluginAgentTool {
+  return {
+    name: "propose_lab_check",
+    kind: "server",
+    description:
+      "Show the student a practical check as a card. You never run it: the student runs it from the card and the outcome arrives as their next message. " +
+      "`verificationCommand` must be one read-only inspection command (test, ls, stat, grep, getent, ss, ...), without redirection, `;`, `&&` or `$()`. " +
+      "Use only tools present on the target: the environment snapshot lists the missing ones, and a check using one is refused. " +
+      "`hint` guides without giving the fix.",
+    parameters: Type.Object({
+      id: Type.String({ description: "Short slug, e.g. 'script-executable'." }),
+      title: Type.String(),
+      objective: Type.String({ description: "What must work, in the student's language; never how to fix it." }),
+      hint: Type.String({ description: "Shown only after a failed check; never the solution." }),
+      verificationCommand: Type.String(),
+      expectedExitCode: Type.Optional(Type.Integer({ minimum: 0, maximum: 255 })),
+      assertions: Type.Optional(
+        Type.Array(labAssertionSchema, { maxItems: 4, description: "stdout-matches patterns may not quantify groups." }),
+      ),
+    }),
+    execute: async (toolCallId, rawArgs) => {
+      const check = parseLabCheck(rawArgs);
+      if (!check) return textResult("Invalid lab check: id, title, objective, hint and verificationCommand are required and must be short.", true);
+      return labCheckProblem(check, deps) ?? storeLabCheck(ctx, deps, check, toolCallId);
+    },
+  };
+}
 
 export function registerAssistantHandlers(ctx: PluginBackendContext, { workers }: AssistantDeps): () => void {
   const sessionContexts = new Map<string, SessionRuntimeContext>();
@@ -282,238 +622,20 @@ export function registerAssistantHandlers(ctx: PluginBackendContext, { workers }
     getRuntimeContext: () => SessionRuntimeContext | undefined,
     getSessionId: () => string | undefined,
   ): PluginAgentTool[] {
-    const readPdfTool: PluginAgentTool = {
-      name: "read_pdf",
-      description:
-        "Read or ask a question about the currently open PDF document beyond the visible page. " +
-        "Provide `question` to use the visual PDF reader subagent (best for diagrams, formulas, or full-document questions), " +
-        "or `pages` (e.g. '1-3' or '5,8') to extract raw text from specific pages.",
-      parameters: Type.Object({
-        question: Type.Optional(Type.String({ description: "Specific question to answer using the PDF." })),
-        pages: Type.Optional(Type.String({ description: "1-based page numbers or ranges, e.g. '1-3' or '5,7'." })),
-      }),
-      execute: async (_toolCallId, rawArgs, signal) => {
-        const args = (rawArgs ?? {}) as { question?: unknown; pages?: unknown };
-        const runtime = getRuntimeContext();
-        if (!runtime?.workspaceId || !runtime?.activePdfTabId) {
-          return textResult("No active PDF is open in the current workspace.");
-        }
-        if (!isSafeId(runtime.workspaceId) || !isSafeId(runtime.activePdfTabId)) {
-          return textResult("Invalid active PDF identifier.", true);
-        }
-        const pdfPath = join(ctx.dataDirectory, "pdf-cache", runtime.workspaceId, `${runtime.activePdfTabId}.pdf`);
-        try {
-          const info = await stat(pdfPath);
-          if (!info.isFile()) return textResult("Active PDF file is not available on disk.");
-        } catch {
-          return textResult(
-            "The active PDF is not cached on disk (local PDF persistence may be disabled in settings). Rely on the visible page text in context.",
-          );
-        }
-
-        const pages = typeof args.pages === "string" && args.pages.trim() ? args.pages.trim() : undefined;
-        const question = typeof args.question === "string" && args.question.trim() ? args.question.trim() : undefined;
-
-        if (pages && !question) {
-          try {
-            const extracted = await ctx.documents.extractPdfText(pdfPath, { pages, signal });
-            const clipped = extracted.length > MAX_PDF_EXTRACT_CHARS
-              ? `${extracted.slice(0, MAX_PDF_EXTRACT_CHARS)}\n... [truncated]`
-              : extracted;
-            return textResult(clipped || `No extractable text found on pages ${pages}.`);
-          } catch (error) {
-            return textResult(`PDF text extraction failed: ${error instanceof Error ? error.message : String(error)}`, true);
-          }
-        }
-
-        const query = question ?? `Read and summarize pages ${pages ?? "1-5"} of this PDF.`;
-        try {
-          const result = await ctx.subagents.readPdf({ path: pdfPath, question: query, signal });
-          const header = result.pagesRead.length
-            ? `[PDF pages read: ${result.pagesRead.join(", ")}]\n\n`
-            : "";
-          return textResult(`${header}${result.brief}`);
-        } catch (error) {
-          // Fallback to text extraction if vision subagent is unavailable
-          try {
-            const extracted = await ctx.documents.extractPdfText(pdfPath, {
-              pages: pages ?? "1-5",
-              signal,
-            });
-            const clipped = extracted.length > MAX_PDF_EXTRACT_CHARS
-              ? `${extracted.slice(0, MAX_PDF_EXTRACT_CHARS)}\n... [truncated]`
-              : extracted;
-            return textResult(
-              `[Fallback text extraction — vision PDF reader unavailable: ${error instanceof Error ? error.message : String(error)}]\n\n${clipped}`,
-            );
-          } catch (fallbackError) {
-            return textResult(
-              `PDF reading failed: ${fallbackError instanceof Error ? fallbackError.message : String(fallbackError)}`,
-              true,
-            );
-          }
-        }
-      },
-    };
-
-    const webSearchTool: PluginAgentTool = {
-      name: "web_search",
-      description: "Search the web using the search engine configured in LearnHarness when local PDF/terminal context is insufficient.",
-      parameters: Type.Object({
-        query: Type.String({ description: "Search query." }),
-        count: Type.Optional(Type.Number({ description: "Maximum number of results (1-10)." })),
-      }),
-      execute: async (_toolCallId, rawArgs, signal) => {
-        const args = (rawArgs ?? {}) as { query?: unknown; count?: unknown };
-        const query = typeof args.query === "string" ? args.query.trim() : "";
-        if (!query) return textResult("Search query cannot be empty.", true);
-        const status = ctx.web.status();
-        if (!status.available) {
-          return textResult("Web search is not available: no search engine is configured in LearnHarness settings.");
-        }
-        const count = typeof args.count === "number" && Number.isFinite(args.count)
-          ? Math.min(10, Math.max(1, Math.round(args.count)))
-          : 5;
-        try {
-          const hits = await ctx.web.search(query, count, { signal });
-          if (hits.length === 0) return textResult("No search results found.");
-          const formatted = hits
-            .map((hit, idx) => `${idx + 1}. ${hit.title}\n   URL: ${hit.url}\n   ${hit.snippet}`)
-            .join("\n\n");
-          return textResult(formatted);
-        } catch (error) {
-          return textResult(`Web search failed: ${error instanceof Error ? error.message : String(error)}`, true);
-        }
-      },
-    };
-
-    const webFetchTool: PluginAgentTool = {
-      name: "web_fetch",
-      description: "Fetch and extract readable text from a public HTTP/HTTPS URL.",
-      parameters: Type.Object({
-        url: Type.String({ description: "The HTTP/HTTPS URL to fetch." }),
-      }),
-      execute: async (_toolCallId, rawArgs, signal) => {
-        const args = (rawArgs ?? {}) as { url?: unknown };
-        const url = typeof args.url === "string" ? args.url.trim() : "";
-        if (!url) return textResult("URL cannot be empty.", true);
-        try {
-          const content = await ctx.web.fetch(url, { signal });
-          const clipped = content.length > MAX_WEB_FETCH_CHARS
-            ? `${content.slice(0, MAX_WEB_FETCH_CHARS)}\n... [truncated]`
-            : content;
-          return textResult(clipped || "Page returned empty content.");
-        } catch (error) {
-          return textResult(`Web fetch failed: ${error instanceof Error ? error.message : String(error)}`, true);
-        }
-      },
-    };
-
-    const execCommandTool: PluginAgentTool =
-      settings.permissionMode === "confirm_commands"
-        ? {
-            name: "exec_command",
-            kind: "input",
-            description:
-              "Propose a shell command to execute on the active Docker container or SSH host. " +
-              "The user will be prompted to approve or reject the command before execution.",
-            parameters: Type.Object({
-              command: Type.String({ description: "The shell command to run inside the active target." }),
-              reason: Type.String({ description: "Brief explanation of why this command is needed." }),
-            }),
-          }
-        : {
-            name: "exec_command",
-            kind: "server",
-            description:
-              "Execute a non-interactive shell command on the active Docker container or SSH host and return stdout, stderr, and exit code.",
-            parameters: Type.Object({
-              command: Type.String({ description: "The shell command to run inside the active target." }),
-              reason: Type.Optional(Type.String({ description: "Brief explanation of why this command is needed." })),
-            }),
-            execute: async (_toolCallId, rawArgs, signal) => {
-              const args = (rawArgs ?? {}) as { command?: unknown };
-              const command = typeof args.command === "string" ? args.command.trim() : "";
-              if (!command) return textResult("Command cannot be empty.", true);
-              const runtime = getRuntimeContext();
-              if (!runtime?.workspaceId) {
-                return textResult("Workspace non identificato: il comando non è stato eseguito.", true);
-              }
-              const result = await executeTargetCommand(ctx.dataDirectory, command, {
-                containerId: runtime.containerId,
-                workspaceId: runtime.workspaceId,
-                signal,
-              });
-              const output: string[] = [];
-              if (result.stdout) output.push(`STDOUT:\n${result.stdout}`);
-              if (result.stderr) output.push(`STDERR:\n${result.stderr}`);
-              if (result.error && !result.ok) output.push(`Error: ${result.error}`);
-              const parts = [
-                `Target: ${result.target ?? "unknown"}`,
-                `Exit code: ${result.exitCode}`,
-                await condenseExecOutput(output.join("\n\n"), signal),
-              ].filter(Boolean);
-              return textResult(parts.join("\n\n"), !result.ok && result.exitCode === -1);
-            },
-          };
-
-    const proposeLabCheckTool: PluginAgentTool = {
-      name: "propose_lab_check",
-      kind: "server",
-      description:
-        "Show the student a practical check as a card. You never run it: the student runs it from the card and the outcome arrives as their next message. " +
-        "`verificationCommand` must be one read-only inspection command (test, ls, stat, grep, getent, ss, ...), without redirection, `;`, `&&` or `$()`. " +
-        "Use only tools present on the target: the environment snapshot lists the missing ones, and a check using one is refused. " +
-        "`hint` guides without giving the fix.",
-      parameters: Type.Object({
-        id: Type.String({ description: "Short slug, e.g. 'script-executable'." }),
-        title: Type.String(),
-        objective: Type.String({ description: "What must work, in the student's language; never how to fix it." }),
-        hint: Type.String({ description: "Shown only after a failed check; never the solution." }),
-        verificationCommand: Type.String(),
-        expectedExitCode: Type.Optional(Type.Integer({ minimum: 0, maximum: 255 })),
-        assertions: Type.Optional(
-          Type.Array(labAssertionSchema, { maxItems: 4, description: "stdout-matches patterns may not quantify groups." }),
-        ),
-      }),
-      execute: async (toolCallId, rawArgs) => {
-        const check = parseLabCheck(rawArgs);
-        if (!check) return textResult("Invalid lab check: id, title, objective, hint and verificationCommand are required and must be short.", true);
-        const verdict = classifyReadOnlyCommand(check.verificationCommand);
-        if (verdict.kind === "rejected") {
-          return textResult(`Lab check rejected: verificationCommand is not read-only (${verdict.reason}). Propose a read-only inspection command instead.`, true);
-        }
-        const key = environmentKey(getRuntimeContext());
-        const snapshot = key ? environmentSnapshots.get(key) : undefined;
-        const unavailable = snapshot ? pipelineCommands(check.verificationCommand).filter((tool) => snapshot.missing.includes(tool)) : [];
-        if (key && snapshot && unavailable.length > 0) {
-          // The tool may be installed later: the next send probes again.
-          environmentSnapshots.delete(key);
-          return textResult(
-            `Lab check rejected: tools missing on the target: ${unavailable.join(", ")} (all known missing: ${snapshot.missing.join(", ")}). ` +
-              "Propose the check again with a tool that is available there.",
-            true,
-          );
-        }
-        const sessionId = getSessionId();
-        if (!sessionId) return textResult("No active assistant session.", true);
-        const checks = await checksOf(sessionId);
-        if (forgottenSessions.has(sessionId)) return textResult("The session was reset; the lab check was not saved.", true);
-        checks.delete(check.id);
-        checks.set(check.id, { check, toolCallId });
-        while (checks.size > MAX_STORED_CHECKS) {
-          const oldest = checks.keys().next();
-          if (oldest.done) break;
-          checks.delete(oldest.value);
-        }
-        await writeSessionChecks(ctx.dataDirectory, sessionId, [...checks.values()]);
-        if (!ctx.signal.aborted) ctx.events.emit("lab-check-proposed", { sessionId, toolCallId, check });
-        return textResult(`Lab check "${check.title}" (id: ${check.id}) is shown to the student as a card. Do not reveal the solution.`);
-      },
-    };
-
+    const execCommandTool = settings.permissionMode === "confirm_commands"
+      ? buildConfirmedExecCommandTool()
+      : buildServerExecCommandTool(ctx, getRuntimeContext, condenseExecOutput);
+    const proposeLabCheckTool = buildProposeLabCheckTool(ctx, {
+      getRuntimeContext,
+      getSessionId,
+      environmentKey,
+      environmentSnapshots,
+      checksOf,
+      forgottenSessions,
+    });
     const allowed = new Set(allowedAssistantToolNames(settings.permissionMode));
-    return [readPdfTool, webSearchTool, webFetchTool, proposeLabCheckTool, execCommandTool].filter((tool) => allowed.has(tool.name));
+    return [buildReadPdfTool(ctx, getRuntimeContext), buildWebSearchTool(ctx), buildWebFetchTool(ctx), proposeLabCheckTool, execCommandTool]
+      .filter((tool) => allowed.has(tool.name));
   }
 
   async function ensureDefinition(options: {
@@ -785,6 +907,7 @@ export function registerAssistantHandlers(ctx: PluginBackendContext, { workers }
         workspaceId: isSafeId(input.workspaceId) ? input.workspaceId : undefined,
         activePdfTabId: isSafeId(input.activePdfTabId) ? input.activePdfTabId : undefined,
         activePdfName: typeof input.activePdfName === "string" ? input.activePdfName : undefined,
+        activePdfTotalPages: Number.isSafeInteger(input.activePdfTotalPages) && (input.activePdfTotalPages as number) > 0 ? (input.activePdfTotalPages as number) : undefined,
         containerId: typeof input.containerId === "string" && input.containerId.trim() ? input.containerId.trim() : undefined,
       });
 
